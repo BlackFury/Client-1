@@ -76,6 +76,14 @@ jobs:
           $mainText = [regex]::Replace($mainText, $tipPattern, 'char* TextDidYouKnow = g_LocalString[tipOfTheDay];')
           $mainText = $mainText.Replace('delete Text;', '').Replace('delete Text2;', '')
           [IO.File]::WriteAllText($main, $mainText, $encoding)
+          $socketSource = Join-Path $clientDirectory 'TFCSocket.cpp'
+          $socketText = [IO.File]::ReadAllText($socketSource, $encoding)
+          $hotkeyPattern = 'key == tolower\(g_LocalString\.GetHotKey\((\d+)\)\)'
+          $socketText = [regex]::Replace($socketText, $hotkeyPattern, '(key != 0 && key == tolower(static_cast<unsigned char>(g_LocalString.GetHotKey($1))))')
+          $answerPattern = '(if \()(key == 13 \|\| \(key != 0 && key == tolower\(static_cast<unsigned char>\(g_LocalString\.GetHotKey\(20\)\)\)\) \|\| dwSelectedZone == 0)(\)\s*\{\s*Chose = 2;\s*key = 0;\s*QuestionAnswer\[RN\[QuestionNumber\]\[QuestionChoice-1\]\]\+\+;)'
+          if ([regex]::Matches($socketText, $answerPattern).Count -ne 1) { throw 'Expected one character questionnaire confirmation block.' }
+          $socketText = [regex]::Replace($socketText, $answerPattern, '$1QuestionNumber >= 0 && QuestionNumber < 4 && QuestionChoice >= 1 && QuestionChoice <= 5 && ($2)$3')
+          [IO.File]::WriteAllText($socketSource, $socketText, $encoding)
           & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $release = Join-Path $solutionDirectory 'Release'
