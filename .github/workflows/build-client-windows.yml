@@ -22,7 +22,12 @@ jobs:
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild/Current/Bin/MSBuild.exe' | Select-Object -First 1
           if (!$msbuild) { throw 'MSBuild was not found.' }
-          & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
+          $launcherProject = Join-Path $solutionDirectory 'T4CLauncher/T4CLauncher.vcxproj'
+          $projectText = [IO.File]::ReadAllText($launcherProject)
+          # The old DirectX bundle shadows current Windows SDK headers used by MFC.
+          $projectText = $projectText.Replace('..\Directx9SDK\include;', '').Replace('..\Directx9SDK\Lib;', '')
+          [IO.File]::WriteAllText($launcherProject, $projectText)
+          & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $release = Join-Path $solutionDirectory 'Release'
           New-Item -ItemType Directory -Path 'package' | Out-Null
