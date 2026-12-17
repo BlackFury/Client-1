@@ -1,0 +1,34 @@
+name: Build T4C client for Windows
+
+on:
+  push:
+    branches:
+      - codex/client-168-windows-build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the Win32 client
+        shell: pwsh
+        run: |
+          $solutionDirectory = Join-Path $PWD 'CLIENT168_RC14h_OK/1.68RC14h/Client'
+          $solution = Join-Path $solutionDirectory 'T4C Client.sln'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild/Current/Bin/MSBuild.exe' | Select-Object -First 1
+          if (!$msbuild) { throw 'MSBuild was not found.' }
+          & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $release = Join-Path $solutionDirectory 'Release'
+          New-Item -ItemType Directory -Path 'package' | Out-Null
+          Copy-Item -LiteralPath (Join-Path $release 'T4C.exe'), (Join-Path $release 'T4CLauncher.dll') -Destination 'package' -ErrorAction Stop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: T4C-Client-1.68-Windows-Win32
+          path: package/
+          if-no-files-found: error
