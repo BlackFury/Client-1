@@ -46,6 +46,35 @@ jobs:
             $guard = 'if ( Custom.gWebPatchEnabled && strcmp(ServerIP, "127.0.0.1") != 0 && _stricmp(ServerIP, "localhost") != 0 )'
             "`t`t`t`t`t$guard {`r`n" + $match.Value + "`r`n`t`t`t`t`t}"
           })
+          # Allocate room for the complete fallback message, including the terminator.
+          $languageFiles = @(
+            'T4C Client/LocalString.cpp',
+            'T4C Client/GUILocalString.cpp',
+            'T4C Client/GUIDELocalString.cpp',
+            'T4CLauncher/GUILocalString.cpp'
+          )
+          $fallbackPattern = '(new char\s*\[)40(\];\s*strcpy\(LanguageString\[0\], )("[^"]+")'
+          foreach ($languageFile in $languageFiles) {
+            $source = Join-Path $solutionDirectory $languageFile
+            $sourceText = [IO.File]::ReadAllText($source, $encoding)
+            if ([regex]::Matches($sourceText, $fallbackPattern).Count -ne 1) { throw "Expected one missing-language fallback in $languageFile." }
+            $sourceText = [regex]::Replace($sourceText, $fallbackPattern, '$1sizeof($3)$2$3')
+            $sourceText = $sourceText.Replace('delete LanguageString[i];', 'delete [] LanguageString[i];')
+            [IO.File]::WriteAllText($source, $sourceText, $encoding)
+          }
+          $mainText = $mainText.Replace('delete lpszDialogTitle;', 'delete [] lpszDialogTitle;')
+          $mainText = $mainText.Replace('delete MemTest;', 'delete [] MemTest;')
+          $mainText = $mainText.Replace('delete MsgDay;', 'delete [] MsgDay;')
+          # The loading screen renders the full localized text instead of copying it to a fixed buffer.
+          $loadingTextPattern = '(?s)\tchar \*Text  = new char \[100\];.*?\tstrcat\(Text, g_LocalString\[10\]\);'
+          if ([regex]::Matches($mainText, $loadingTextPattern).Count -ne 1) { throw 'Expected one fixed-buffer loading screen title.' }
+          $mainText = [regex]::Replace($mainText, $loadingTextPattern, {
+            '`tstd::string title = g_LocalString[9];`r`n`ttitle += g_LocalString[605];`r`n`ttitle += g_LocalString[10];`r`n`tchar* Text = &title[0];'.Replace('`t', "`t").Replace('`r`n', "`r`n")
+          })
+          $tipPattern = 'char \*TextDidYouKnow = new char \[100\];[^\r\n]*\r?\n[^\r\n]*\r?\n\s*strcpy\(TextDidYouKnow, g_LocalString\[tipOfTheDay\]\);'
+          if ([regex]::Matches($mainText, $tipPattern).Count -ne 1) { throw 'Expected one fixed-buffer loading screen tip.' }
+          $mainText = [regex]::Replace($mainText, $tipPattern, 'char* TextDidYouKnow = g_LocalString[tipOfTheDay];')
+          $mainText = $mainText.Replace('delete Text;', '').Replace('delete Text2;', '')
           [IO.File]::WriteAllText($main, $mainText, $encoding)
           & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
