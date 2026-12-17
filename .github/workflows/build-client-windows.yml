@@ -27,6 +27,21 @@ jobs:
           # The old DirectX bundle shadows current Windows SDK headers used by MFC.
           $projectText = $projectText.Replace('..\Directx9SDK\include;', '').Replace('..\Directx9SDK\Lib;', '')
           [IO.File]::WriteAllText($launcherProject, $projectText)
+          $clientDirectory = Join-Path $solutionDirectory 'T4C Client'
+          $encoding = [Text.Encoding]::GetEncoding(1252)
+          $getopt = Join-Path $clientDirectory 'Getopt.cpp'
+          $getoptText = [IO.File]::ReadAllText($getopt, $encoding)
+          $getoptText = $getoptText.Replace('#if !defined (__STDC__) || !__STDC__', '#if !defined(__cplusplus) && (!defined(__STDC__) || !__STDC__)')
+          [IO.File]::WriteAllText($getopt, $getoptText, $encoding)
+          foreach ($name in 'ChestUI.cpp', 'TradeUI.cpp') {
+            $source = Join-Path $clientDirectory "NewInterface/$name"
+            $sourceText = [IO.File]::ReadAllText($source, $encoding)
+            [IO.File]::WriteAllText($source, "#include <typeinfo>`r`n" + $sourceText, $encoding)
+          }
+          $main = Join-Path $clientDirectory 'main2.cpp'
+          $mainText = [IO.File]::ReadAllText($main, $encoding)
+          $mainText = $mainText.Replace('if ( Custom.gWebPatchEnabled )', 'if ( Custom.gWebPatchEnabled && strcmp(ServerIP, "127.0.0.1") != 0 && _stricmp(ServerIP, "localhost") != 0 )')
+          [IO.File]::WriteAllText($main, $mainText, $encoding)
           & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $release = Join-Path $solutionDirectory 'Release'
