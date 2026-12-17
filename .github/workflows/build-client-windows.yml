@@ -33,11 +33,9 @@ jobs:
           $getoptText = [IO.File]::ReadAllText($getopt, $encoding)
           $getoptText = $getoptText.Replace('#if !defined (__STDC__) || !__STDC__', '#if !defined(__cplusplus) && (!defined(__STDC__) || !__STDC__)')
           [IO.File]::WriteAllText($getopt, $getoptText, $encoding)
-          foreach ($name in 'ChestUI.cpp', 'TradeUI.cpp') {
-            $source = Join-Path $clientDirectory "NewInterface/$name"
-            $sourceText = [IO.File]::ReadAllText($source, $encoding)
-            [IO.File]::WriteAllText($source, "#include <typeinfo>`r`n" + $sourceText, $encoding)
-          }
+          $sharedHeader = Join-Path $clientDirectory 'pch.h'
+          $headerText = [IO.File]::ReadAllText($sharedHeader)
+          [IO.File]::WriteAllText($sharedHeader, "#include <typeinfo>`r`n" + $headerText)
           $main = Join-Path $clientDirectory 'main2.cpp'
           $mainText = [IO.File]::ReadAllText($main, $encoding)
           $mainText = $mainText.Replace('if ( Custom.gWebPatchEnabled )', 'if ( Custom.gWebPatchEnabled && strcmp(ServerIP, "127.0.0.1") != 0 && _stricmp(ServerIP, "localhost") != 0 )')
