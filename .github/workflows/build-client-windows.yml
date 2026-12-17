@@ -83,6 +83,40 @@ jobs:
           $answerPattern = '(if \()(key == 13 \|\| \(key != 0 && key == tolower\(static_cast<unsigned char>\(g_LocalString\.GetHotKey\(20\)\)\)\) \|\| dwSelectedZone == 0)(\)\s*\{\s*Chose = 2;\s*key = 0;\s*QuestionAnswer\[RN\[QuestionNumber\]\[QuestionChoice-1\]\]\+\+;)'
           if ([regex]::Matches($socketText, $answerPattern).Count -ne 1) { throw 'Expected one character questionnaire confirmation block.' }
           $socketText = [regex]::Replace($socketText, $answerPattern, '$1QuestionNumber >= 0 && QuestionNumber < 4 && QuestionChoice >= 1 && QuestionChoice <= 5 && ($2)$3')
+          $traceHelper = @'
+          static void TraceCharacterCreation(const char* stage, int detail)
+          {
+              FILE* log = fopen("Creation.log", "a");
+              if (log) {
+                  fprintf(log, "%lu %s %d\n", timeGetTime(), stage, detail);
+                  fclose(log);
+              }
+          }
+
+          '@
+          $socketText = $socketText.Replace('int QN[8];', $traceHelper + "`r`nint QN[8];")
+          $socketText = $socketText.Replace('DWORD dwLastUse = timeGetTime();', 'DWORD dwLastUse = timeGetTime();' + "`r`n   DWORD lastMenuHeartbeat = dwLastUse;")
+          $heartbeat = @'
+                if (timeGetTime() - lastMenuHeartbeat >= 5000)
+                {
+                    lastMenuHeartbeat = timeGetTime();
+                    TFCPacket keepAlive;
+                    keepAlive << (short)TFCStillConnected;
+                    SEND_PACKET(keepAlive);
+                }
+
+          '@
+          $socketText = $socketText.Replace('if (timeGetTime() - dwLastUse > 90000)', $heartbeat + 'if (timeGetTime() - dwLastUse > 90000)')
+          $socketText = $socketText.Replace('QuestionNumber++;', 'QuestionNumber++;' + "`r`n                  TraceCharacterCreation(""answer"", QuestionNumber);")
+          $socketText = $socketText.Replace('Send << (short)25;//RQ_CreatePlayer', 'TraceCharacterCreation("send", 25);' + "`r`n                     Send << (short)25;//RQ_CreatePlayer")
+          $responsePattern = '(case TFCCreateNewPlayer:\s*\{\s*LOG << "\* PAK = 25\\r\\n";\s*unsigned char ERR;\s*Msg->Get\(\(char \*\)&ERR\);)'
+          if ([regex]::Matches($socketText, $responsePattern).Count -ne 1) { throw 'Expected one character creation response parser.' }
+          $socketText = [regex]::Replace($socketText, $responsePattern, '$1' + "`r`n                    TraceCharacterCreation(""receive"", ERR);")
+          if (![regex]::IsMatch($socketText, 'lastMenuHeartbeat = timeGetTime\(\);') -or !$socketText.Contains('TraceCharacterCreation("send", 25);')) {
+            throw 'Expected the keepalive and creation trace in the menu.'
+          }
+          $mainText = $mainText.Replace('DeleteFile( "Client.gp" );', 'DeleteFile( "Client.gp" );' + "`r`n`tDeleteFile(`"Creation.log`");")
+          [IO.File]::WriteAllText($main, $mainText, $encoding)
           [IO.File]::WriteAllText($socketSource, $socketText, $encoding)
           & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
