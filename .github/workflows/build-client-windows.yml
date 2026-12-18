@@ -141,6 +141,58 @@ jobs:
           $confirmSend = '(?s)(TraceCharacterCreation\("send", 25\);.*?SEND_PACKET\(Send\);)'
           $socketText = [regex]::Replace($socketText, $confirmSend, '$1' + "`r`n                     TraceCharacterCreation(""queued"", 25);")
           [IO.File]::WriteAllText($socketSource, $socketText, $encoding)
+          $meleeLog = @'
+          #pragma once
+          #include <stdio.h>
+          inline void LogMeleePacket(const char *event, unsigned long target, int x, int y, int hp = -1)
+          {
+              FILE *log = fopen("Combat.log", "a");
+              if (log)
+              {
+                  fprintf(log, "%lu %s target=%lu x=%d y=%d hp_pct=%d\n",
+                      (unsigned long)timeGetTime(), event, target, x, y, hp);
+                  fclose(log);
+              }
+          }
+          '@
+          [IO.File]::WriteAllText((Join-Path $clientDirectory 'MeleeLog.h'), $meleeLog, $encoding)
+          $outgoingPath = Join-Path $clientDirectory 'Comm.cpp'
+          $outgoing = [IO.File]::ReadAllText($outgoingPath, $encoding)
+          $sendBuffer = 'P->GetBuffer(lpbBuffer, nbBuffer);'
+          if ([regex]::Matches($outgoing, [regex]::Escape($sendBuffer)).Count -ne 1) { throw 'Expected one outgoing packet buffer.' }
+          $traceSend = @'
+             // Request 24 carries big-endian X, Y and the target ID after the packet type.
+             const int headerSize = KEY_SIZE + CHECKSUM_SIZE;
+             if (PacketID == RQ_Attack && nbBuffer == headerSize + 10)
+             {
+                 const BYTE *payload = lpbBuffer + headerSize + 2;
+                 const int x = (payload[0] << 8) | payload[1];
+                 const int y = (payload[2] << 8) | payload[3];
+                 unsigned long target = 0;
+                 for (int i = 4; i < 8; ++i)
+                     target = (target << 8) | payload[i];
+                 LogMeleePacket("sent", target, x, y);
+             }
+          '@
+          $outgoing = $outgoing.Replace('#include "PacketTypes.h"', '#include "MeleeLog.h"' + [Environment]::NewLine + '#include "PacketTypes.h"')
+          $outgoing = $outgoing.Replace($sendBuffer, $sendBuffer + [Environment]::NewLine + $traceSend)
+          [IO.File]::WriteAllText($outgoingPath, $outgoing, $encoding)
+          $incomingPath = Join-Path $clientDirectory 'Packet.cpp'
+          $incoming = [IO.File]::ReadAllText($incomingPath, $encoding)
+          $incoming = $incoming.Replace('#include "PacketHandling.h"', '#include "MeleeLog.h"' + [Environment]::NewLine + '#include "PacketHandling.h"')
+          foreach ($case in @('10001', '10002')) {
+            $result = if ($case -eq '10001') { '"hit", IDDefend, DXPos, DYPos, (int)pHp' } else { '"miss", IDDefend, DXPos, DYPos' }
+            $resultPattern = '(?s)(case ' + $case + ':\s*\{.*?Msg->Get\(\(short \*\)&DYPos\);)'
+            if ([regex]::Matches($incoming, $resultPattern).Count -ne 1) { throw "Expected one combat event $case." }
+            $incoming = [regex]::Replace($incoming, $resultPattern, '$1' + [Environment]::NewLine + '            if (IDAttack == Player.ID) LogMeleePacket(' + $result + ');')
+          }
+          $missing = 'else if (TYPE == 24) //RQ_Attack'
+          $missingPattern = '(' + [regex]::Escape($missing) + '\s*\{)'
+          if ([regex]::Matches($incoming, $missingPattern).Count -ne 1) { throw 'Expected one missing attack target handler.' }
+          $incoming = [regex]::Replace($incoming, $missingPattern, '$1' + [Environment]::NewLine + '                LogMeleePacket("target missing", ID, -1, -1);')
+          [IO.File]::WriteAllText($incomingPath, $incoming, $encoding)
+          $mainText = $mainText.Replace('DeleteFile("Creation.log");', 'DeleteFile("Creation.log");' + [Environment]::NewLine + '    DeleteFile("Combat.log");')
+          [IO.File]::WriteAllText($main, $mainText, $encoding)
           & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $release = Join-Path $solutionDirectory 'Release'
