@@ -118,6 +118,15 @@ jobs:
           $mainText = $mainText.Replace('DeleteFile( "Client.gp" );', 'DeleteFile( "Client.gp" );' + "`r`n`tDeleteFile(`"Creation.log`");")
           [IO.File]::WriteAllText($main, $mainText, $encoding)
           [IO.File]::WriteAllText($socketSource, $socketText, $encoding)
+          $comm = Join-Path $clientDirectory 'CommCenter.cpp'
+          $commText = [IO.File]::ReadAllText($comm, $encoding)
+          $headerLine = 'pPacket->packetHeader->packetID  = lpConnection->GetUnfragmentedPacketID();'
+          if ([regex]::Matches($commText, [regex]::Escape($headerLine)).Count -ne 1) { throw 'Expected one unfragmented UDP packet header.' }
+          $commText = $commText.Replace($headerLine, "pPacket->packetHeader->Reserved = 0;`r`n       $headerLine")
+          [IO.File]::WriteAllText($comm, $commText, $encoding)
+          $confirmSend = '(?s)(TraceCharacterCreation\("send", 25\);.*?SEND_PACKET\(Send\);)'
+          $socketText = [regex]::Replace($socketText, $confirmSend, '$1' + "`r`n                     TraceCharacterCreation(""queued"", 25);")
+          [IO.File]::WriteAllText($socketSource, $socketText, $encoding)
           & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $release = Join-Path $solutionDirectory 'Release'
