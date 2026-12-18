@@ -103,6 +103,7 @@ jobs:
                     TFCPacket keepAlive;
                     keepAlive << (short)TFCStillConnected;
                     SEND_PACKET(keepAlive);
+                    TraceCharacterCreation("heartbeat sent", TFCStillConnected);
                 }
 
           '@
@@ -123,7 +124,20 @@ jobs:
           $headerLine = 'pPacket->packetHeader->packetID  = lpConnection->GetUnfragmentedPacketID();'
           if ([regex]::Matches($commText, [regex]::Escape($headerLine)).Count -ne 1) { throw 'Expected one unfragmented UDP packet header.' }
           $commText = $commText.Replace($headerLine, "pPacket->packetHeader->Reserved = 0;`r`n       $headerLine")
+          # A send-only UDP entry must keep its packet sequence while traffic is active.
+          $sendStart = '   m_SendLock.Lock();'
+          $sendEnd = '   m_SendLock.Unlock();'
+          if ([regex]::Matches($commText, [regex]::Escape($sendStart)).Count -ne 1 -or [regex]::Matches($commText, [regex]::Escape($sendEnd)).Count -ne 1) {
+            throw 'Expected one UDP send lock pair.'
+          }
+          $commText = $commText.Replace($sendStart, "   CAutoLock sendLock(&m_SendLock);"+[Environment]::NewLine+"   CAutoLock connectionLock(&cConnectionLock);").Replace($sendEnd, '')
+          $packetIdMethods = '(?m)^inline WORD CNMConnection::Get(?:Unfragmented|Fragmented)PacketID\(\)[ \t]*\r?\n\{'
+          if ([regex]::Matches($commText, $packetIdMethods).Count -ne 2) { throw 'Expected both UDP packet ID allocators.' }
+          $commText = [regex]::Replace($commText, $packetIdMethods, '$0' + [Environment]::NewLine + '   m_dwConnectionTimeout = GetRunTime() + PACKET_BACKLOG_TIMEOUT;')
           [IO.File]::WriteAllText($comm, $commText, $encoding)
+          $challenge = 'LOG << "* PAK = 10\r\n";'
+          if ([regex]::Matches($socketText, [regex]::Escape($challenge)).Count -ne 1) { throw 'Expected one menu keepalive handler.' }
+          $socketText = $socketText.Replace($challenge, $challenge + [Environment]::NewLine + '                      TraceCharacterCreation("heartbeat received", TFCStillConnected);')
           $confirmSend = '(?s)(TraceCharacterCreation\("send", 25\);.*?SEND_PACKET\(Send\);)'
           $socketText = [regex]::Replace($socketText, $confirmSend, '$1' + "`r`n                     TraceCharacterCreation(""queued"", 25);")
           [IO.File]::WriteAllText($socketSource, $socketText, $encoding)
