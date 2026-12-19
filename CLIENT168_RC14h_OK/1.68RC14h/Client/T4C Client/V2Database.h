@@ -79,7 +79,7 @@ typedef class CV2Database
       void  LoadSprite_ZIP(LPV2SPRITEINFO *, LPDATAHEADER ii,LPCTSTR lpszID,LPBYTE lpPal, int iPalIndex, int dwDataCompIndex);	// Load a g_V2Database.LoadSprite No Color Keying.
       void  LoadSprite_DD (LPV2SPRITEINFO *, LPDATAHEADER ii, int dwDataCompIndex);	// Load a g_V2Database.LoadSprite RAW,
 
-      void  LoadSpriteUnpack_DD(LPV2SPRITEINFO *,LPDATAHEADER ii,BYTE *pchUnpackData,LPCTSTR lpszID,LPBYTE lpPal);
+      void  LoadSpriteUnpack_DD(LPV2SPRITEINFO *,LPDATAHEADER ii,BYTE *pchUnpackData,size_t unpackedSize,LPCTSTR lpszID,LPBYTE lpPal);
       void  GetOffsetAndDB(LPSTR, long &dwOffset, char &bDB );
 
    public:

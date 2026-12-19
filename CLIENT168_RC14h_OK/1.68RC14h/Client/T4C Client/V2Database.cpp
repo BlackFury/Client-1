@@ -14,8 +14,60 @@
 #include "Zlib/zlib.h"
 #include "MD5\MD5Checksum.h"
 
+// The decoder and indexed sprite converter share one Rust static library.
+extern "C" int __cdecl t5c_indexed_blit_rgb16(
+	const unsigned char* pixels, size_t pixelsLen,
+	const unsigned char* palette, size_t paletteLen,
+	unsigned char* output, size_t outputLen,
+	size_t width, size_t height, size_t stride, size_t pitch,
+	unsigned int redDown, unsigned int redUp,
+	unsigned int greenDown, unsigned int greenUp,
+	unsigned int blueDown, unsigned int blueUp);
+
 namespace
 {
+	// DirectDraw retains ownership of the surface; the Rust call is synchronous.
+	void BlitIndexedSprite(LPDIRECTDRAWSURFACE surface, const BYTE* pixels, size_t pixelsLen,
+		const BYTE* palette, size_t width, size_t height)
+	{
+		if (!surface || !pixels || !palette || !width || !height)
+		{
+			OutputDebugStringA("T5C: invalid indexed sprite.\n");
+			return;
+		}
+
+		DDSURFACEDESC desc = {};
+		desc.dwSize = sizeof(desc);
+		if (FAILED(surface->Lock(NULL, &desc, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL)))
+		{
+			OutputDebugStringA("T5C: unable to lock indexed sprite surface.\n");
+			return;
+		}
+
+		bool converted = false;
+		const size_t rowBytes = width * 2; // The source dimensions are WORDs.
+		if (desc.lpSurface && desc.lPitch > 0 && static_cast<size_t>(desc.lPitch) >= rowBytes &&
+			desc.dwWidth >= width && desc.dwHeight >= height)
+		{
+			const unsigned long long bytes = static_cast<unsigned long long>(height - 1) *
+				static_cast<size_t>(desc.lPitch) + rowBytes;
+			if (bytes <= static_cast<size_t>(-1))
+			{
+				converted = t5c_indexed_blit_rgb16(
+					pixels, pixelsLen, palette, 256 * 3,
+					static_cast<BYTE*>(desc.lpSurface), static_cast<size_t>(bytes),
+					width, height, width, static_cast<size_t>(desc.lPitch),
+					lpDXDirectDraw->bRDown, lpDXDirectDraw->bRUp,
+					lpDXDirectDraw->bGDown, lpDXDirectDraw->bGUp,
+					lpDXDirectDraw->bBDown, lpDXDirectDraw->bBUp) != 0;
+			}
+		}
+
+		const HRESULT unlocked = surface->Unlock(desc.lpSurface);
+		if (!converted || FAILED(unlocked))
+			OutputDebugStringA("T5C: indexed sprite conversion failed.\n");
+	}
+
 	struct stricmppred : public std::binary_function<std::string, std::string, bool>
 	{
 		bool operator()(const std::string& x, const std::string& y) const
@@ -262,7 +314,7 @@ void  CV2Database::LoadIndex()
 unsigned char  CV2Database::CalcChecksumComp2(unsigned char	*pData, unsigned long dwNbrData)
 {
 	if (!pData || dwNbrData <= 0)
-		return 0x00; // pas de données a calculer
+		return 0x00; // pas de donnÃ©es a calculer
 
 	unsigned char chkSum;
 	unsigned char sumByte = 0x00;
@@ -444,7 +496,7 @@ void CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 		// on dois construire la surface directX et changer le type
 		// pour dire que maintenant il est non compresser...
 
-		LoadSpriteUnpack_DD(lplpSpriteInfo, ii, pchUnpack, lpszID, lpPal);
+		LoadSpriteUnpack_DD(lplpSpriteInfo, ii, pchUnpack, static_cast<size_t>(lg) * ht, lpszID, lpPal);
 		(*lplpSpriteInfo)->Header.dwCompType = COMP_DD;
 
 		if (pchUnpack)
@@ -505,7 +557,7 @@ VOID CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 
 		// on dois construire la surface directX et changer le type
 		// pour dire que maintenant il est non compresser...
-		LoadSpriteUnpack_DD(lplpSpriteInfo, ii, pchUnpack, lpszID, lpPal);
+		LoadSpriteUnpack_DD(lplpSpriteInfo, ii, pchUnpack, dwTailleUnc, lpszID, lpPal);
 
 		if (pchUnpack)
 			delete[]pchUnpack;
@@ -568,43 +620,13 @@ void CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii,
 		(*lplpSpriteInfo)->Data.lpDDSurface->SetColorKey(DDCKEY_SRCBLT, &ddColorKey);
 	}
 
-	DDSURFACEDESC Surface;
-	memset(&Surface, 0, sizeof(Surface));
-	Surface.dwSize = sizeof(Surface);
-
-
-	(*lplpSpriteInfo)->Data.lpDDSurface->Lock(NULL, &Surface, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-
-	LPBYTE lpbDest = (LPBYTE)Surface.lpSurface;
-	LPBYTE lpbSource = (*lplpSpriteInfo)->Data.lpbChunck;
-	long   lPitch = Surface.lPitch;
-
-
-	WORD wPal, wRed, wGreen, wBlue, wColor;
-
-	if (CV2PalManager::GetInstance()->m_plRefPal.GetPalette() == nullptr) // DaP ajout
-		CV2PalManager::GetInstance()->m_plRefPal.LoadPalette("Bright1"); // DaP ajout
+	if (CV2PalManager::GetInstance()->m_plRefPal.GetPalette() == nullptr)
+		CV2PalManager::GetInstance()->m_plRefPal.LoadPalette("Bright1");
 	LPBYTE lpPal = CV2PalManager::GetInstance()->GetPal("", 1);
-	for (int i = 0; i < wHeight; i++)
-	{
-		for (int j = 0; j < wWidth; j++)
-		{
-			wPal = (*(BYTE *)(lpbSource + j)) * 3;
-			wRed = (lpPal[wPal]) >> lpDXDirectDraw->bRDown;
-			wGreen = (lpPal[wPal + 1]) >> lpDXDirectDraw->bGDown;
-			wBlue = (lpPal[wPal + 2]) >> lpDXDirectDraw->bBDown;
+	BlitIndexedSprite((*lplpSpriteInfo)->Data.lpDDSurface,
+		(*lplpSpriteInfo)->Data.lpbChunck, (*lplpSpriteInfo)->Header.dwDataUnpack,
+		lpPal, wWidth, wHeight);
 
-			wColor = (wRed << lpDXDirectDraw->bRUp) + (wGreen << lpDXDirectDraw->bGUp) + (wBlue << lpDXDirectDraw->bBUp);
-
-			lpbDest[(j << 1) + 1] = (BYTE)(wColor >> 8);
-			lpbDest[(j << 1)] = (BYTE)(wColor & 0xFF);
-		}
-		lpbDest += lPitch;
-		lpbSource += wWidth;
-	}
-
-
-	(*lplpSpriteInfo)->Data.lpDDSurface->Unlock(Surface.lpSurface);
 
 	if ((*lplpSpriteInfo)->Data.lpbChunck)
 		delete[](*lplpSpriteInfo)->Data.lpbChunck;
@@ -617,7 +639,7 @@ void CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii,
 // Load a Sprite RAW.
 // 
 //////////////////////////////////////////////////////////////////////////////////////////
-void CV2Database::LoadSpriteUnpack_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, BYTE *pchUnpackData, LPCTSTR lpszID, LPBYTE lpPal)
+void CV2Database::LoadSpriteUnpack_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, BYTE *pchUnpackData, size_t unpackedSize, LPCTSTR lpszID, LPBYTE lpPal)
 {
 	WORD wWidth = (*lplpSpriteInfo)->Header.dwWidth;
 	wWidth = (wWidth + 3)&~3;
@@ -632,7 +654,7 @@ void CV2Database::LoadSpriteUnpack_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEAD
 	Surface.dwHeight = wHeight;
 	DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Surface, &(*lplpSpriteInfo)->Data.lpDDSurface, NULL), "Cheap Ass");
 
-	WORD wPal, wRed, wGreen, wBlue, wColor;
+	WORD wPal, wRed, wGreen, wBlue;
 //////////////////////////////////////////////////////////////////////////////////////////
 // DaP ajout
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -666,32 +688,8 @@ void CV2Database::LoadSpriteUnpack_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEAD
 	(*lplpSpriteInfo)->Data.lpDDSurface->SetColorKey(DDCKEY_SRCBLT, &ColorKey);
 
 
-	(*lplpSpriteInfo)->Data.lpDDSurface->Lock(NULL, &Surface, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-
-	LPBYTE lpbDest = (LPBYTE)Surface.lpSurface;
-	LPBYTE lpbSource = pchUnpackData;
-	long   lPitch = Surface.lPitch;
-
-	//WORD wPal, wRed, wGreen, wBlue, wColor;
-
-
-	for (int i = 0; i < wHeight; i++)
-	{
-		for (int j = 0; j < wWidth; j++)
-		{
-			wPal = (*(BYTE *)(lpbSource + j)) * 3;
-			wRed = (lpPal[wPal]) >> lpDXDirectDraw->bRDown;
-			wGreen = (lpPal[wPal + 1]) >> lpDXDirectDraw->bGDown;
-			wBlue = (lpPal[wPal + 2]) >> lpDXDirectDraw->bBDown;
-			wColor = (wRed << lpDXDirectDraw->bRUp) + (wGreen << lpDXDirectDraw->bGUp) + (wBlue << lpDXDirectDraw->bBUp);
-
-			lpbDest[(j << 1) + 1] = (BYTE)(wColor >> 8);
-			lpbDest[(j << 1)] = (BYTE)(wColor & 0xFF);
-		}
-		lpbDest += lPitch;
-		lpbSource += wWidth;
-	}
-	(*lplpSpriteInfo)->Data.lpDDSurface->Unlock(Surface.lpSurface);
+	BlitIndexedSprite((*lplpSpriteInfo)->Data.lpDDSurface,
+		pchUnpackData, unpackedSize, lpPal, wWidth, wHeight);
 }
 
 void CV2Database::GetOffsetAndDB(LPSTR lpszID, long &dwOffset, char &bDB)

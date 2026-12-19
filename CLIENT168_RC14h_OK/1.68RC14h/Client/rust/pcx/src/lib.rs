@@ -1,7 +1,9 @@
 use std::slice;
 
+mod indexed;
+use indexed::{blit_indexed, image_len, palette_table, PALETTE_SIZE};
+
 const HEADER_SIZE: usize = 128;
-const PALETTE_SIZE: usize = 768;
 const MAX_DECODED_BYTES: usize = 16 * 1024 * 1024;
 
 struct Image<'a> {
@@ -86,37 +88,14 @@ fn blit(
         return None;
     }
     let channels = [channel(red)?, channel(green)?, channel(blue)?];
-    let row_bytes = width.checked_mul(2)?;
-    let needed = height
-        .checked_sub(1)?
-        .checked_mul(pitch)?
-        .checked_add(row_bytes)?;
-    if width == 0 || pitch < row_bytes || output.len() < needed {
+    if output.len() < image_len(width, height, pitch, 2)? {
         return None;
     }
-
-    let mut colors = [[0; 2]; 256];
-    for (color, rgb) in colors.iter_mut().zip(image.palette.chunks_exact(3)) {
-        let mut packed = 0u16;
-        for (&component, (down, up)) in rgb.iter().zip(channels) {
-            packed |= (u16::from(component) >> down) << up;
-        }
-        *color = packed.to_le_bytes();
-    }
-
-    for (y, row) in image
-        .pixels
-        .chunks_exact(image.stride)
-        .take(height.min(image.height))
-        .enumerate()
-    {
-        let visible = width.min(image.width);
-        let output = &mut output[y * pitch..y * pitch + visible * 2];
-        for (pixel, &index) in output.chunks_exact_mut(2).zip(&row[..visible]) {
-            pixel.copy_from_slice(&colors[usize::from(index)]);
-        }
-    }
-    Some(())
+    let colors = palette_table(image.palette, channels)?;
+    blit_indexed(
+        &image.pixels, image.stride, output, pitch,
+        width.min(image.width), height.min(image.height), &colors,
+    )
 }
 
 /// Decodes a PCX into the visible portion of a locked 16-bit DirectDraw surface.
