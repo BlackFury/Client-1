@@ -14,6 +14,13 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - name: Test the Rust image decoder
+        shell: pwsh
+        run: |
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/pcx/Cargo.toml'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Compile the Win32 client
         shell: pwsh
         run: |

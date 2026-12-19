@@ -1,175 +1,64 @@
 #include "pch.h"
-#include <windows.h>
-#include "IDirectXDraw.H"
 #include "IDirectXPcx.H"
-#include "Global.h"
-#include "PowerDebug.h"
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
 
-extern Global g_Global;
+extern "C" int __cdecl t5c_pcx_blit_rgb16(
+    const unsigned char* input, size_t inputSize, unsigned char* output, size_t outputSize,
+    size_t width, size_t height, size_t pitch, unsigned short red, unsigned short green, unsigned short blue);
 
-HRESULT IDirectXPcx::LoadPcxImage(LPCSTR filename,int dwWidth,int dwHeight) {
-/* This function loads a PCX file into the image structure. The function
- * has three main parts: 1. load the PCX header, 2. load the image data and
- * decompress it and 3. load the palette data.
- */
-	HFILE          hfile;		 // File pointer for the PCX file
-	HRESULT			hresult;
+HRESULT IDirectXPcx::LoadPcxImage(LPCSTR filename, int width, int height)
+{
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096)
+        return FALSE;
 
-	if ((hfile = _lopen(filename, OF_READ)) == HFILE_ERROR) {
-	// Can't open the file.
-		//return DDERR_NOTFOUND;
-		LOG << "* DBG = Cannot open file " << (char *)filename << "\r\n";
-		hfile = NULL;
-      return NULL;
-	}
-		
-	if (!(hresult = LoadPalette(hfile)))
-	// Can't load the palette.
-		return NULL;
+    LPDIRECTDRAWSURFACE surface = ImageSurface();
+    if (!surface)
+        return FALSE;
 
-	if (!(hresult = LoadHeader(hfile)))
-	// Can't load the header.
-		return NULL;
-	
-	if (!(hresult = LoadImage(hfile,dwWidth,dwHeight)))
-	// Can't load the image.
-		return NULL;
+    DDPIXELFORMAT format = {};
+    format.dwSize = sizeof(format);
+    if (FAILED(surface->GetPixelFormat(&format)) || !(format.dwFlags & DDPF_RGB) ||
+        format.dwRGBBitCount != 16)
+        return FALSE;
 
-	_lclose(hfile);
-	Sleep(100);
+    std::unique_ptr<FILE, decltype(&fclose)> file(fopen(filename, "rb"), fclose);
+    if (!file || fseek(file.get(), 0, SEEK_END) != 0)
+        return FALSE;
 
-	return TRUE;
-}
+    const long length = ftell(file.get());
+    if (length <= 0 || length > 32 * 1024 * 1024 || fseek(file.get(), 0, SEEK_SET) != 0)
+        return FALSE;
 
-HRESULT IDirectXPcx::LoadHeader(HFILE &hfile) {
-/* Load the PCX Header.
- */
-	if (!hfile)
-		return NULL;
-	PcxHeader     header;      // PCX Header
+    std::vector<unsigned char> encoded(static_cast<size_t>(length));
+    if (fread(encoded.data(), 1, encoded.size(), file.get()) != encoded.size())
+        return FALSE;
 
-	_llseek(hfile, 0, FILE_BEGIN);
-   _lread(hfile, &header, 128);
-	return SetHeader(&header);
-}
+    const size_t rowBytes = static_cast<size_t>(width) * 2;
+    std::vector<unsigned char> pixels(rowBytes * height);
+    if (!t5c_pcx_blit_rgb16(encoded.data(), encoded.size(), pixels.data(), pixels.size(),
+                           width, height, rowBytes, static_cast<unsigned short>(format.dwRBitMask),
+                           static_cast<unsigned short>(format.dwGBitMask),
+                           static_cast<unsigned short>(format.dwBBitMask)))
+        return FALSE;
 
-HRESULT IDirectXPcx::LoadImage(HFILE &hfile,int dwWidth,int dwHeight) {
-/* Decompress the PCX file.
- */
-	WORD *ImageBuffer;         // Image Buffer
-	int            Index       = 0;     // Number of bytes decompressed
-   int            IndexX      = 0;     // Number of bytes decompressed
-   int            IndexY      = 0;     // Number of bytes decompressed
-   int            dwCenterOffset = 0;
-	int			   LoadCounter = 0;     // Number of bytes before reloading
-	int            nBlock      = 1000000; // Number of bytes in a Block
-	unsigned char  Pixel       = 0;     // Pixel data
-   WORD           wColor = 0;
-	unsigned char  nBytes;              // Number of Bytes in current RLE run
-	unsigned char *BlockBuffer;         // Block Buffer
-														
-	if (!(BlockBuffer = new unsigned char [nBlock]))
-	// Not enough memory
-		return DDERR_OUTOFMEMORY;
+    DDSURFACEDESC desc = {};
+    desc.dwSize = sizeof(desc);
+    if (FAILED(surface->Lock(NULL, &desc, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL)))
+        return FALSE;
 
-   PcxHeader     header;      // PCX Header
+    const bool fits = desc.lpSurface && desc.lPitch > 0 && static_cast<size_t>(desc.lPitch) >= rowBytes &&
+                      desc.dwWidth >= static_cast<DWORD>(width) && desc.dwHeight >= static_cast<DWORD>(height);
+    if (fits) {
+        auto* destination = static_cast<unsigned char*>(desc.lpSurface);
+        const auto* source = pixels.data();
+        for (int row = 0; row < height; ++row) {
+            memcpy(destination + row * static_cast<size_t>(desc.lPitch), source + row * rowBytes, rowBytes);
+        }
+    }
 
-	_llseek(hfile, 0, FILE_BEGIN);
-   _lread(hfile, &header, 128);
-
-
-	// Lock the Image Surface
-	DDSURFACEDESC desc;
-	memset(&desc, 0, sizeof(desc));
-	desc.dwSize = sizeof(desc);
-
-	int x = ImageSurface()->Lock(NULL, &desc, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR,
-			                 NULL);
-
-	ImageBuffer = (WORD *)desc.lpSurface;
-	long lPitch      = desc.lPitch;
-   /*int toto = sizeof(ImageBuffer);*///BLBLBL 29 mars 2009 suppr. lignes inutilisée
-	
-	if (!hfile) 
-   {
-      memset(ImageBuffer, 0, dwWidth*dwHeight*2/*g_Global.GetDisplayW()*g_Global.GetDisplayH()*2*/);
-	} 
-   else 
-   {
-      int dwOffSetYTmp = 0;
-             
-		// Loop and decompress the PCX.
-		while ((Index < dwWidth*dwHeight/*g_Global.GetDisplayW()*g_Global.GetDisplayH()*/) && IndexY <= header.height)
-      {
-			if (!(LoadCounter % nBlock))
-			// Need to load ?
-				_lread(hfile, BlockBuffer, nBlock);
-			Pixel = BlockBuffer[LoadCounter % nBlock];
-         LoadCounter++;
-		
-			if (Pixel > 192) 
-         {
-			// RLE compression.
-				nBytes = Pixel - 192;
-				if (!(LoadCounter % nBlock))
-				// Need to load ?
-					_lread(hfile, BlockBuffer, nBlock);
-				Pixel = BlockBuffer[LoadCounter % nBlock];
-            LoadCounter++;
-			
-				while (nBytes) 
-            {
-				// Replicate data in buffer num_bytes times.
-					nBytes--;
-               if (Index < dwWidth*dwHeight/*g_Global.GetDisplayW()*g_Global.GetDisplayH()*/) 
-               {
-                  wColor = ((Palette()[(Pixel*3)] >> lpDXDirectDraw->bRDown) << lpDXDirectDraw->bRUp) + ((Palette()[(Pixel*3)+1] >> lpDXDirectDraw->bGDown) << lpDXDirectDraw->bGUp) + ((Palette()[(Pixel*3)+2] >> lpDXDirectDraw->bBDown) << lpDXDirectDraw->bBUp);
-                  ImageBuffer[Index] = wColor;
-               }
-               Index++;
-               IndexX++;
-               if(IndexX >=header.bytes_per_line)
-               {
-                  IndexX = 0;
-                  IndexY ++;
-                  Index = (IndexY+dwOffSetYTmp)*desc.dwWidth;
-                  Index +=dwCenterOffset;
-               }
-				}
-			}
-			else 
-         {
-			// Not a RLE compression
-            if (Index < dwWidth*dwHeight/*g_Global.GetDisplayW()*g_Global.GetDisplayH()*/) 
-            {
-               wColor = ((Palette()[(Pixel*3)] >> lpDXDirectDraw->bRDown) << lpDXDirectDraw->bRUp) + ((Palette()[(Pixel*3)+1] >> lpDXDirectDraw->bGDown) << lpDXDirectDraw->bGUp) + ((Palette()[(Pixel*3)+2] >> lpDXDirectDraw->bBDown) << lpDXDirectDraw->bBUp);
-   				ImageBuffer[Index] = wColor;
-            }
-            Index++;
-            IndexX++;
-            if(IndexX >=header.bytes_per_line)
-            {
-               IndexX = 0;
-               IndexY ++;
-               Index = (IndexY+dwOffSetYTmp)*desc.dwWidth;
-               Index +=dwCenterOffset;
-            }
-			}
-      }
-	}
-
-
-	delete BlockBuffer;
-	ImageSurface()->Unlock(desc.lpSurface);
-
-	return TRUE;
-}
-
-HRESULT IDirectXPcx::LoadPalette(HFILE &hfile) {
-/* Load the Palette
- */
-	_llseek(hfile, -768l, FILE_END);
-   _lread(hfile, Palette(), 768);
-
-	return TRUE;
+    const HRESULT unlocked = surface->Unlock(desc.lpSurface);
+    return fits && SUCCEEDED(unlocked);
 }

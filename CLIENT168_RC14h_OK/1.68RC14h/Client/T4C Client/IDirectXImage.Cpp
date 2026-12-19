@@ -15,7 +15,6 @@ IDirectXImage::IDirectXImage(void) {
 /* Image Constructor.
  */
 	lpImageSurface = 0;
-   lpPal = NULL;
 }
 
 HRESULT IDirectXImage::Create(int dwWidth,int dwHeight) {
@@ -39,8 +38,6 @@ HRESULT IDirectXImage::Create(int dwWidth,int dwHeight) {
    // Can't create the Image Surface.
       return hresult;
 
-	lpPal          = new BYTE [768];
-
    return DD_OK;
 }
 
@@ -59,39 +56,20 @@ void IDirectXImage::Release(void) {
 		lpImageSurface = 0;
 	}
 
-   if (lpPal) {
-      delete lpPal;
-      lpPal = NULL;
-   }
+
 }
 
-HRESULT IDirectXImage::LoadImage(LPCSTR filename,int dwWidth,int dwHeight) {
-/* Load the Image
- */
-	if (!lpImageSurface)
-		Create(dwWidth,dwHeight);
-	
-	LPSTR extension;
+HRESULT IDirectXImage::LoadImage(LPCSTR filename, int width, int height)
+{
+    const char* extension = strrchr(filename, '.');
+    if (!extension || _stricmp(extension, ".PCX") != 0 || width <= 0 || height <= 0 ||
+        width > 4096 || height > 4096)
+        return FALSE;
 
-	extension = (LPSTR) strchr(filename, '.'); // DaP ajout de (LPSTR)
+    if (!lpImageSurface && FAILED(Create(width, height)))
+        return FALSE;
 
-	if (!_stricmp(extension, ".PCX")) 
-	// If it's a PCX file.				
-		return LoadPcxImage(filename,dwWidth,dwHeight);
-	
-	return NULL;
-}
-
-HRESULT IDirectXImage::SetHeader(void *header) {
-/* Set the Header of the Image (not very usefull for now)
- */
-	if (!(lpHeader = new char [sizeof(header)]))
-	// Not enought memory
-		return DDERR_OUTOFMEMORY;
-	memcpy(lpHeader, header, sizeof(header));
-	
-	delete lpHeader;
-	return TRUE;
+    return LoadPcxImage(filename, width, height);
 }
 
 LPDIRECTDRAWSURFACE IDirectXImage::ImageSurface(void) {
@@ -104,10 +82,4 @@ IDirectXImage::operator LPDIRECTDRAWSURFACE (void) {
 /* Return the Image Surface Pointer.
  */
 	return lpImageSurface;
-}
-
-LPBYTE IDirectXImage::Palette(void) {
-/* Return the Palette Entry Pointer.
- */
-	return lpPal;
 }

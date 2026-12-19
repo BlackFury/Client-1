@@ -12,11 +12,8 @@ class IDirectXImage
 {
 	private:
    public:
-		HRESULT SetHeader(void *header);
 		
-		LPVOID              lpHeader;       // A pointer to the picture header
 		LPDIRECTDRAWSURFACE lpImageSurface; // A pointer holding the picture
-      LPBYTE              lpPal;          // A pointer holding the palette
 																										
 	public:
 		IDirectXImage(void);          // Consturctor
@@ -28,7 +25,6 @@ class IDirectXImage
 
 		operator LPDIRECTDRAWSURFACE (void);
 		LPDIRECTDRAWSURFACE ImageSurface(void);
-		LPBYTE Palette(void);
 
 };
 
