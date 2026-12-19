@@ -1643,7 +1643,7 @@
   </ItemGroup>
   <ItemDefinitionGroup>
     <Link>
-      <AdditionalDependencies>$(ProjectDir)..\rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib;advapi32.lib;userenv.lib;bcrypt.lib;ntdll.lib;ws2_32.lib;dbghelp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(ProjectDir)..\rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib;advapi32.lib;userenv.lib;bcrypt.lib;ntdll.lib;ws2_32.lib;dbghelp.lib;synchronization.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <Target Name="BuildRustPcx" BeforeTargets="PrepareForBuild">
