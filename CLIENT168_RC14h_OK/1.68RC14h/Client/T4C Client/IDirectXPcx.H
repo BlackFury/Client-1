@@ -1,16 +1,14 @@
 #ifndef __DIRECTXPCX_H
 #define __DIRECTXPCX_H
 
-#include <ddraw.h>
+#include "RenderBackend.h"
 
 class IDirectXPcx
 {
-private:
-    virtual LPDIRECTDRAWSURFACE ImageSurface() = 0;
-
 public:
-    // The existing loading screens expect TRUE on success and FALSE on failure.
-    HRESULT LoadPcxImage(LPCSTR filename, int width, int height);
+    // The loader knows nothing about the window, graphics API or surface handle.
+    bool LoadPcxImage(const char* filename, int width, int height,
+                      t5c::render::ImageTarget& target);
 };
 
 #endif

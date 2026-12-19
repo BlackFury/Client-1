@@ -1,0 +1,132 @@
+#include "RenderBackend.h"
+#include "IDirectXPcx.H"
+
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+using namespace t5c::render;
+
+namespace {
+int calls = 0;
+bool decodeSucceeds = true;
+
+struct FakeFrame final : FrameBackend {
+    int clearCount = 0;
+    int presentCount = 0;
+    bool clearResult = true;
+
+    bool ClearBlack() override { ++clearCount; return clearResult; }
+    void Present() override { ++presentCount; }
+};
+
+struct FakeImage final : ImageTarget {
+    PixelFormat layout = {16, 0xf800, 0x07e0, 0x001f, 0};
+    mutable int describeCount = 0;
+    int uploadCount = 0;
+    bool describeSucceeds = true;
+    bool uploadSucceeds = true;
+
+    bool DescribeFormat(PixelFormat& format) const override {
+        ++describeCount;
+        format = layout;
+        return describeSucceeds;
+    }
+    bool Upload(const ImageView& image) override {
+        ++uploadCount;
+        assert(HasCompleteRows(image));
+        assert(image.width == 2 && image.height == 2 && image.pitch == 4);
+        assert(image.byteCount == 8);
+        assert(image.format.bitsPerPixel == 16);
+        const unsigned char expected[] = {0, 248, 224, 7, 31, 0, 255, 255};
+        assert(std::memcmp(image.pixels, expected, sizeof(expected)) == 0);
+        return uploadSucceeds;
+    }
+};
+}
+
+#if defined(_WIN32)
+#define T5C_RUST_CALL __cdecl
+#else
+#define T5C_RUST_CALL
+#endif
+// Test double for the Rust decoder: exercises the actual portable C++ loader,
+// argument forwarding and upload/error propagation; actual pixel decoding is
+// separately covered by the Rust unit tests.
+extern "C" int T5C_RUST_CALL t5c_pcx_blit_rgb16(
+    const unsigned char* input, std::size_t inputSize, unsigned char* output,
+    std::size_t outputSize, std::size_t width, std::size_t height, std::size_t pitch,
+    unsigned short red, unsigned short green, unsigned short blue) {
+    ++calls;
+    assert(inputSize == 4 && std::memcmp(input, "test", 4) == 0);
+    assert(outputSize == 8 && width == 2 && height == 2 && pitch == 4);
+    assert(red == 0xf800 && green == 0x07e0 && blue == 0x001f);
+    if (!decodeSucceeds) return 0;
+    const unsigned char decoded[] = {0, 248, 224, 7, 31, 0, 255, 255};
+    std::memcpy(output, decoded, sizeof(decoded));
+    return 1;
+}
+
+int main(int argc, char** argv) {
+    assert(argc == 2);
+    FakeFrame a, b;
+    auto& frames = Frames();
+    assert(!frames.ClearBlack());
+    frames.Present();
+    frames.Attach(a);
+    assert(frames.ClearBlack());
+    frames.Present();
+    assert(a.clearCount == 1 && a.presentCount == 1);
+    a.clearResult = false;
+    assert(!frames.ClearBlack());
+    frames.Attach(b);
+    frames.Detach(a);
+    frames.Present();
+    assert(a.presentCount == 1 && b.presentCount == 1);
+    frames.Detach(b);
+    frames.Present();
+    assert(!frames.ClearBlack() && b.presentCount == 1);
+
+    // Independent source stride and last-row length.
+    unsigned char bytes[10] = {};
+    ImageView view = {bytes, sizeof(bytes), 2, 2, 6, {16, 0xf800, 0x07e0, 0x001f, 0}};
+    assert(HasCompleteRows(view));
+    view.byteCount = 9;
+    assert(!HasCompleteRows(view));
+    view.byteCount = sizeof(bytes);
+    view.pitch = 3;
+    assert(!HasCompleteRows(view));
+    view.pitch = 6;
+    view.width = static_cast<std::size_t>(-1);
+    assert(!HasCompleteRows(view));
+    view.width = 2;
+    view.height = 0;
+    assert(!HasCompleteRows(view));
+
+    FILE* file = std::fopen(argv[1], "wb");
+    assert(file);
+    assert(std::fwrite("test", 1, 4, file) == 4);
+    assert(std::fclose(file) == 0);
+    IDirectXPcx loader;
+    FakeImage target;
+    assert(loader.LoadPcxImage(argv[1], 2, 2, target));
+    assert(calls == 1 && target.uploadCount == 1);
+    target.uploadSucceeds = false;
+    assert(!loader.LoadPcxImage(argv[1], 2, 2, target));
+    assert(calls == 2 && target.uploadCount == 2);
+    decodeSucceeds = false;
+    assert(!loader.LoadPcxImage(argv[1], 2, 2, target));
+    assert(calls == 3 && target.uploadCount == 2);
+    target.layout.bitsPerPixel = 32;
+    assert(!loader.LoadPcxImage(argv[1], 2, 2, target));
+    target.layout.bitsPerPixel = 16;
+    target.describeSucceeds = false;
+    assert(!loader.LoadPcxImage(argv[1], 2, 2, target));
+    assert(!loader.LoadPcxImage(argv[1], -1, 2, target));
+    assert(calls == 3 && target.uploadCount == 2);
+    target.describeSucceeds = true;
+    assert(std::remove(argv[1]) == 0);
+    assert(!loader.LoadPcxImage(argv[1], 2, 2, target));
+    assert(calls == 3 && target.uploadCount == 2);
+    std::puts("Portable rendering contracts passed.");
+}

@@ -2,6 +2,7 @@
 #define __DIRECTXDRAW
 
 #include <ddraw.h>
+#include "RenderBackend.h"
 #include "SystemInfo.h"
 #include "Global.h"
                        
@@ -16,7 +17,8 @@ extern bool primaryDrawBuffer;
 #define DXDReleaseDC lpDXDirectDraw->ReleaseDC
 #define DXDGetFDC lpDXDirectDraw->GetFDC
 #define DXDReleaseFDC lpDXDirectDraw->ReleaseFDC
-#define DXDFlip lpDXDirectDraw->Flip
+// Compatibility entry point: all existing callers use the selected backend.
+inline void DXDFlip() { t5c::render::Frames().Present(); }
 #define DXDBlt lpDXDirectDraw->Blt
 #define DXDBlt2 lpDXDirectDraw->Blt2
 #define DXDRestoreView lpDXDirectDraw->RestoreView

@@ -10,6 +10,18 @@ permissions:
   contents: read
 
 jobs:
+  render-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test portable rendering contracts
+        shell: bash
+        run: |
+          cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
+          g++ -std=c++14 -Wall -Wextra -Werror -pedantic -I 'T4C Client' -x c++ \
+            'T4C Client/IDirectXPcx.Cpp' tests/render_backend_test.cpp \
+            -o "$RUNNER_TEMP/t5c-render-test"
+          "$RUNNER_TEMP/t5c-render-test" "$RUNNER_TEMP/t5c-render-test.pcx"
   build:
     runs-on: windows-2022
     steps:

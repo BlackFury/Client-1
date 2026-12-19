@@ -29,6 +29,38 @@ static LPDIRECTDRAWSURFACE  lpDXDummySurface = NULL;
 LPDIRECTXDRAW        lpDXDirectDraw = NULL;
 bool primaryDrawBuffer = true;
 
+// Adapter for the frame operations still implemented by DirectDraw.
+// Kept separate from IDirectXDraw so the portable interface can be implemented
+// by Rust/wgpu later without exposing this object's COM surfaces.
+namespace {
+class DirectDrawFrameBackend final : public t5c::render::FrameBackend {
+public:
+    void Bind(IDirectXDraw& draw) {
+        owner_ = &draw;
+        t5c::render::Frames().Attach(*this);
+    }
+    void Unbind(IDirectXDraw& draw) {
+        if (owner_ != &draw) return;
+        t5c::render::Frames().Detach(*this);
+        owner_ = nullptr;
+    }
+    bool ClearBlack() override {
+        if (!owner_ || !lpDXComplexSurface) return false;
+        DDBLTFX fx = {};
+        fx.dwSize = sizeof(fx);
+        fx.dwFillColor = 0;
+        return lpDXComplexSurface->Blt(NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx) == DD_OK;
+    }
+    void Present() override {
+        if (owner_) owner_->Flip();
+    }
+
+private:
+    IDirectXDraw* owner_ = nullptr;
+};
+DirectDrawFrameBackend directDrawFrames;
+}
+
 IDirectXDraw::IDirectXDraw(void) {
 /* Initialize the DirectX Environment.
    */                      
@@ -100,7 +132,7 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
          return hresult;// Can't set the Cooperative Level.
    }   
    
-   //SetWindowPos(hwnd,NULL,0,0,g_Global.GetDisplayW(),g_Global.GetDisplayH(),SWP_DRAWFRAME); // steph désactivation
+   //SetWindowPos(hwnd,NULL,0,0,g_Global.GetDisplayW(),g_Global.GetDisplayH(),SWP_DRAWFRAME); // steph dÃ©sactivation
    SetWindowPos(hwnd, NULL, (GetSystemMetrics(SM_CXSCREEN) - g_Global.GetScreenW()) / 2, (GetSystemMetrics(SM_CYSCREEN) - g_Global.GetScreenH()) / 4, g_Global.GetDisplayW(), g_Global.GetDisplayH(), SWP_DRAWFRAME); // steph ajout
 
    ShowWindow(hwnd,SW_SHOW);
@@ -399,7 +431,7 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
       LOG << "* DRW = 1-11\r\n";
    }
    DXCompleteInit = TRUE;
-
+   directDrawFrames.Bind(*this);
 
    return DD_OK;
 }
@@ -413,6 +445,8 @@ void IDirectXDraw::RestoreDisplayMode(void) {
 extern AppManagement g_App;
 
 void IDirectXDraw::Release(void) {
+   // Do not call the presentation backend after its surfaces are released.
+   directDrawFrames.Unbind(*this);
 /* Close the DirectX Draw Environment.
  */                      
 	if (lpBackBuffer/* && g_App.isFocus() */) { //BLBL Freeze test
@@ -1042,15 +1076,12 @@ void DXDSetView2(void) {
 */}
 
 HRESULT DXDClear(void) {
-	DDBLTFX ddbltfx;
-    ddbltfx.dwSize = sizeof(ddbltfx);
-    ddbltfx.dwFillColor = 0;
-      
-    return lpDXComplexSurface->Blt(NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &ddbltfx);
+    // The existing callers only distinguish DD_OK from an unsuccessful clear.
+    return t5c::render::Frames().ClearBlack() ? DD_OK : E_FAIL;
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
-//LPDIRECTDRAWSURFACE IDirectXDraw::PicklockFrontBuffer //BLBL 26 mars 2009 désactivé complètement cette fonction.
+//LPDIRECTDRAWSURFACE IDirectXDraw::PicklockFrontBuffer //BLBL 26 mars 2009 dÃ©sactivÃ© complÃ¨tement cette fonction.
 //////////////////////////////////////////////////////////////////////////////////////////
 // Gets a lock on the front buffer. If the surface as lost, the fonction
 // will try to restore it only if the application currently has the focus. 

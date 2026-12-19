@@ -512,6 +512,12 @@
     <ClInclude Include="IDirectXDraw.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="RenderBackend.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="DirectDrawImageTarget.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="IDirectXFont.H">
       <Filter>Header Files</Filter>
     </ClInclude>

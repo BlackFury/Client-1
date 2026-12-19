@@ -1512,6 +1512,8 @@
     <ClInclude Include="GUILocalString.h" />
     <ClInclude Include="Icon3D.h" />
     <ClInclude Include="IDirectXDraw.h" />
+    <ClInclude Include="RenderBackend.h" />
+    <ClInclude Include="DirectDrawImageTarget.h" />
     <ClInclude Include="IDirectXFont.H" />
     <ClInclude Include="IDirectXImage.H" />
     <ClInclude Include="IDirectXPcx.H" />

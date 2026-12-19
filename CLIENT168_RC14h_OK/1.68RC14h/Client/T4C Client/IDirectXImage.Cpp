@@ -4,6 +4,7 @@
 
 #include "IDirectXDraw.H"
 #include "IDirectXImage.H"
+#include "DirectDrawImageTarget.h"
 #include "PowerDebug.h"
 #include "App.h"
 #include "Global.h"
@@ -69,7 +70,9 @@ HRESULT IDirectXImage::LoadImage(LPCSTR filename, int width, int height)
     if (!lpImageSurface && FAILED(Create(width, height)))
         return FALSE;
 
-    return LoadPcxImage(filename, width, height);
+    DirectDrawImageTarget target(lpImageSurface);
+    // Preserve the TRUE/FALSE convention expected by the legacy callers.
+    return LoadPcxImage(filename, width, height, target) ? TRUE : FALSE;
 }
 
 LPDIRECTDRAWSURFACE IDirectXImage::ImageSurface(void) {
