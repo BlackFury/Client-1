@@ -16,10 +16,15 @@ render-frame and selected monitor share exactly the same aspect ratio; choose
 The GPU scales the legacy frame; the world is **not rendered at native resolution**
 yet. Windowed mode otherwise preserves the existing client stretch/cursor mapping.
 
-The regular executable without T5C_RENDERER=wgpu continues using DirectDraw.
+The regular executable without --t5c-wgpu / --t5c-wgpu-borderless or
+T5C_RENDERER=wgpu continues using DirectDraw. The supplied launchers pass an
+explicit command-line switch as well as environment selection; renderer intent
+is preserved on the historical client restart.
 If the DLL is absent, a GPU is unavailable or upload/present fails, the client
-uses its DirectDraw windowed path. T5C-render.log in the game directory records
-the actual adapter backend, first presented frame, and any fallback.
+uses its DirectDraw windowed path. T5C-render.log in the game directory records the launcher and startup
+selection, actual adapter backend, first presented frame, and any fallback.
+The C++ startup/bridge traces fall back to %TEMP%\T5C-render.log if the game
+directory is not writable.
 No network, world data, character, or server changes.
 
 Next integration stage: SDL3 window, event/focus and mouse management, then

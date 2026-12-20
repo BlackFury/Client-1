@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <ddraw.h>
 #include "RenderBackend.h"
+#include "RenderLaunch.h"
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -38,18 +39,8 @@ class WgpuBridge {
     LONG_PTR oldStyle_;
     RECT oldRect_;
 
-    static bool EnvEquals(const char* key, const char* value) {
-        char buffer[32] = {};
-        DWORD length = GetEnvironmentVariableA(key, buffer, sizeof(buffer));
-        return length > 0 && length < sizeof(buffer) && _stricmp(buffer, value) == 0;
-    }
-
     static void Log(const char* message) {
-        FILE* file = fopen("T5C-render.log", "a");
-        if (file) {
-            fprintf(file, "bridge: %s\n", message);
-            fclose(file);
-        }
+        t5c::render::TraceRenderLaunch("bridge", message);
     }
 
     bool Load() {
@@ -88,8 +79,8 @@ class WgpuBridge {
         }
     }
 
-    void TryBorderless(HWND hwnd, int srcWidth, int srcHeight) {
-        if (!EnvEquals("T5C_WGPU_BORDERLESS", "1")) return;
+    void TryBorderless(HWND hwnd, int srcWidth, int srcHeight, bool requested) {
+        if (!requested) return;
         HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         MONITORINFO info = {};
         info.cbSize = sizeof(info);
@@ -138,7 +129,11 @@ public:
     }
 
     void Start(HWND hwnd, bool windowed, int srcWidth, int srcHeight) {
-        if (!EnvEquals("T5C_RENDERER", "wgpu")) return;
+        const t5c::render::LaunchOptions options = t5c::render::ReadLaunchOptions();
+        if (!options.wgpu) {
+            Log("DirectDraw selected; renderer opt-in absent");
+            return;
+        }
         Guard guard(lock_);
         Log("experimental renderer requested");
         if (!windowed) {
@@ -163,7 +158,7 @@ public:
             Log("using DirectDraw: wgpu initialization failed");
             return;
         }
-        TryBorderless(hwnd, srcWidth, srcHeight);
+        TryBorderless(hwnd, srcWidth, srcHeight, options.borderless);
         InterlockedExchange(&active_, 1);
     }
 
