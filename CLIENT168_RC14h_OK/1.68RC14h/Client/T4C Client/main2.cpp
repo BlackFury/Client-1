@@ -9,6 +9,7 @@
 //#import "WebPatch.Exe" // DaP désactivation
 // Include Files
 #include <windows.h>
+#include "../T5CBranding.h"
 #include <shlobj.h>
 #include "App.h"
 #include "Bitmap.h"
@@ -511,7 +512,7 @@ BOOL WINAPI Dlg_Procd2 (HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		SetDlgItemText(hwnd, IDC_MESSAGE, g_LocalString[175] );
 		SetDlgItemText(hwnd, IDC_BOX, g_LocalString[176] );
 		SetDlgItemText(hwnd, IDCANCEL, g_LocalString[160] );
-		SetWindowText(hwnd, g_LocalString[9]);
+		SetWindowText(hwnd, T5C_DISPLAY_TITLE);
 		_beginthreadex(NULL, 0, Decryption, NULL, NULL, &ID);
 	}
 	
@@ -1465,7 +1466,7 @@ bool CreateWnd ( void )
 
 	hWnd = CreateWindow ( 
 		"AppClass", // Window Class Name
-		"The Fourth Coming: Rebirth", // Application Name
+		T5C_DISPLAY_TITLE, // Application Name
 		WS_POPUP,// | WS_MAXIMIZE, // Style
 		(GetSystemMetrics(SM_CXSCREEN)-g_Global.GetScreenW())/2, // left
 		(GetSystemMetrics(SM_CYSCREEN)-g_Global.GetScreenH())/2, // top
@@ -2127,8 +2128,8 @@ void InitializeTFCData(void)
 	
 	LOG << "24, ";
 	
-	char *lpszDialogTitle = new char[ strlen(g_LocalString[9]) + strlen(Version::GetVersionText()) + 5];
-	sprintf( lpszDialogTitle, "%s :: %s", g_LocalString[9], Version::GetVersionText() );
+	char *lpszDialogTitle = new char[ sizeof(T5C_DISPLAY_TITLE) - 1 + strlen(Version::GetVersionText()) + 5];
+	sprintf( lpszDialogTitle, "%s :: %s", T5C_DISPLAY_TITLE, Version::GetVersionText() );
 	sprintf(g_strGeneralMessage,g_GUILocalString[130]);
 	CT4CLauncher *pLauncher = new CT4CLauncher();
 	pLauncher->CreateNMDialog(lpszDialogTitle,(char*)Version::GetVersionText(),pConfig->strPath,pConfig->strSavePath,pConfig->strAccountName,pConfig->strAccountIP);
@@ -2993,9 +2994,6 @@ void InitializeTFCData(void)
      } */ // steph désactivation
 	 
 	 Connect_Title2    .LoadSprite(""); // steph Connect_Title2 retiré
-     /* Connect_D         .LoadSprite("Connect2_Rebirth");
-	 
-     Connect_V         .LoadSprite("Connect2_Vircom"); */ // steph désactivation
      Connect_Main_Back .LoadSprite("Connect_Main_Back");
      Connect_Main_BtnN .LoadSprite("Connect_Main_BtnN");
      Connect_Main_BtnD .LoadSprite("Connect_Main_BtnD");
@@ -3855,15 +3853,8 @@ void DrawFisrtLoadingText()
 	int dwY = g_Global.GetScreenH()-125;
 	fMenuFont->DrawFont(hdc, dwX,dwY , RGB(255, 255, 255), 0, g_LocalString[1]);
 	
-	char *Text  = new char [100];
-	char *Text2 = new char [100];
-	//char *Text3 = new char [100];
-	
-	strcpy(Text, g_LocalString[9]);
-	//strcat(Text, ": "); // steph désactivation
-	strcat(Text, g_LocalString[605]); // steph ajout
-	strcat(Text, g_LocalString[10]);
-	
+	char Text[] = T5C_DISPLAY_TITLE;
+
 	//int dwCnt = 0;//BLBLBL 29 mars 2009 suppr. lignes inutilisée
 	/*for(int i=0;i<dwCntFLT;i+=2)
 	{
@@ -3892,9 +3883,6 @@ void DrawFisrtLoadingText()
 	fMenuLittleFont->DrawFont(hdc, dwXdidYouKnow, dwYdidYouKnow, RGB(255, 255, 255), 0, TextDidYouKnow);
 	
 	
-	delete Text;
-	delete Text2;
-	//   delete Text3;
 	
 	DXDReleaseDC(hdc, 14);
 }

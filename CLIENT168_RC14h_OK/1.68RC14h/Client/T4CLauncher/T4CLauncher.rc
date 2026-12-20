@@ -34,15 +34,6 @@ IDB_BACK_SERVER_DLG     BITMAP                  "res\\ServerDlg.bmp"
 
 IDB_BTN_FRAME3          BITMAP                  "res\\BtnFrame3.bmp"
 
-/* IDB_BMP_BACK_INTRO      BITMAP                  "res\\BackIntro.bmp"
-IDB_LOGO                BITMAP  DISCARDABLE     "res\\logo.bmp"
-IDB_CREDIT_VIRCOM       BITMAP  DISCARDABLE     "res\\CreditVircom.bmp"
-IDB_CREDIT_REBIRTH     BITMAP                  "res\\CreditRebirth.bmp"
-
-IDB_CREDIT_INTRO        BITMAP                  "res\\CreditIntro.bmp"
-
-IDB_CREDIT_V2           BITMAP                  "res\\CreditV2.bmp" */ // steph désactivation
-
 IDB_BITMAP_HSB          BITMAP                  "res\\CCHSB.bmp"
 
 
@@ -159,14 +150,14 @@ BEGIN
     BEGIN
         BLOCK "040C04B0"
         BEGIN
-            //VALUE "CompanyName", "\0" // steph désactivation
-            VALUE "FileDescription", "T4CLauncher DLL"
+            VALUE "CompanyName", "BF Prod"
+            VALUE "FileDescription", "Lanceur T5C"
             VALUE "FileVersion", "1, 0, 0, 1"
             VALUE "InternalName", "T4CLauncher"
             VALUE "LegalCopyright", "Copyright (C) 2005"
             //VALUE "LegalTrademarks", "\0" // steph désactivation
             VALUE "OriginalFilename", "T4CLauncher.DLL"
-            VALUE "ProductName", "Bibliothèque de liaison dynamique T4CLauncher"
+            VALUE "ProductName", "T5C - Le Jugement Ultime"
             VALUE "ProductVersion", "1, 0, 0, 1"
         END
     END

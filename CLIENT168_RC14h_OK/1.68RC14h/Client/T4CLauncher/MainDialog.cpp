@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../T5CBranding.h"
 #include "t4clauncher.h"
 #include "MainDialog.h"
 #include "Zlib/zlib.h"
@@ -99,16 +100,11 @@ BEGIN_MESSAGE_MAP(CMainDialog, CDialog)
    ON_WM_ERASEBKGND()
    ON_WM_LBUTTONDOWN()
 	ON_BN_CLICKED(IDC_BTN_EXIT, OnBtnExit)
-	ON_BN_CLICKED(IDC_BTN_INTRO, OnBtnIntro)
 
 
 	//////////////////////////////////////////////////////////////////////////////////////////
 	// steph ajout
 	//////////////////////////////////////////////////////////////////////////////////////////
-	ON_BN_CLICKED(IDC_BTN_LINK1, OnBtnLink1)
-	ON_BN_CLICKED(IDC_BTN_LINK2, OnBtnLink2)
-	ON_BN_CLICKED(IDC_BTN_LINK3, OnBtnLink3)
-	ON_BN_CLICKED(IDC_BTN_LINK4, OnBtnLink4)
 
 
 
@@ -236,12 +232,6 @@ BOOL CMainDialog::OnInitDialog()
    m_staticTitle.SetText(m_strTitle);
    m_staticTitle.SetFont3D(TRUE,uicLabel::Type3D::Sunken);
 
-   /* m_staticLinkWeb.SetFontBold(TRUE);
-   m_staticLinkWeb.SetFontName("Arial");
-   m_staticLinkWeb.SetFontSize(12);
-   m_staticLinkWeb.SetForeColor(RGB(200,185,120));
-   m_staticLinkWeb.SetLinkEffect(TRUE,IDC_LINK_CURSOR,TRUE);
-   m_staticLinkWeb.SetTextLink("www.rebirth.com"); */ // steph désactivation
    m_staticConnectGeneral.SetFontBold(TRUE);
    m_staticConnectGeneral.SetFontName("Arial");
    m_staticConnectGeneral.SetFontSize(10);
@@ -343,7 +333,11 @@ BOOL CMainDialog::OnInitDialog()
    LoadAndPlayMusic(); */ // steph désactivation
    
 
-   m_btnIntro.SetText(m_Language[138]); // steph 138 au lieu de 151
+   m_btnIntro.ShowWindow(SW_HIDE);
+   m_btnLink1.ShowWindow(SW_HIDE);
+   m_btnLink2.ShowWindow(SW_HIDE);
+   m_btnLink3.ShowWindow(SW_HIDE);
+   m_btnLink4.ShowWindow(SW_HIDE);
 
 
 
@@ -372,12 +366,6 @@ BOOL CMainDialog::OnInitDialog()
 
 
 
-   /* m_BGBitmapC.LoadBitmap(IDB_BMP_BACK_INTRO);
-   m_dcBitmap.CreateCompatibleDC(NULL);
- 
-	// Content Data
-	m_ctrlCredit.FormatDataString(s,IDB_CREDIT_INTRO,IDB_CREDIT_REBIRTH,IDB_CREDIT_V2); */ // steph désactivation
-	
 	// use our own function for background drawing
 	m_ctrlCredit.m_pBackgroundPaint = CMainDialog::DrawCreditsBackground;
 	m_ctrlCredit.m_dwBackgroundPaintLParam = FALSE; // steph FALSE au lieu de TRUE
@@ -839,130 +827,10 @@ void CMainDialog::OnBtnExit()
 	m_dwAction = LAST_CONNECT_ACTION_EXIT;
 }
 
-void CMainDialog::OnBtnIntro() 
+void CMainDialog::OnBtnCredit()
 {
-	ShellExecute(0,0,"https://t4c-rebirth.com/",0,0,1); // steph ajout
-   if(m_bIntroStatus)
-   {
-      /* m_bIntroStatus = FALSE;
-      m_pNMShowAVI->CloseInterfaces();
-      KillTimer(TIMER_INTRO_DLS);
-      GetDlgItem(IDC_AVI_INTRO_1)->ShowWindow(SW_HIDE);
-      GetDlgItem(IDC_BMP_BACK_INTRO)->ShowWindow(SW_HIDE);
-      if(m_sLauncherConfig.dwSelectedServer == 0)
-      {
-         GetDlgItem(IDCM_STR_IP      )->ShowWindow(SW_SHOW);
-         GetDlgItem(IDCM_STR_LOGIN   )->ShowWindow(SW_SHOW);
-         GetDlgItem(IDCM_STR_PASSWORD)->ShowWindow(SW_SHOW);
-         GetDlgItem(IDC_MSTATIC_IP      )->ShowWindow(SW_SHOW);
-         GetDlgItem(IDC_MSTATIC_LOGIN   )->ShowWindow(SW_SHOW);
-         GetDlgItem(IDC_MSTATIC_PASSWORD)->ShowWindow(SW_SHOW);
-		 GetDlgItem(IDC_BMP_BACK_IP   )->ShowWindow(SW_SHOW);
-      }
-      m_staticConnectGeneral.ShowWindow(SW_SHOW);
-      m_ListInfo            .ShowWindow(SW_SHOW);
-      m_pDropServer         .ShowWindow(SW_SHOW);
-      m_btnConnect          .ShowWindow(SW_SHOW);
-      m_btnIntro.SetText(m_Language[138]);
-      GetDlgItem(IDC_BTN_SERVER_INFO)->EnableWindow(TRUE);
-      GetDlgItem(IDC_BTN_CREDIT     )->EnableWindow(TRUE);
-      ChangeConnectStat(TRUE); */ // steph désactivation
-   }
-   else
-   {
-      /* SetTimer(TIMER_INTRO_FIRST_PLAY,300,0);
-      m_staticConnectGeneral.ShowWindow(SW_HIDE);
-      m_ListInfo            .ShowWindow(SW_HIDE);
-      m_pDropServer         .ShowWindow(SW_HIDE);
-      m_btnConnect          .ShowWindow(SW_HIDE);
-      GetDlgItem(IDCM_STR_IP      )->ShowWindow(SW_HIDE);
-      GetDlgItem(IDCM_STR_LOGIN   )->ShowWindow(SW_HIDE);
-      GetDlgItem(IDCM_STR_PASSWORD)->ShowWindow(SW_HIDE);
-      GetDlgItem(IDC_MSTATIC_IP      )->ShowWindow(SW_HIDE);
-      GetDlgItem(IDC_MSTATIC_LOGIN   )->ShowWindow(SW_HIDE);
-      GetDlgItem(IDC_MSTATIC_PASSWORD)->ShowWindow(SW_HIDE);
-	  GetDlgItem(IDC_BMP_BACK_IP   )->ShowWindow(SW_HIDE);
-      GetDlgItem(IDC_BMP_BACK_INTRO)->ShowWindow(SW_SHOW); */ // steph désactivation
-   }
-   
+    MessageBox("Production et d\xe9veloppement : " T5C_PRODUCER, T5C_DISPLAY_TITLE, MB_OK);
 }
-
-
-
-
-
-//////////////////////////////////////////////////////////////////////////////////////////
-// steph ajout
-//////////////////////////////////////////////////////////////////////////////////////////
-void CMainDialog::OnBtnLink1()
-{
-	ShellExecute(0, 0, "https://t4c-rebirth.com/foire-aux-questions.php", 0, 0, 1);
-}
-
-
-void CMainDialog::OnBtnLink2()
-{
-	ShellExecute(0, 0, "https://t4c-rebirth.com/shop/", 0, 0, 1);
-}
-
-void CMainDialog::OnBtnLink3()
-{
-	ShellExecute(0, 0, "https://t4c-rebirth.com/modules/login.php", 0, 0, 1);
-}
-
-void CMainDialog::OnBtnLink4()
-{
-	ShellExecute(0, 0, "https://t4c-rebirth.com/forum/", 0, 0, 1);
-}
-
-
-
-
-
-void CMainDialog::OnBtnCredit() 
-{
-	if(m_bCreditStatus)
-   {
-      m_bCreditStatus = FALSE;
-      m_ctrlCredit.ShowWindow(SW_HIDE);
-      GetDlgItem(IDC_BMP_BACK_INTRO)->ShowWindow(SW_HIDE);
-      m_staticConnectGeneral.ShowWindow(SW_SHOW);
-      m_ListInfo            .ShowWindow(SW_SHOW);
-      m_pDropServer         .ShowWindow(SW_SHOW);
-      m_btnConnect          .ShowWindow(SW_SHOW);
-      if(m_sLauncherConfig.dwSelectedServer == 0)
-      {
-         GetDlgItem(IDCM_STR_IP      )->ShowWindow(SW_SHOW);
-         GetDlgItem(IDCM_STR_LOGIN   )->ShowWindow(SW_SHOW);
-         GetDlgItem(IDCM_STR_PASSWORD)->ShowWindow(SW_SHOW);
-         GetDlgItem(IDC_MSTATIC_IP      )->ShowWindow(SW_SHOW);
-         GetDlgItem(IDC_MSTATIC_LOGIN   )->ShowWindow(SW_SHOW);
-         GetDlgItem(IDC_MSTATIC_PASSWORD)->ShowWindow(SW_SHOW);
-		 GetDlgItem(IDC_BMP_BACK_IP   )->ShowWindow(SW_SHOW);
-      }
-      m_btnCredit.SetText(m_Language[139]);
-      GetDlgItem(IDC_BTN_SERVER_INFO)->EnableWindow(TRUE);
-      GetDlgItem(IDC_BTN_INTRO      )->EnableWindow(TRUE);
-
-
-	  //////////////////////////////////////////////////////////////////////////////////////////
-	  // steph ajout
-	  //////////////////////////////////////////////////////////////////////////////////////////
-	  GetDlgItem(IDC_BTN_LINK1)->EnableWindow(TRUE);
-	  GetDlgItem(IDC_BTN_LINK2)->EnableWindow(TRUE);
-	  GetDlgItem(IDC_BTN_LINK3)->EnableWindow(TRUE);
-	  GetDlgItem(IDC_BTN_LINK4)->EnableWindow(TRUE);
-
-
-
-      ChangeConnectStat(TRUE);
-   }
-   else
-   {
-      SetTimer(TIMER_CREDIT_FIRST_PLAY,250,0);
-   }
-}
-
 
 void CMainDialog::OnTimer(UINT nIDEvent) 
 {

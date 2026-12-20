@@ -98,12 +98,6 @@ jobs:
           $mainText = $mainText.Replace('delete lpszDialogTitle;', 'delete [] lpszDialogTitle;')
           $mainText = $mainText.Replace('delete MemTest;', 'delete [] MemTest;')
           $mainText = $mainText.Replace('delete MsgDay;', 'delete [] MsgDay;')
-          # The loading screen renders the full localized text instead of copying it to a fixed buffer.
-          $loadingTextPattern = '(?s)\tchar \*Text  = new char \[100\];.*?\tstrcat\(Text, g_LocalString\[10\]\);'
-          if ([regex]::Matches($mainText, $loadingTextPattern).Count -ne 1) { throw 'Expected one fixed-buffer loading screen title.' }
-          $mainText = [regex]::Replace($mainText, $loadingTextPattern, {
-            '`tstd::string title = g_LocalString[9];`r`n`ttitle += g_LocalString[605];`r`n`ttitle += g_LocalString[10];`r`n`tchar* Text = &title[0];'.Replace('`t', "`t").Replace('`r`n', "`r`n")
-          })
           $tipPattern = 'char \*TextDidYouKnow = new char \[100\];[^\r\n]*\r?\n[^\r\n]*\r?\n\s*strcpy\(TextDidYouKnow, g_LocalString\[tipOfTheDay\]\);'
           if ([regex]::Matches($mainText, $tipPattern).Count -ne 1) { throw 'Expected one fixed-buffer loading screen tip.' }
           $mainText = [regex]::Replace($mainText, $tipPattern, 'char* TextDidYouKnow = g_LocalString[tipOfTheDay];')
