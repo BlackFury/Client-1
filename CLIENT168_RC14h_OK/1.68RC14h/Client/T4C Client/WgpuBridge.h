@@ -1,0 +1,235 @@
+#ifndef T5C_WGPU_BRIDGE_H
+#define T5C_WGPU_BRIDGE_H
+
+#include <windows.h>
+#include <ddraw.h>
+#include "RenderBackend.h"
+#include <cstdio>
+#include <cwchar>
+#include <cstring>
+#include <cstddef>
+
+// Temporary presentation adapter. DirectDraw still rasterizes the game into
+// its offscreen buffer; only the completed frame is uploaded/presented by Rust.
+// The DLL is optional and is loaded from the executable directory, never PATH.
+class WgpuBridge {
+    typedef void* (__cdecl *CreateFn)(void*, void*, unsigned, unsigned);
+    typedef int (__cdecl *UploadFn)(void*, const unsigned char*, size_t, unsigned, unsigned,
+                                    size_t, unsigned, unsigned, unsigned, unsigned);
+    typedef int (__cdecl *PresentFn)(void*, unsigned, unsigned);
+    typedef void (__cdecl *DestroyFn)(void*);
+
+    struct Guard {
+        CRITICAL_SECTION& cs;
+        explicit Guard(CRITICAL_SECTION& c) : cs(c) { EnterCriticalSection(&cs); }
+        ~Guard() { LeaveCriticalSection(&cs); }
+    };
+
+    CRITICAL_SECTION lock_;
+    volatile LONG active_;
+    HMODULE dll_;
+    void* presenter_;
+    CreateFn create_;
+    UploadFn upload_;
+    PresentFn present_;
+    DestroyFn destroy_;
+    HWND hwnd_;
+    bool borderless_;
+    LONG_PTR oldStyle_;
+    RECT oldRect_;
+
+    static bool EnvEquals(const char* key, const char* value) {
+        char buffer[32] = {};
+        DWORD length = GetEnvironmentVariableA(key, buffer, sizeof(buffer));
+        return length > 0 && length < sizeof(buffer) && _stricmp(buffer, value) == 0;
+    }
+
+    static void Log(const char* message) {
+        FILE* file = fopen("T5C-render.log", "a");
+        if (file) {
+            fprintf(file, "bridge: %s\n", message);
+            fclose(file);
+        }
+    }
+
+    bool Load() {
+        if (dll_) return create_ && upload_ && present_ && destroy_;
+        wchar_t path[MAX_PATH] = {};
+        DWORD length = GetModuleFileNameW(NULL, path, MAX_PATH);
+        if (!length || length >= MAX_PATH) return false;
+        wchar_t* slash = wcsrchr(path, L'\\');
+        if (!slash) return false;
+        const wchar_t fileName[] = L"t5c_wgpu_presenter.dll";
+        size_t directoryLength = static_cast<size_t>(slash + 1 - path);
+        if (directoryLength + sizeof(fileName) / sizeof(fileName[0]) > MAX_PATH) return false;
+        memcpy(path + directoryLength, fileName, sizeof(fileName));
+        dll_ = LoadLibraryW(path);
+        if (!dll_) return false;
+        create_ = reinterpret_cast<CreateFn>(GetProcAddress(dll_, "t5c_wgpu_create"));
+        upload_ = reinterpret_cast<UploadFn>(GetProcAddress(dll_, "t5c_wgpu_upload"));
+        present_ = reinterpret_cast<PresentFn>(GetProcAddress(dll_, "t5c_wgpu_present"));
+        destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
+        if (!create_ || !upload_ || !present_ || !destroy_) {
+            FreeLibrary(dll_);
+            dll_ = NULL;
+            return false;
+        }
+        // Keep the module resident until process exit, avoiding unload while
+        // a native graphics driver's worker thread may still reference it.
+        return true;
+    }
+
+    void Disable(const char* reason) {
+        Log(reason);
+        InterlockedExchange(&active_, 0);
+        if (presenter_) {
+            destroy_(presenter_);
+            presenter_ = NULL;
+        }
+    }
+
+    void TryBorderless(HWND hwnd, int srcWidth, int srcHeight) {
+        if (!EnvEquals("T5C_WGPU_BORDERLESS", "1")) return;
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO info = {};
+        info.cbSize = sizeof(info);
+        if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+            Log("borderless skipped: monitor unavailable");
+            return;
+        }
+        RECT r = info.rcMonitor;
+        int w = r.right - r.left, h = r.bottom - r.top;
+        // The current mouse mapping uses the whole client area. Only cover a
+        // monitor with a matching aspect ratio until native layout/input is ported.
+        if (!t5c::render::SameAspect(srcWidth, srcHeight, w, h)) {
+            Log("borderless skipped: choose launcher resolution matching monitor aspect ratio (1280x720 for 16:9)");
+            return;
+        }
+        if (!GetWindowRect(hwnd, &oldRect_)) return;
+        oldStyle_ = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        LONG_PTR style = (oldStyle_ & ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX)) | WS_POPUP;
+        SetLastError(0);
+        if (!SetWindowLongPtrW(hwnd, GWL_STYLE, style) && GetLastError()) {
+            Log("borderless skipped: window style change failed");
+            return;
+        }
+        if (!SetWindowPos(hwnd, HWND_TOP, r.left, r.top, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW)) {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, oldStyle_);
+            SetWindowPos(hwnd, NULL, oldRect_.left, oldRect_.top,
+                oldRect_.right - oldRect_.left, oldRect_.bottom - oldRect_.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            Log("borderless skipped: window resize failed");
+            return;
+        }
+        borderless_ = true;
+        Log("borderless monitor coverage enabled; legacy logical frame is scaled by GPU");
+    }
+
+public:
+    WgpuBridge() : active_(0), dll_(NULL), presenter_(NULL), create_(NULL), upload_(NULL),
+        present_(NULL), destroy_(NULL), hwnd_(NULL), borderless_(false), oldStyle_(0) {
+        InitializeCriticalSection(&lock_);
+    }
+
+    ~WgpuBridge() {
+        // Normal shutdown uses Stop() before DirectDraw and the HWND are released.
+        if (presenter_) destroy_(presenter_);
+        DeleteCriticalSection(&lock_);
+    }
+
+    void Start(HWND hwnd, bool windowed, int srcWidth, int srcHeight) {
+        if (!EnvEquals("T5C_RENDERER", "wgpu")) return;
+        Guard guard(lock_);
+        Log("experimental renderer requested");
+        if (!windowed) {
+            Log("using DirectDraw: tick Windowed in the launcher before testing wgpu");
+            return;
+        }
+        // raw-window-handle requires a valid HWND on its owner thread during
+        // creation. All later calls are serialized through this bridge.
+        if (!hwnd || GetWindowThreadProcessId(hwnd, NULL) != GetCurrentThreadId()) {
+            Log("using DirectDraw: window is not on initialization thread");
+            return;
+        }
+        RECT rect = {};
+        if (!GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0 || !Load()) {
+            Log("using DirectDraw: DLL or window unavailable");
+            return;
+        }
+        hwnd_ = hwnd;
+        presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
+            static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom));
+        if (!presenter_) {
+            Log("using DirectDraw: wgpu initialization failed");
+            return;
+        }
+        TryBorderless(hwnd, srcWidth, srcHeight);
+        InterlockedExchange(&active_, 1);
+    }
+
+    bool TryPresent(HWND hwnd, LPDIRECTDRAWSURFACE surface) {
+        if (!InterlockedCompareExchange(&active_, 0, 0)) return false;
+        Guard guard(lock_);
+        if (!presenter_ || hwnd != hwnd_) return false;
+        RECT rect = {};
+        if (IsIconic(hwnd) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0)
+            return true; // do not present into a minimized/zero-sized surface
+
+        DDPIXELFORMAT format = {};
+        format.dwSize = sizeof(format);
+        if (!surface || surface->GetPixelFormat(&format) != DD_OK ||
+            !(format.dwFlags & DDPF_RGB) || (format.dwRGBBitCount != 16 && format.dwRGBBitCount != 32)) {
+            Disable("falling back to DirectDraw: unsupported frame format");
+            return false;
+        }
+        DDSURFACEDESC desc = {};
+        desc.dwSize = sizeof(desc);
+        if (surface->Lock(NULL, &desc, DDLOCK_WAIT | DDLOCK_READONLY, NULL) != DD_OK) {
+            Disable("falling back to DirectDraw: cannot read completed frame");
+            return false;
+        }
+        bool uploaded = false;
+        // Restrict geometry and calculate only the accessible visible rows.
+        // Rust copies the pixels before returning, while the lock is held.
+        const unsigned bytesPerPixel = format.dwRGBBitCount / 8;
+        if (desc.lpSurface && desc.dwWidth > 0 && desc.dwHeight > 0 &&
+            desc.dwWidth <= 8192 && desc.dwHeight <= 8192 && desc.lPitch > 0 &&
+            static_cast<unsigned>(desc.lPitch) >= desc.dwWidth * bytesPerPixel) {
+            const unsigned __int64 needed = static_cast<unsigned __int64>(desc.dwHeight - 1) *
+                static_cast<unsigned>(desc.lPitch) + desc.dwWidth * bytesPerPixel;
+            if (needed <= static_cast<size_t>(-1) / 2) {
+                uploaded = upload_(presenter_, static_cast<const unsigned char*>(desc.lpSurface),
+                    static_cast<size_t>(needed), desc.dwWidth, desc.dwHeight, static_cast<size_t>(desc.lPitch),
+                    format.dwRGBBitCount, format.dwRBitMask, format.dwGBitMask, format.dwBBitMask) != 0;
+            }
+        }
+        // Never hold the DirectDraw lock during swap-chain acquisition/present.
+        HRESULT unlockResult = surface->Unlock(desc.lpSurface);
+        if (!uploaded || unlockResult != DD_OK ||
+            !present_(presenter_, static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom))) {
+            Disable("falling back to DirectDraw: upload or presentation failed");
+            return false;
+        }
+        return true;
+    }
+
+    void Stop() {
+        Guard guard(lock_);
+        InterlockedExchange(&active_, 0);
+        if (presenter_) {
+            destroy_(presenter_);
+            presenter_ = NULL;
+        }
+        // Only change the Win32 window from its owner thread. Failure during
+        // rendering leaves the same playable, windowed DirectDraw fallback.
+        if (borderless_ && IsWindow(hwnd_) && GetWindowThreadProcessId(hwnd_, NULL) == GetCurrentThreadId()) {
+            SetWindowLongPtrW(hwnd_, GWL_STYLE, oldStyle_);
+            SetWindowPos(hwnd_, NULL, oldRect_.left, oldRect_.top,
+                oldRect_.right - oldRect_.left, oldRect_.bottom - oldRect_.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        borderless_ = false;
+        hwnd_ = NULL;
+    }
+};
+#endif

@@ -70,6 +70,10 @@ extern "C" int T5C_RUST_CALL t5c_pcx_blit_rgb16(
 
 int main(int argc, char** argv) {
     assert(argc == 2);
+    assert(SameAspect(1280, 720, 2560, 1440));
+    assert(SameAspect(1280, 800, 1920, 1200));
+    assert(!SameAspect(1280, 800, 2560, 1440));
+    assert(!SameAspect(1280, 720, 0, 1440));
     const auto compact = HudMath::CharacterSheet(576, 368);
     assert(!compact.extended && compact.width == 576 && compact.height == 368);
     assert(compact.titleX == 237 && compact.xpLabelY == 281 && compact.xpValueY == 301);

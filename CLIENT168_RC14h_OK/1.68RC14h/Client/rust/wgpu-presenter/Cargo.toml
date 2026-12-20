@@ -1,0 +1,17 @@
+[package]
+name = "t5c-wgpu-presenter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "t5c_wgpu_presenter"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wgpu = { version = "=0.19.4", default-features = false, features = ["wgsl", "dx12"] }
+pollster = "=0.3.0"
+raw-window-handle = "=0.6.2"
+
+[dev-dependencies]
+naga = { version = "=0.19.2", features = ["wgsl-in"] }

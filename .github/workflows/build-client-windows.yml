@@ -222,3 +222,70 @@ jobs:
           name: T4C-Client-1.68-Windows-Win32
           path: package/
           if-no-files-found: error
+
+  wgpu:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Win32 Rust target
+        shell: pwsh
+        run: |
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/target
+          key: wgpu-i686-${{ runner.os }}-${{ hashFiles('**/wgpu-presenter/Cargo.toml', '**/wgpu-presenter/Cargo.lock') }}
+      - name: Test pixels, shader and C ABI then build presenter DLL
+        shell: pwsh
+        run: |
+          $crate = 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter'
+          $manifest = Join-Path $crate 'Cargo.toml'
+          $lock = Join-Path $crate 'Cargo.lock'
+          if (!(Test-Path $lock)) {
+            cargo generate-lockfile --manifest-path $manifest
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          cargo test --locked --release --target i686-pc-windows-msvc --manifest-path $manifest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release --target i686-pc-windows-msvc --manifest-path $manifest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dll = Join-Path $crate 'target/i686-pc-windows-msvc/release/t5c_wgpu_presenter.dll'
+          $bytes = [IO.File]::ReadAllBytes($dll)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x14c) { throw 'Expected an x86 PE DLL.' }
+          New-Item -ItemType Directory -Path 'wgpu-package' | Out-Null
+          Copy-Item -LiteralPath $dll,$lock -Destination 'wgpu-package'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: T5C-Wgpu-Presenter-Win32
+          path: wgpu-package/
+          if-no-files-found: error
+  package-wgpu:
+    runs-on: ubuntu-latest
+    needs: [build, wgpu, render-contract]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: T4C-Client-1.68-Windows-Win32
+          path: package
+      - uses: actions/download-artifact@v4
+        with:
+          name: T5C-Wgpu-Presenter-Win32
+          path: presenter
+      - name: Package native test client and opt-in launchers
+        shell: bash
+        run: |
+          cp presenter/t5c_wgpu_presenter.dll package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-fenetre.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: T5C-Client-Wgpu-Windows-Win32
+          path: package/
+          if-no-files-found: error

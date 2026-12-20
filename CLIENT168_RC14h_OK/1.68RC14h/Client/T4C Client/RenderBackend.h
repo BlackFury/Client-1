@@ -39,6 +39,14 @@ inline bool HasCompleteRows(const ImageView& image) {
     return image.height - 1 <= (image.byteCount - rowBytes) / image.pitch;
 }
 
+// The first borderless adapter scales the legacy frame but cannot change the
+// input coordinate model yet. Do not select borderless for a mismatched ratio.
+inline bool SameAspect(int sourceWidth, int sourceHeight, int targetWidth, int targetHeight) {
+    return sourceWidth > 0 && sourceHeight > 0 && targetWidth > 0 && targetHeight > 0 &&
+        static_cast<std::int64_t>(targetWidth) * sourceHeight ==
+        static_cast<std::int64_t>(targetHeight) * sourceWidth;
+}
+
 class ImageTarget {
 public:
     virtual ~ImageTarget() = default;

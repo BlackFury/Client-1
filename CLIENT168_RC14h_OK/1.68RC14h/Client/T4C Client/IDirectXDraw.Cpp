@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "IDirectXDraw.h"
+#include "WgpuBridge.h"
 #include "PowerDebug.h"
 #include "LocalString.h"
 #include "App.h"
@@ -59,6 +60,7 @@ private:
     IDirectXDraw* owner_ = nullptr;
 };
 DirectDrawFrameBackend directDrawFrames;
+WgpuBridge wgpuPresentation;
 }
 
 IDirectXDraw::IDirectXDraw(void) {
@@ -432,6 +434,7 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
    }
    DXCompleteInit = TRUE;
    directDrawFrames.Bind(*this);
+   wgpuPresentation.Start(hwnd, Custom.gWindowed != 0, g_Global.GetDisplayW(), g_Global.GetDisplayH());
 
    return DD_OK;
 }
@@ -447,6 +450,7 @@ extern AppManagement g_App;
 void IDirectXDraw::Release(void) {
    // Do not call the presentation backend after its surfaces are released.
    directDrawFrames.Unbind(*this);
+   wgpuPresentation.Stop();
 /* Close the DirectX Draw Environment.
  */                      
 	if (lpBackBuffer/* && g_App.isFocus() */) { //BLBL Freeze test
@@ -1260,6 +1264,7 @@ void IDirectXDraw::ReleaseFDC( HDC x ){
 }
 void IDirectXDraw::Flip()
 {
+   if (Custom.gWindowed && wgpuPresentation.TryPresent(siGethWnd(), lpDXComplexSurface)) return;
    if (Custom.gWindowed)
    {
       RECT rcRectDest;

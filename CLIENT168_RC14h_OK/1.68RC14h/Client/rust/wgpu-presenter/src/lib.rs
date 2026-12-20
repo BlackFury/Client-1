@@ -1,0 +1,294 @@
+mod pixels;
+
+#[cfg(target_os = "windows")]
+mod windows_presenter {
+    use super::pixels::{self, PackedFormat, MAX_SIDE};
+    use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
+    use std::{ffi::c_void, fs::OpenOptions, io::Write, num::NonZeroIsize, panic::{catch_unwind, AssertUnwindSafe}, ptr, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+
+    fn log(message: &str) {
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open("T5C-render.log") {
+            let _ = writeln!(file, "wgpu: {message}");
+        }
+    }
+
+    struct FrameTexture {
+        texture: wgpu::Texture,
+        bind_group: wgpu::BindGroup,
+        width: u32,
+        height: u32,
+    }
+
+    struct Presenter {
+        surface: wgpu::Surface<'static>,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        config: wgpu::SurfaceConfiguration,
+        bind_layout: wgpu::BindGroupLayout,
+        pipeline: wgpu::RenderPipeline,
+        frame: Option<FrameTexture>,
+        rgba: Vec<u8>,
+        failed: Arc<AtomicBool>,
+        missed_frames: u8,
+        presented_first: bool,
+        // Keep the instance alive until the surface and its device are dropped.
+        _instance: wgpu::Instance,
+    }
+
+    impl Presenter {
+        fn create(hwnd: *mut c_void, hinstance: *mut c_void, w: u32, h: u32) -> Result<Self, String> {
+            if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+                return Err("invalid initial window size".into());
+            }
+            let hwnd = NonZeroIsize::new(hwnd as isize).ok_or("null HWND")?;
+            let mut handle = Win32WindowHandle::new(hwnd);
+            handle.hinstance = NonZeroIsize::new(hinstance as isize);
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
+                dx12_shader_compiler: wgpu::Dx12Compiler::Fxc,
+                ..Default::default()
+            });
+            // SAFETY: the C++ owner creates this on the HWND's owning thread,
+            // serializes every use, and releases it before destroying/recreating the window.
+            let surface: wgpu::Surface<'static> = unsafe {
+                instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: RawDisplayHandle::Windows(WindowsDisplayHandle::new()),
+                    raw_window_handle: RawWindowHandle::Win32(handle),
+                })
+            }.map_err(|e| format!("surface creation: {e}"))?;
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })).ok_or("no compatible DX12/Vulkan adapter")?;
+            let info = adapter.get_info();
+            let (device, queue) = pollster::block_on(adapter.request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("T5C presentation"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                }, None,
+            )).map_err(|e| format!("device creation: {e}"))?;
+            if w > device.limits().max_texture_dimension_2d || h > device.limits().max_texture_dimension_2d {
+                return Err("initial size exceeds adapter limits".into());
+            }
+            let failed = Arc::new(AtomicBool::new(false));
+            let failure = Arc::clone(&failed);
+            device.on_uncaptured_error(Box::new(move |e| {
+                log(&format!("device error: {e}"));
+                failure.store(true, Ordering::Release);
+            }));
+            let mut config = surface.get_default_config(&adapter, w, h).ok_or("surface has no configuration")?;
+            let caps = surface.get_capabilities(&adapter);
+            if let Some(fmt) = caps.formats.iter().find(|f| f.is_srgb()) { config.format = *fmt; }
+            config.present_mode = wgpu::PresentMode::Fifo;
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            surface.configure(&device, &config);
+            let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("T5C frame texture"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }],
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("T5C presentation layout"),
+                bind_group_layouts: &[&bind_layout],
+                push_constant_ranges: &[],
+            });
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("T5C presentation shader"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("frame.wgsl").into()),
+            });
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("T5C full-frame pass"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState { module: &shader, entry_point: "vs_main", buffers: &[] },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader, entry_point: "fs_main",
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: config.format, blend: None, write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+            });
+            if let Some(e) = pollster::block_on(device.pop_error_scope()) {
+                return Err(format!("pipeline validation: {e}"));
+            }
+            log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
+            Ok(Self { surface, device, queue, config, bind_layout, pipeline, frame: None,
+                rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
+        }
+
+        fn upload(&mut self, input: &[u8], width: u32, height: u32, pitch: usize, fmt: PackedFormat) -> Result<(), String> {
+            if self.failed.load(Ordering::Acquire) {
+                return Err("device failed".into());
+            }
+            if width > self.device.limits().max_texture_dimension_2d || height > self.device.limits().max_texture_dimension_2d {
+                return Err("frame exceeds texture limits".into());
+            }
+            pixels::convert(input, width, height, pitch, fmt, &mut self.rgba)?;
+            if self.frame.as_ref().map(|f| (f.width, f.height)) != Some((width, height)) {
+                let format = if self.config.format.is_srgb() { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("T5C packed frame upload"),
+                    size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                    format, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&Default::default());
+                let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("T5C frame bind group"),
+                    layout: &self.bind_layout,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
+                });
+                self.frame = Some(FrameTexture { texture, bind_group, width, height });
+                log(&format!("source frame {width}x{height}, {} bpp", fmt.bits));
+            }
+            let frame = self.frame.as_ref().ok_or("frame missing")?;
+            self.queue.write_texture(
+                wgpu::ImageCopyTexture { texture: &frame.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &self.rgba,
+                wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+            Ok(())
+        }
+
+        fn present(&mut self, width: u32, height: u32) -> Result<(), String> {
+            if width == 0 || height == 0 { return Ok(()); }
+            if self.failed.load(Ordering::Acquire) || width > self.device.limits().max_texture_dimension_2d || height > self.device.limits().max_texture_dimension_2d {
+                return Err("device failed or invalid output size".into());
+            }
+            let frame = self.frame.as_ref().ok_or("frame not uploaded")?;
+            if (self.config.width, self.config.height) != (width, height) {
+                self.config.width = width;
+                self.config.height = height;
+                self.surface.configure(&self.device, &self.config);
+            }
+            let mut result = self.surface.get_current_texture();
+            if matches!(&result, Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated)) {
+                self.surface.configure(&self.device, &self.config);
+                result = self.surface.get_current_texture();
+            }
+            let output = match result {
+                Ok(output) => { self.missed_frames = 0; output }
+                Err(wgpu::SurfaceError::OutOfMemory) => return Err("surface out of memory".into()),
+                Err(e) => {
+                    self.missed_frames = self.missed_frames.saturating_add(1);
+                    if self.missed_frames > 5 { return Err(format!("repeated surface errors: {e}")); }
+                    return Ok(());
+                }
+            };
+            let view = output.texture.create_view(&Default::default());
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("T5C present") });
+            {
+                let attachments = [Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })];
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("T5C present"), color_attachments: &attachments,
+                    depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &frame.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            self.queue.submit(Some(encoder.finish()));
+            output.present();
+            if !self.presented_first {
+                log(&format!("first frame presented at {width}x{height}"));
+                self.presented_first = true;
+            }
+            Ok(())
+        }
+    }
+
+    fn ffi_result(result: Result<Result<(), String>, Box<dyn std::any::Any + Send>>) -> i32 {
+        match result {
+            Ok(Ok(())) => 1,
+            Ok(Err(e)) => { log(&e); 0 }
+            Err(_) => { log("panic contained at C ABI boundary"); 0 }
+        }
+    }
+
+    // C ABI: window and all pixel pointers are borrowed, the opaque handle is
+    // owned by the caller and must be destroyed exactly once.
+    #[no_mangle]
+    pub extern "C" fn t5c_wgpu_create(hwnd: *mut c_void, instance: *mut c_void, w: u32, h: u32) -> *mut c_void {
+        match catch_unwind(AssertUnwindSafe(|| Presenter::create(hwnd, instance, w, h))) {
+            Ok(Ok(p)) => Box::into_raw(Box::new(p)).cast(),
+            Ok(Err(e)) => { log(&e); ptr::null_mut() }
+            Err(_) => { log("panic creating presenter"); ptr::null_mut() }
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_upload(
+        handle: *mut c_void, input: *const u8, len: usize, w: u32, h: u32,
+        pitch: usize, bpp: u32, red: u32, green: u32, blue: u32,
+    ) -> i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            if handle.is_null() || input.is_null() { return Err("null frame/handle".into()); }
+            let needed = pixels::required_bytes(w, h, pitch, bpp).ok_or("invalid frame geometry")?;
+            if len < needed { return Err("truncated frame".into()); }
+            // SAFETY: C++ holds the DirectDraw lock for this entire synchronous call.
+            let input = unsafe { std::slice::from_raw_parts(input, needed) };
+            let presenter = unsafe { &mut *handle.cast::<Presenter>() };
+            presenter.upload(input, w, h, pitch, PackedFormat { bits: bpp, red, green, blue })
+        })))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_present(handle: *mut c_void, w: u32, h: u32) -> i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            if handle.is_null() { return Err("null presenter".into()); }
+            unsafe { &mut *handle.cast::<Presenter>() }.present(w, h)
+        })))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_destroy(handle: *mut c_void) {
+        if !handle.is_null() {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                // All frame calls are serialized by the C++ bridge.
+                drop(unsafe { Box::from_raw(handle.cast::<Presenter>()) });
+            }));
+        }
+    }
+
+    #[cfg(test)]
+    mod ffi_tests {
+        use super::*;
+        #[test]
+        fn rejects_null_handles() {
+            unsafe {
+                assert_eq!(t5c_wgpu_upload(ptr::null_mut(), ptr::null(), 0, 1, 1, 2, 16, 0xf800, 0x07e0, 31), 0);
+                assert_eq!(t5c_wgpu_present(ptr::null_mut(), 1, 1), 0);
+                t5c_wgpu_destroy(ptr::null_mut());
+            }
+            assert!(t5c_wgpu_create(ptr::null_mut(), ptr::null_mut(), 640, 480).is_null());
+        }
+    }
+}
+
+#[cfg(test)]
+mod shader_tests {
+    #[test]
+    fn presentation_shader_is_valid_wgsl() {
+        let module = naga::front::wgsl::parse_str(include_str!("frame.wgsl")).expect("parse WGSL");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module).expect("validate WGSL");
+    }
+}
