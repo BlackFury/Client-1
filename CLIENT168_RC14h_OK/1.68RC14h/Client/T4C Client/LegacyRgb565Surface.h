@@ -2,7 +2,7 @@
 #define T5C_LEGACY_RGB565_SURFACE_H
 
 #include <windows.h>
-#include <ddraw.h>
+#include "SurfaceCompat.h"
 #include "RenderBackend.h"
 
 namespace t5c {

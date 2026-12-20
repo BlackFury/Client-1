@@ -43,7 +43,7 @@ jobs:
           call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
           if errorlevel 1 exit /b 1
           cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
-          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\legacy_rgb565_test.cpp /Fe:"%RUNNER_TEMP%\t5c-rgb565-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" ddraw.lib dxguid.lib uuid.lib gdi32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\legacy_rgb565_test.cpp /Fe:"%RUNNER_TEMP%\t5c-rgb565-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" gdi32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-rgb565-test.exe"
           if errorlevel 1 exit /b 1
@@ -229,6 +229,16 @@ jobs:
           & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $release = Join-Path $solutionDirectory 'Release'
+          # Fail the build if either binary imports the obsolete graphics DLL.
+          $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC/*/bin/Hostx64/x86/dumpbin.exe') | Select-Object -First 1 -ExpandProperty FullName
+          if (!$dumpbin) { throw 'dumpbin.exe not found.' }
+          foreach ($binary in @('T4C.exe', 'T4CLauncher.dll')) {
+            $imports = & $dumpbin /nologo /imports (Join-Path $release $binary) | Out-String
+            if ($LASTEXITCODE) { throw "Cannot inspect imports of $binary" }
+            if ($imports -match '(?i)\bddraw\.dll\b') { throw "$binary still imports ddraw.dll" }
+            Write-Host "$binary : no DirectDraw DLL import."
+          }
           New-Item -ItemType Directory -Path 'package' | Out-Null
           Copy-Item -LiteralPath (Join-Path $release 'T4C.exe'), (Join-Path $release 'T4CLauncher.dll') -Destination 'package' -ErrorAction Stop
       - uses: actions/upload-artifact@v4
@@ -297,7 +307,6 @@ jobs:
           cp presenter/t5c_wgpu_presenter.dll package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-fenetre.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran.cmd' package/
-          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-secours-DirectDraw.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
       - uses: actions/upload-artifact@v4
         with:

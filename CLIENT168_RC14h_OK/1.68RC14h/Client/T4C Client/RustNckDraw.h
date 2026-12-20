@@ -7,7 +7,7 @@
 namespace t5c {
 namespace render {
 
-// DirectDraw remains the owner of the memory for now. All packed-run parsing,
+// The native surface owns the memory. All packed-run parsing,
 // palette mapping, normal/mirror drawing, shadow and outline pixels are Rust.
 inline HRESULT DrawLockedNckRgb16(LPDIRECTDRAWSURFACE surface,
     const BYTE* data, size_t dataLen, const BYTE* palette, const NckDrawParams& params) {

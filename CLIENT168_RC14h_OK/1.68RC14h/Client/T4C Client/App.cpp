@@ -240,33 +240,13 @@ UINT AppManagement::AsyncClose
 	
 	  CLOSELOG( "OUT6.1" );
 
-	  // Closing DirectDraw Stuff.
+      // The native renderer owns no exclusive mode or palette fade.
       if (lpDXDirectDraw) {
-         // Was directdraw initialized ?
-         if (lpDXDirectDraw->lpdd && lpDXDirectDraw->DXCompleteInit) {
-			 CLOSELOG( "OUT6.2" );
-            // Was directdraw fully initialized ?
-            //if (app->boFocus) {//BLBL Freeze test
-				CLOSELOG( "OUT6.3" );
-               // Are we in focus ? If so fade the screen before closing.
-               g_Pal.FadeToBlack();
-           
-               CLOSELOG( "OUT6.4" );
-			   if (DXDClear() == DD_OK) {
-				   CLOSELOG( "OUT6.5" );
-               // This prevent some error of Surface Lost (or other....)
-
-                  DXDFlip();
-                  DXDClear();
-               }
-            //}//BLBL Freeze test
-         }
-     
-		 CLOSELOG( "OUT6.6" );
-         // Release everyting.
+         CLOSELOG( "OUT6.6" );
          lpDXDirectDraw->Release();
-		 CLOSELOG( "OUT6.7" );
+         CLOSELOG( "OUT6.7" );
          delete lpDXDirectDraw;
+         lpDXDirectDraw = NULL;
       }
 
       // Delete Mouse Cursor

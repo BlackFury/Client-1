@@ -1,7 +1,7 @@
 #ifndef __DIRECTXDRAW
 #define __DIRECTXDRAW
 
-#include <ddraw.h>
+#include "SurfaceCompat.h"
 #include "RenderBackend.h"
 #include "SystemInfo.h"
 #include "Global.h"
@@ -32,11 +32,9 @@ inline bool IsPrimaryDrawBufferOn(){
 																                  
 
 
-// DirectDraw, DirectSurface and DirectPallette simplified class.
+// Historical frame facade for the native surface backend.
 class IDirectXDraw {
     private:
-        bool rgb565GameSurfaces_;
-        bool nativeGameSurfaces_;
         bool gdiFallbackLogged_;
 
 	public:
@@ -52,15 +50,10 @@ class IDirectXDraw {
 
 		BOOL DXCompleteInit;
 
-		LPDIRECTDRAWCLIPPER lpClipper;
 
 														   
 	public:
 	   DDSURFACEDESC       ddsd;				  // Surface Description
-		LPDIRECTDRAW        lpdd;				  // DirectDraw
-	   LPDIRECTDRAWPALETTE lpddpal;		     // Complex Palette
-		LPDIRECTDRAWPALETTE lpddfrontpal;     // Primary Palette
-		BOOL					fEnabled;		// DirectDraw enabled
 
       WORD                wRMask;
       WORD                wGMask;
@@ -83,7 +76,7 @@ class IDirectXDraw {
         // Allocate every historical offscreen surface through the same format
         // policy. Primary/display surfaces are deliberately not routed here.
         HRESULT CreateGameSurface(LPDDSURFACEDESC desc, LPDIRECTDRAWSURFACE* surface,
-                                  IUnknown* outer);
+                                  void* outer);
 
         //LPDIRECTDRAWSURFACE PicklockFrontBuffer( LPRECT lpRect, LPDDSURFACEDESC sur, DWORD flags, HANDLE hEvent );
         LPDIRECTDRAWSURFACE PicklockBackBuffer( LPRECT lpRect, LPDDSURFACEDESC sur, DWORD flags, HANDLE hEvent );

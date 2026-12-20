@@ -1514,6 +1514,8 @@
     <ClInclude Include="IDirectXDraw.h" />
     <ClInclude Include="RenderBackend.h" />
     <ClInclude Include="DirectDrawImageTarget.h" />
+    <ClInclude Include="NativeRgb565Surface.h" />
+    <ClInclude Include="SurfaceCompat.h" />
     <ClInclude Include="IDirectXFont.H" />
     <ClInclude Include="IDirectXImage.H" />
     <ClInclude Include="IDirectXPcx.H" />
@@ -1630,7 +1632,6 @@
     <Image Include="newicons.ico" />
   </ItemGroup>
   <ItemGroup>
-    <Library Include="Lib\Ddraw.lib" />
     <Library Include="Lib\Dinput.lib" />
     <Library Include="Lib\Dsound.lib" />
     <Library Include="Lib\Dxguid.lib" />

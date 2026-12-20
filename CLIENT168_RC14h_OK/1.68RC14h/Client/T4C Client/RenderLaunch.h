@@ -15,7 +15,6 @@ struct LaunchOptions {
     bool wgpu;
     bool borderless;
     bool explicitArgument;
-    bool legacySurfaces;
 };
 
 inline bool EnvEquals(const char* key, const char* value) {
@@ -27,7 +26,7 @@ inline bool EnvEquals(const char* key, const char* value) {
 // Explicit switches take precedence over the environment. This survives
 // launches through Explorer, elevation and the legacy client's own restart.
 inline LaunchOptions ReadLaunchOptions() {
-    LaunchOptions options = {false, false, false, EnvEquals("T5C_SURFACES", "directdraw")};
+    LaunchOptions options = {true, false, false};
     int count = 0;
     LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (args) {
@@ -39,14 +38,11 @@ inline LaunchOptions ReadLaunchOptions() {
                 options.wgpu = true;
                 options.borderless = true;
                 options.explicitArgument = true;
-            } else if (wcscmp(args[i], L"--t5c-dd-surfaces") == 0) {
-                options.legacySurfaces = true;
             }
         }
         LocalFree(args);
     }
     if (!options.explicitArgument) {
-        options.wgpu = EnvEquals("T5C_RENDERER", "wgpu");
         options.borderless = options.wgpu && EnvEquals("T5C_WGPU_BORDERLESS", "1");
     }
     return options;
@@ -89,15 +85,12 @@ inline void TraceRenderLaunch(const char* stage, const char* message) {
 
 inline void TraceStartupRenderer() {
     const LaunchOptions options = ReadLaunchOptions();
-    if (!options.wgpu) {
-        TraceRenderLaunch("startup", "renderer diagnostic v2: DirectDraw selected (no wgpu opt-in)");
-    } else {
+
         const char* mode = options.borderless ? "wgpu borderless" : "wgpu windowed";
         char message[128] = {};
-        sprintf_s(message, sizeof(message), "renderer diagnostic v2: %s (%s)", mode,
-            options.explicitArgument ? "explicit command line" : "environment");
+        sprintf_s(message, sizeof(message), "renderer diagnostic v3: %s (%s); native surfaces", mode,
+            options.explicitArgument ? "explicit command line" : "default/environment");
         TraceRenderLaunch("startup", message);
-    }
 }
 
 inline void PreserveRendererOnRestart(std::string& params) {
@@ -109,9 +102,6 @@ inline void PreserveRendererOnRestart(std::string& params) {
     if (params.find(flag) == std::string::npos) {
         if (!params.empty()) params += " ";
         params += flag;
-    }
-    if (options.legacySurfaces && params.find("--t5c-dd-surfaces") == std::string::npos) {
-        params += " --t5c-dd-surfaces";
     }
 }
 

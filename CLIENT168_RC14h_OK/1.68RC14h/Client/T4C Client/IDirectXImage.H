@@ -1,7 +1,7 @@
 #ifndef __DIRECTXIMAGE_H
 #define __DIRECTXIMAGE_H
 
-#include <ddraw.h>
+#include "SurfaceCompat.h"
 
 #include "IDirectXPcx.H"
 

@@ -20,22 +20,14 @@ Existing window placement determines the final monitor.
 The GPU scales the legacy frame; the world is **not rendered at native resolution**
 yet. Windowed mode otherwise preserves the existing client stretch/cursor mapping.
 
-The regular executable without --t5c-wgpu / --t5c-wgpu-borderless or
-T5C_RENDERER=wgpu continues using DirectDraw. The supplied launchers pass an
-explicit command-line switch as well as environment selection; renderer intent
-is preserved on the historical client restart.
-In wgpu mode the frame, sprites, terrain, temporary surfaces and cursor now use
-Rust-owned RGB565 buffers through a compatibility surface interface. DirectDrawCreate
-is skipped completely on this path. Surfaces used for GDI text are lazily promoted
-to matching top-down RGB565 DIBs. If the presenter fails, a GDI RGB565 fallback
-uses the native frame without creating a DirectDraw device. For diagnostic fallback
-run Lancer-T5C-wgpu-secours-DirectDraw.cmd (or add --t5c-dd-surfaces) to use the
-previous DirectDraw-backed RGB565 surfaces with the same wgpu presentation.
-Disable XP compatibility and the reduced-color setting when testing the new
-path. If RGB565 allocation is rejected, the client logs the HRESULT instead
-of handing a 32-bit surface to the historical rasterizer. The classic launch
-mode still uses its original surface policy. T5C-render.log in the game directory records the launcher and startup
-selection, actual adapter backend, first presented frame, and any fallback.
+The regular executable now uses wgpu by default (windowed); the supplied
+launchers select windowed or borderless explicitly. The frame, sprites, terrain,
+temporary surfaces and cursor use Rust-owned RGB565 buffers through a local C++
+compatibility surface interface. No DirectDraw device, SDK header or import library
+is needed by the renderer. GDI text surfaces are lazily promoted to matching RGB565
+DIBs; if the presenter fails, a GDI fallback uses those same native pixels.
+Disable XP compatibility and reduced-color mode when testing. T5C-render.log records
+startup, actual adapter backend, first presented frame and any fallback.
 The C++ startup/bridge traces fall back to %TEMP%\T5C-render.log if the game
 directory is not writable.
 The legacy keyed sprite alpha blend now calls a Rust raster module shared by
@@ -43,8 +35,7 @@ both Sprite and CV2Sprite. Its first successful call is logged as
 "Rust RGB565 alpha blend active". The keyed lightening and edge-glow routines now also use Rust and record
 "Rust RGB16 sprite glow active". The NCK decoder and normal/mirrored packed
 NCK drawing also use Rust. The native surface path is logged as
-"native Rust RGB565 surfaces active; DirectDrawCreate skipped". The classic fallback
-still links and can call DirectDraw; SDL3 and individual GPU sprite drawing remain future work. No network, world data, character, or server changes.
+"native Rust RGB565 surfaces active; no DirectDraw backend". SDL3 and individual GPU sprite drawing remain future work. No network, world data, character, or server changes.
 
 Next integration stage: SDL3 window, event/focus and mouse management, then
 native logical world dimensions and individual sprite drawing on wgpu.

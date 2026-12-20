@@ -2,7 +2,7 @@
 #define T5C_NATIVE_RGB565_SURFACE_H
 
 #include <windows.h>
-#include <ddraw.h>
+#include "SurfaceCompat.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -11,8 +11,7 @@
 #include "LegacyRgb565Surface.h"
 #include "RenderLaunch.h"
 
-// The bridge keeps the existing IDirectDrawSurface calling convention, but
-// has no DirectDraw object inside it. The CPU allocation and drawing are Rust;
+// The implementation uses only the in-process surface contract. The CPU allocation and drawing are Rust;
 // a DIB is allocated only for surfaces that actually need a Win32 HDC.
 struct T5cSurfaceView {
     unsigned char* data;
@@ -53,9 +52,9 @@ inline std::recursive_mutex& NativeSurfaceMutex() {
     return mutex;
 }
 
-class NativeRgb565Surface final : public IDirectDrawSurface {
+class NativeRgb565Surface final : public Surface {
 public:
-    static HRESULT Create(const DDSURFACEDESC& requested, LPDIRECTDRAWSURFACE* out, IUnknown* outer) {
+    static HRESULT Create(const DDSURFACEDESC& requested, LPDIRECTDRAWSURFACE* out, void* outer) {
         if (!out) return E_POINTER;
         *out = nullptr;
         if (outer) return CLASS_E_NOAGGREGATION;
@@ -84,24 +83,14 @@ public:
         return DD_OK;
     }
 
-    STDMETHODIMP QueryInterface(REFIID riid, void** out) override {
-        if (!out) return E_POINTER;
-        *out = nullptr;
-        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_IDirectDrawSurface)) {
-            *out = static_cast<IDirectDrawSurface*>(this);
-            AddRef();
-            return S_OK;
-        }
-        return E_NOINTERFACE;
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs_)); }
-    STDMETHODIMP_(ULONG) Release() override {
+    ULONG AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs_)); }
+    ULONG Release() override {
         const ULONG n=static_cast<ULONG>(InterlockedDecrement(&refs_));
         if (!n) delete this;
         return n;
     }
 
-    STDMETHODIMP GetSurfaceDesc(LPDDSURFACEDESC out) override {
+    HRESULT GetSurfaceDesc(LPDDSURFACEDESC out) override {
         if (!out || out->dwSize != sizeof(DDSURFACEDESC)) return DDERR_INVALIDPARAMS;
         std::lock_guard<std::recursive_mutex> guard(NativeSurfaceMutex());
         *out=desc_;
@@ -111,17 +100,17 @@ public:
         out->lpSurface=nullptr;
         return DD_OK;
     }
-    STDMETHODIMP GetPixelFormat(LPDDPIXELFORMAT out) override {
+    HRESULT GetPixelFormat(LPDDPIXELFORMAT out) override {
         if (!out || out->dwSize != sizeof(DDPIXELFORMAT)) return DDERR_INVALIDPARAMS;
         *out=desc_.ddpfPixelFormat;
         return DD_OK;
     }
-    STDMETHODIMP GetCaps(LPDDSCAPS caps) override {
+    HRESULT GetCaps(LPDDSCAPS caps) override {
         if (!caps) return DDERR_INVALIDPARAMS;
         *caps=desc_.ddsCaps;
         return DD_OK;
     }
-    STDMETHODIMP SetColorKey(DWORD flags, LPDDCOLORKEY key) override {
+    HRESULT SetColorKey(DWORD flags, LPDDCOLORKEY key) override {
         if (flags != DDCKEY_SRCBLT) return DDERR_UNSUPPORTED;
         std::lock_guard<std::recursive_mutex> guard(NativeSurfaceMutex());
         hasKey_=key!=nullptr;
@@ -134,7 +123,7 @@ public:
         }
         return DD_OK;
     }
-    STDMETHODIMP GetColorKey(DWORD flags, LPDDCOLORKEY key) override {
+    HRESULT GetColorKey(DWORD flags, LPDDCOLORKEY key) override {
         if (flags != DDCKEY_SRCBLT) return DDERR_UNSUPPORTED;
         if (!key) return DDERR_INVALIDPARAMS;
         std::lock_guard<std::recursive_mutex> guard(NativeSurfaceMutex());
@@ -143,7 +132,7 @@ public:
         return DD_OK;
     }
 
-    STDMETHODIMP Lock(LPRECT rect, LPDDSURFACEDESC out, DWORD flags, HANDLE event) override {
+    HRESULT Lock(LPRECT rect, LPDDSURFACEDESC out, DWORD flags, HANDLE event) override {
         if (!out || out->dwSize!=sizeof(DDSURFACEDESC) || event) return DDERR_INVALIDPARAMS;
         std::unique_lock<std::recursive_mutex> guard(NativeSurfaceMutex(),std::defer_lock);
         if (flags & DDLOCK_WAIT) guard.lock();
@@ -165,7 +154,7 @@ public:
         guard.release();
         return DD_OK;
     }
-    STDMETHODIMP Unlock(LPVOID data) override {
+    HRESULT Unlock(LPVOID data) override {
         std::unique_lock<std::recursive_mutex> guard(NativeSurfaceMutex(),std::try_to_lock);
         if (!guard.owns_lock() || !locked_) return DDERR_NOTLOCKED;
         if (data && data!=lockPointer_) return DDERR_INVALIDPARAMS;
@@ -175,7 +164,7 @@ public:
         NativeSurfaceMutex().unlock();
         return DD_OK;
     }
-    STDMETHODIMP GetDC(HDC* out) override {
+    HRESULT GetDC(HDC* out) override {
         if (!out) return DDERR_INVALIDPARAMS;
         *out=nullptr;
         std::unique_lock<std::recursive_mutex> guard(NativeSurfaceMutex());
@@ -189,7 +178,7 @@ public:
         guard.release();
         return DD_OK;
     }
-    STDMETHODIMP ReleaseDC(HDC dc) override {
+    HRESULT ReleaseDC(HDC dc) override {
         std::unique_lock<std::recursive_mutex> guard(NativeSurfaceMutex(),std::try_to_lock);
         if (!guard.owns_lock() || !dcBorrowed_ || dc!=dc_) return DDERR_INVALIDPARAMS;
         GdiFlush();
@@ -200,7 +189,7 @@ public:
         return restored ? DD_OK : E_FAIL;
     }
 
-    STDMETHODIMP Blt(LPRECT destRect, LPDIRECTDRAWSURFACE src, LPRECT sourceRect,
+    HRESULT Blt(LPRECT destRect, LPDIRECTDRAWSURFACE src, LPRECT sourceRect,
                      DWORD flags, LPDDBLTFX fx) override {
         // Only these flags are used by the current client. Reject others rather
         // than silently emulating unsupported DirectDraw operations.
@@ -238,15 +227,13 @@ public:
             p.keyLow=key.dwColorSpaceLowValue;
             p.keyHigh=key.dwColorSpaceHighValue;
         }
-        if (src==static_cast<IDirectDrawSurface*>(this)) {
+        if (src==static_cast<Surface*>(this)) {
             T5cSurfaceRect sr=sourceRect ? SurfaceRectOf(*sourceRect) : FullSurfaceRect(view_);
             const int ok=t5c_surface_blit_rgb565(&view_,&view_,&sr,&dr,&p);
             if (ok) TraceBlit();
             return ok ? DD_OK : DDERR_INVALIDRECT;
         }
-        // Borrow via the legacy interface, even if a diagnostic caller hands
-        // us a genuine DirectDraw source. Never pass our surface into a native
-        // DirectDraw Blt. Every in-game allocation uses the same factory.
+        // Borrow the source through the portable in-process surface contract.
         DDPIXELFORMAT format={};
         format.dwSize=sizeof(format);
         if (FAILED(src->GetPixelFormat(&format)) || !IsGameRgb565(format))
@@ -273,7 +260,7 @@ public:
         return ok ? DD_OK : DDERR_INVALIDRECT;
     }
 
-    STDMETHODIMP BltFast(DWORD x, DWORD y, LPDIRECTDRAWSURFACE src, LPRECT sourceRect, DWORD flags) override {
+    HRESULT BltFast(DWORD x, DWORD y, LPDIRECTDRAWSURFACE src, LPRECT sourceRect, DWORD flags) override {
         if (!src || (flags & ~(DDBLTFAST_WAIT | DDBLTFAST_SRCCOLORKEY))) return DDERR_UNSUPPORTED;
         DDSURFACEDESC sd={};
         sd.dwSize=sizeof(sd);
@@ -291,31 +278,8 @@ public:
             (flags & DDBLTFAST_SRCCOLORKEY ? DDBLT_KEYSRC : 0),nullptr);
     }
 
-    STDMETHODIMP IsLost() override { return DD_OK; }
-    STDMETHODIMP Restore() override { return DD_OK; }
-    STDMETHODIMP GetBltStatus(DWORD) override { return DD_OK; }
-    STDMETHODIMP GetFlipStatus(DWORD) override { return DD_OK; }
-
-    // Offscreen software surfaces do not have a flip chain, overlay, palette
-    // or hardware clipper. These are deliberately unsupported.
-    STDMETHODIMP AddAttachedSurface(LPDIRECTDRAWSURFACE) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP AddOverlayDirtyRect(LPRECT) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP BltBatch(LPDDBLTBATCH,DWORD,DWORD) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP DeleteAttachedSurface(DWORD,LPDIRECTDRAWSURFACE) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP EnumAttachedSurfaces(LPVOID,LPDDENUMSURFACESCALLBACK) override { return DD_OK; }
-    STDMETHODIMP EnumOverlayZOrders(DWORD,LPVOID,LPDDENUMSURFACESCALLBACK) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP Flip(LPDIRECTDRAWSURFACE,DWORD) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP GetAttachedSurface(LPDDSCAPS,LPDIRECTDRAWSURFACE* out) override { if(out)*out=nullptr; return DDERR_NOTFOUND; }
-    STDMETHODIMP GetClipper(LPDIRECTDRAWCLIPPER* out) override { if(out)*out=nullptr; return DDERR_NOCLIPPERATTACHED; }
-    STDMETHODIMP GetOverlayPosition(LPLONG,LPLONG) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP GetPalette(LPDIRECTDRAWPALETTE* out) override { if(out)*out=nullptr; return DDERR_NOPALETTEATTACHED; }
-    STDMETHODIMP Initialize(LPDIRECTDRAW,LPDDSURFACEDESC) override { return DDERR_ALREADYINITIALIZED; }
-    STDMETHODIMP SetClipper(LPDIRECTDRAWCLIPPER) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP SetOverlayPosition(LONG,LONG) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP SetPalette(LPDIRECTDRAWPALETTE) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP UpdateOverlay(LPRECT,LPDIRECTDRAWSURFACE,LPRECT,DWORD,LPDDOVERLAYFX) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP UpdateOverlayDisplay(DWORD) override { return DDERR_UNSUPPORTED; }
-    STDMETHODIMP UpdateOverlayZOrder(DWORD,LPDIRECTDRAWSURFACE) override { return DDERR_UNSUPPORTED; }
+    HRESULT IsLost() override { return DD_OK; }
+    HRESULT Restore() override { return DD_OK; }
 
 private:
     static void TraceBlit() {

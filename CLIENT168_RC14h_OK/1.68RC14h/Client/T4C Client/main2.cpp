@@ -16,7 +16,7 @@
 #include "DirectSocket.h"
 #include "DirectXInput.h"
 #include "Disp.h"
-#include "Ddraw.h"
+#include "SurfaceCompat.h"
 //#include "Effect.h" // steph désactivation
 #include <eh.h>
 #include "ExpFltr.h"
@@ -2674,7 +2674,7 @@ void InitializeTFCData(void)
      const HRESULT drawInit = DXDCreate(siGethWnd(), 0);
      if (drawInit != DD_OK) {
          char message[96] = {};
-         sprintf_s(message, sizeof(message), "DirectDraw initialization returned 0x%08lX", static_cast<unsigned long>(drawInit));
+         sprintf_s(message, sizeof(message), "Native renderer initialization returned 0x%08lX", static_cast<unsigned long>(drawInit));
          t5c::render::TraceRenderLaunch("surface", message);
 		 g_App.SetError(1, g_LocalString[154]);
 		 g_App.Close("Error in initialization");

@@ -7,7 +7,6 @@ class Sprite {
 	private:
 		LPDIRECTDRAWSURFACE  lpSpriteSurface; // SpriteSurface.
 		LPPALETTEENTRY       lpSpriteEntry;   // SpriteColorEntry.
-		LPDIRECTDRAWPALETTE  lpSpritePalette; // SpritePalette.
 
 		int LeftBorder;
 		int RightBorder;

@@ -1,12 +1,12 @@
 #ifndef T5C_DIRECTDRAW_IMAGE_TARGET_H
 #define T5C_DIRECTDRAW_IMAGE_TARGET_H
 
-#include <ddraw.h>
+#include "SurfaceCompat.h"
 #include <cstring>
 #include "RenderBackend.h"
 
-// Legacy implementation of the portable image upload contract. The caller
-// retains ownership of the DirectDraw surface for the lifetime of the adapter.
+// Native surface implementation of the portable image upload contract. The caller
+// retains ownership of the native surface for the lifetime of the adapter.
 class DirectDrawImageTarget final : public t5c::render::ImageTarget {
 public:
     explicit DirectDrawImageTarget(LPDIRECTDRAWSURFACE surface) : surface_(surface) {}

@@ -2,7 +2,7 @@
 #define T5C_WGPU_BRIDGE_H
 
 #include <windows.h>
-#include <ddraw.h>
+#include "SurfaceCompat.h"
 #include "RenderBackend.h"
 #include "RenderLaunch.h"
 #include <cstdio>
@@ -10,8 +10,7 @@
 #include <cstring>
 #include <cstddef>
 
-// Temporary presentation adapter. DirectDraw still rasterizes the game into
-// its offscreen buffer; only the completed frame is uploaded/presented by Rust.
+// Upload the native RGB565 CPU game frame to the Rust/wgpu presenter.
 // The DLL is optional and is loaded from the executable directory, never PATH.
 class WgpuBridge {
     typedef void* (__cdecl *CreateFn)(void*, void*, unsigned, unsigned);
@@ -130,7 +129,7 @@ public:
     }
 
     ~WgpuBridge() {
-        // Normal shutdown uses Stop() before DirectDraw and the HWND are released.
+        // Normal shutdown uses Stop() before the native surfaces and the HWND are released.
         if (presenter_) destroy_(presenter_);
         DeleteCriticalSection(&lock_);
     }
@@ -138,31 +137,31 @@ public:
     void Start(HWND hwnd, bool windowed, int srcWidth, int srcHeight) {
         const t5c::render::LaunchOptions options = t5c::render::ReadLaunchOptions();
         if (!options.wgpu) {
-            Log("DirectDraw selected; renderer opt-in absent");
+            Log("wgpu disabled; using native GDI fallback");
             return;
         }
         Guard guard(lock_);
         Log("experimental renderer requested");
         if (!windowed) {
-            Log("wgpu start rejected: unexpected exclusive DirectDraw surface mode");
+            Log("wgpu start rejected: unexpected exclusive surface mode");
             return;
         }
         // raw-window-handle requires a valid HWND on its owner thread during
         // creation. All later calls are serialized through this bridge.
         if (!hwnd || GetWindowThreadProcessId(hwnd, NULL) != GetCurrentThreadId()) {
-            Log("using DirectDraw: window is not on initialization thread");
+            Log("using native GDI fallback: window is not on initialization thread");
             return;
         }
         RECT rect = {};
         if (!GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0 || !Load()) {
-            Log("using DirectDraw: DLL or window unavailable");
+            Log("using native GDI fallback: DLL or window unavailable");
             return;
         }
         hwnd_ = hwnd;
         presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
             static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom));
         if (!presenter_) {
-            Log("using DirectDraw: wgpu initialization failed");
+            Log("using native GDI fallback: wgpu initialization failed");
             return;
         }
         TryBorderless(hwnd, srcWidth, srcHeight, options.borderless);
@@ -181,13 +180,13 @@ public:
         format.dwSize = sizeof(format);
         if (!surface || surface->GetPixelFormat(&format) != DD_OK ||
             !(format.dwFlags & DDPF_RGB) || (format.dwRGBBitCount != 16 && format.dwRGBBitCount != 32)) {
-            Disable("falling back to DirectDraw: unsupported frame format");
+            Disable("falling back to native GDI: unsupported frame format");
             return false;
         }
         DDSURFACEDESC desc = {};
         desc.dwSize = sizeof(desc);
         if (surface->Lock(NULL, &desc, DDLOCK_WAIT | DDLOCK_READONLY, NULL) != DD_OK) {
-            Disable("falling back to DirectDraw: cannot read completed frame");
+            Disable("falling back to native GDI: cannot read completed frame");
             return false;
         }
         bool uploaded = false;
@@ -205,11 +204,11 @@ public:
                     format.dwRGBBitCount, format.dwRBitMask, format.dwGBitMask, format.dwBBitMask) != 0;
             }
         }
-        // Never hold the DirectDraw lock during swap-chain acquisition/present.
+        // Never hold the surface lock during swap-chain acquisition/present.
         HRESULT unlockResult = surface->Unlock(desc.lpSurface);
         if (!uploaded || unlockResult != DD_OK ||
             !present_(presenter_, static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom))) {
-            Disable("falling back to DirectDraw: upload or presentation failed");
+            Disable("falling back to native GDI: upload or presentation failed");
             return false;
         }
         return true;
@@ -223,7 +222,7 @@ public:
             presenter_ = NULL;
         }
         // Only change the Win32 window from its owner thread. Failure during
-        // rendering leaves the same playable, windowed DirectDraw fallback.
+        // rendering leaves the same playable, windowed GDI fallback.
         if (borderless_ && IsWindow(hwnd_) && GetWindowThreadProcessId(hwnd_, NULL) == GetCurrentThreadId()) {
             SetWindowLongPtrW(hwnd_, GWL_STYLE, oldStyle_);
             SetWindowPos(hwnd_, NULL, oldRect_.left, oldRect_.top,

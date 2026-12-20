@@ -21,7 +21,7 @@ extern "C" int __cdecl t5c_sprite_glow_rgb16(
 namespace t5c {
 namespace render {
 
-// DirectDraw supplies the full source (neighborhoods can extend outside the
+// The native surface supplies the full source (neighborhoods can extend outside the
 // clipped sprite), and the destination's already copied background rectangle.
 inline HRESULT GlowLockedSpriteRgb16(LPDIRECTDRAWSURFACE source,
     LPDIRECTDRAWSURFACE dest, LONG destX, LONG destY, const RECT& rect,

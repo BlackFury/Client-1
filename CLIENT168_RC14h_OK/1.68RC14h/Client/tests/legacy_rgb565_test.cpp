@@ -156,31 +156,10 @@ int main() {
     assert(nativeDest->Release()==0);
     std::puts("Native Rust RGB565 surfaces: allocation, key, mirror, overlap, GDI and NCK without DirectDraw passed.");
 
-    // Real allocation and lock test, if the CI runner offers a display driver.
-    // The descriptor assertions above always run, even on a headless runner.
-    LPDIRECTDRAW dd = NULL;
-    if (FAILED(DirectDrawCreate(NULL, &dd, NULL))) {
-        std::puts("DirectDraw runtime smoke skipped: no driver.");
-        return 0;
-    }
-    HRESULT hr = dd->SetCooperativeLevel(NULL, DDSCL_NORMAL);
-    DDSURFACEDESC desktop = {};
-    desktop.dwSize = sizeof(desktop);
-    if (FAILED(hr) || FAILED(dd->GetDisplayMode(&desktop))) {
-        std::puts("DirectDraw runtime smoke skipped: no accessible display mode.");
-        dd->Release();
-        return 0;
-    }
-    std::printf("DirectDraw desktop format: %lu bpp.\n",
-        static_cast<unsigned long>(desktop.ddpfPixelFormat.dwRGBBitCount));
+    // Exercise the same alpha, glow and NCK adapters used by the game on
+    // real native RGB565 surfaces, with no display driver required.
     LPDIRECTDRAWSURFACE surface = NULL;
-    hr = dd->CreateSurface(&desc, &surface, NULL);
-    if (FAILED(hr)) {
-        // A genuine runtime allocation failure is important diagnostic evidence.
-        std::printf("RGB565 allocation failed: HRESULT=0x%08lX\n", static_cast<unsigned long>(hr));
-        dd->Release();
-        return 1;
-    }
+    assert(SUCCEEDED(NativeRgb565Surface::Create(desc, &surface, NULL)) && surface);
     DDPIXELFORMAT actual = {};
     actual.dwSize = sizeof(actual);
     assert(SUCCEEDED(surface->GetPixelFormat(&actual)) && IsGameRgb565(actual));
@@ -202,7 +181,7 @@ int main() {
     // The sprites and backbuffer must also be able to blit between matching
     // system-memory surfaces on a desktop with a potentially different format.
     LPDIRECTDRAWSURFACE other = NULL;
-    assert(SUCCEEDED(dd->CreateSurface(&desc, &other, NULL)) && other);
+    assert(SUCCEEDED(NativeRgb565Surface::Create(desc, &other, NULL)) && other);
     assert(SUCCEEDED(other->Blt(NULL, surface, NULL, DDBLT_WAIT, NULL)));
     locked = {};
     locked.dwSize = sizeof(locked);
@@ -234,7 +213,7 @@ int main() {
     assert(row[2] == 0x55aa && row[3] == 0x7800 && row[4] == 0x1234 &&
         row[5] == 0x000f && row[6] == 0x7800 && row[7] == 0x55aa);
     assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
-    std::puts("DirectDraw surfaces -> C++ lock/clip adapter -> Rust alpha blend passed.");
+    std::puts("Native Rust surfaces -> C++ lock/clip adapter -> Rust alpha blend passed.");
 
     // Initialize every visible source pixel; the edge lookup is allowed to
     // inspect neighbors outside the clipped rectangle, but never row padding.
@@ -273,7 +252,7 @@ int main() {
     assert(row[6] == 0x55aa && row[7] == 0xffe0 && row[8] == 0x501f &&
         row[9] == 0xf800 && row[10] == 0x1234 && row[11] == 0x55aa);
     assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
-    std::puts("DirectDraw surfaces -> C++ lock/clip adapter -> Rust glow passed.");
+    std::puts("Native Rust surfaces -> C++ lock/clip adapter -> Rust glow passed.");
     // Exercise the same lock adapter used by CV2Sprite on real surfaces.
     nckParams.anchorX = 1;
     nckParams.anchorY = 4;
@@ -290,10 +269,9 @@ int main() {
     assert(row[2] == 0xf800 && row[3] == 0x07e0 && row[4] == 0x001f);
     assert(row[10] == 0xf800 && row[9] == 0x07e0 && row[8] == 0x001f);
     assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
-    std::puts("DirectDraw surfaces -> C++ lock adapter -> Rust NCK normal/mirror passed.");
+    std::puts("Native Rust surfaces -> C++ lock adapter -> Rust NCK normal/mirror passed.");
     other->Release();
     surface->Release();
-    dd->Release();
-    std::puts("DirectDraw RGB565 offscreen allocation, lock/unlock and blit passed.");
+    std::puts("Native RGB565 offscreen allocation, lock/unlock and blit passed.");
     return 0;
 }

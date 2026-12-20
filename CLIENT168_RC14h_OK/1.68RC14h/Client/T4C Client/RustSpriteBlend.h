@@ -2,7 +2,7 @@
 #define T5C_RUST_SPRITE_BLEND_H
 
 #include <windows.h>
-#include <ddraw.h>
+#include "SurfaceCompat.h"
 #include <cstddef>
 #include "RenderLaunch.h"
 
