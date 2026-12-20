@@ -1,6 +1,7 @@
 #include "LegacyRgb565Surface.h"
 #include "RustSpriteBlend.h"
 #include "RustSpriteGlow.h"
+#include "RustSpriteNck.h"
 #include <cassert>
 #include <cstdio>
 
@@ -55,6 +56,20 @@ int main() {
         glowAbi, 2, 4, 0, 0, 0, &channels) == 1);
     assert(glowAbi[0] == 224 && glowAbi[1] == 255 && glowAbi[2] == 0x5a && glowAbi[3] == 0x5a);
     std::puts("Win32 Rust sprite glow C ABI passed.");
+
+    // The database's new C ABI: indexed rows with padding, shadows and transparency.
+    const unsigned char nck[] = {
+        1, 0, 0, 2, 0, 11, 12, 1, 3, 0, 1, 0, 1, 2,
+        0, 0, 1, 1, 1, 1, 5, 0, 0, 1, 0, 22, 0};
+    unsigned char nckOutput[18];
+    for (auto& pixel : nckOutput) pixel = 0xaa;
+    assert(t5c_nck_unpack_indexed(nck, sizeof(nck), nckOutput, sizeof(nckOutput), 6, 2, 99) == 1);
+    const unsigned char nckExpected[] = {
+        99, 11, 12, 0, 99, 0, 99, 99, 0, 99, 0, 99, 0, 22, 99, 99, 0xaa, 0xaa};
+    for (size_t i = 0; i < sizeof(nckExpected); ++i) assert(nckOutput[i] == nckExpected[i]);
+    assert(t5c_nck_unpack_indexed(nck, sizeof(nck) - 1, nckOutput, sizeof(nckOutput), 6, 2, 99) == 0);
+    for (size_t i = 0; i < sizeof(nckExpected); ++i) assert(nckOutput[i] == nckExpected[i]);
+    std::puts("Win32 Rust NCK indexed decoder C ABI passed.");
 
     // Real allocation and lock test, if the CI runner offers a display driver.
     // The descriptor assertions above always run, even on a headless runner.

@@ -13,6 +13,9 @@
 #include "TFCPlayer.h"
 #include "Zlib/zlib.h"
 #include "MD5\MD5Checksum.h"
+#include "RustSpriteNck.h"
+#include "RenderLaunch.h"
+#include <new>
 
 // The decoder and indexed sprite converter share one Rust static library.
 extern "C" int __cdecl t5c_indexed_blit_rgb16(
@@ -395,7 +398,14 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
 			LoadSprite_DD(lplpSpriteInfo, ii, dwOffsetData);
 			break;
 		case COMP_NCK: // No Color Key Format.
-			LoadSprite_NCK(lplpSpriteInfo, ii, lpszID, lpPal, iPalIndex, dwOffsetData);
+			if (!LoadSprite_NCK(lplpSpriteInfo, ii, lpszID, lpPal, iPalIndex, dwOffsetData))
+			{
+				delete *lplpSpriteInfo;
+				*lplpSpriteInfo = NULL;
+				--ii->dwCount;
+				LeaveCriticalSection(&csThreadLock);
+				return 0; // The sprite caller already handles missing assets.
+			}
 			break;
 		case COMP_ZIP:
 			LoadSprite_ZIP(lplpSpriteInfo, ii, lpszID, lpPal, iPalIndex, dwOffsetData);
@@ -414,113 +424,88 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
 //////////////////////////////////////////////////////////////////////////////////////////
 // Load a Sprite No Color Keying.
 //////////////////////////////////////////////////////////////////////////////////////////
-void CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, LPCTSTR lpszID, LPBYTE lpPal, int iPalIndex, int dwDataCompIndex)
+bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, LPCTSTR lpszID, LPBYTE lpPal, int iPalIndex, int dwDataCompIndex)
 {
-	if ((*lplpSpriteInfo)->Header.dwWidth > 180 || (*lplpSpriteInfo)->Header.dwHeight > 180)//:CR_NMNMNM Valid
-	{
-		BYTE *pDdata = new BYTE[(*lplpSpriteInfo)->Header.dwDataPack];
-		// copy the compressed data...
-		m_pDataBuffer[ii->dwDataFileIndex].CpyMemory(pDdata, (*lplpSpriteInfo)->Header.dwDataPack, dwDataCompIndex);
+	V2SPRITEINFO& sprite = **lplpSpriteInfo;
+	const size_t width = sprite.Header.dwWidth;
+	const size_t height = sprite.Header.dwHeight;
+	const size_t stride = (width + 3) & ~static_cast<size_t>(3);
+	const DWORD packed = sprite.Header.dwDataPack;
+	const DWORD capacity = sprite.Header.dwDataUnpack;
+	const bool compressed = width > 180 || height > 180;
+	const bool expand = iPalIndex != 0 || sprite.Header.ushTransparency == 6;
+	sprite.Data.lpbChunck = NULL;
+	sprite.Data.lpDDSurface = NULL;
 
-		//Unpack Data
-		(*lplpSpriteInfo)->Data.lpbChunck = new BYTE[(*lplpSpriteInfo)->Header.dwDataUnpack];
-		uncompress((*lplpSpriteInfo)->Data.lpbChunck, &(*lplpSpriteInfo)->Header.dwDataUnpack, pDdata, (*lplpSpriteInfo)->Header.dwDataPack);
-		delete[]pDdata;
-		pDdata = NULL;
+	// Validate the record before copying it into memory. The old database
+	// reader expects an in-range offset and a live file handle.
+	MemMapFile& file = m_pDataBuffer[ii->dwDataFileIndex];
+	const unsigned long long maxSpan = static_cast<size_t>(-1) / 2;
+	const unsigned long long offset = static_cast<unsigned long long>(dwDataCompIndex) + file.m_dwRelativeOffset;
+	bool ok = dwDataCompIndex >= 0 && file.m_pfFile && packed && capacity &&
+		packed <= maxSpan && capacity <= maxSpan && offset <= file.m_qwFileSize &&
+		packed <= file.m_qwFileSize - offset &&
+		(compressed || packed <= capacity) &&
+		(!expand || (width && height && stride <= 65535 &&
+			static_cast<unsigned long long>(stride) * height <= maxSpan &&
+			sprite.Header.ushTransColor <= 255));
+
+	if (ok)
+	{
+		sprite.Data.lpbChunck = new (std::nothrow) BYTE[capacity];
+		ok = sprite.Data.lpbChunck != NULL;
 	}
-	else
+	if (ok && compressed)
 	{
-		(*lplpSpriteInfo)->Data.lpbChunck = new BYTE[(*lplpSpriteInfo)->Header.dwDataUnpack];
-		m_pDataBuffer[ii->dwDataFileIndex].CpyMemory((*lplpSpriteInfo)->Data.lpbChunck, (*lplpSpriteInfo)->Header.dwDataPack, dwDataCompIndex);
-	}
-
-	// now data will be like old format...
-
-	if (iPalIndex != 0 || (*lplpSpriteInfo)->Header.ushTransparency == 6)
-	{
-		int i, x, y, nb_pix;
-		BYTE	*pt_pack;
-
-		int lg = (*lplpSpriteInfo)->Header.dwWidth;
-		int ht = (*lplpSpriteInfo)->Header.dwHeight;
-		lg = (lg + 3)&~3;
-		BYTE *pchUnpack = new unsigned char[lg*ht];
-		FillMemory(pchUnpack, lg*ht, (*lplpSpriteInfo)->Header.ushTransColor);
-
-		// decompresse l'image...
-		pt_pack = (*lplpSpriteInfo)->Data.lpbChunck;
-		x = y = 0;
-		int dwCntData = 0;
-		BOOL bShadow = FALSE;
-		while (1) // ombrage
+		BYTE* packedData = new (std::nothrow) BYTE[packed];
+		ok = packedData != NULL;
+		if (ok)
 		{
-			x = *(short *)pt_pack;	pt_pack += 2;
-			nb_pix = (pt_pack[0] * 4) + pt_pack[1]; pt_pack += 2;
-			if (1)
-			{
-				if (*pt_pack == 1)
-				{
-					bShadow = TRUE;
-					if (nb_pix > 1)
-					{
-						for (int i = 0; i < nb_pix; i++)
-						{
-							if (!(y % 2))
-							{
-								if ((i + x) % 2)
-									pchUnpack[i + x + (y*lg)] = 0;
-							}
-							else if (!((i + x) % 2))
-							{
-								pchUnpack[i + x + (y*lg)] = 0;
-							}
-
-						}
-					}
-				}
-			}
-			if (*pt_pack == 0)
-			{
-				for (i = 0; i < nb_pix; i++)
-				{
-					pt_pack++;
-					pchUnpack[i + x + (y*lg)] = *pt_pack;
-				}
-			}
-			pt_pack++;
-			if (*pt_pack == 0)		// Fin de sprite
-				break;
-			if (*pt_pack == 1)      // Fin de l'ombrage
-			{
-				pt_pack++;
-			}
-			else if (*pt_pack == 2)	// Fin de ligne
-			{
-				y++;
-				pt_pack++;
-			}
-			if (y == ht)
-				break;
-		};
-
-		// on dois construire la surface directX et changer le type
-		// pour dire que maintenant il est non compresser...
-
-		LoadSpriteUnpack_DD(lplpSpriteInfo, ii, pchUnpack, static_cast<size_t>(lg) * ht, lpszID, lpPal);
-		(*lplpSpriteInfo)->Header.dwCompType = COMP_DD;
-
-		if (pchUnpack)
-			delete[]pchUnpack;
-		pchUnpack = NULL;
-
-		if ((*lplpSpriteInfo)->Data.lpbChunck)
-		{
-			delete[](*lplpSpriteInfo)->Data.lpbChunck;
-			(*lplpSpriteInfo)->Data.lpbChunck = NULL;
+			file.CpyMemory(packedData, packed, dwDataCompIndex);
+			ok = uncompress(sprite.Data.lpbChunck, &sprite.Header.dwDataUnpack,
+				packedData, packed) == Z_OK;
+			delete[] packedData;
 		}
+	}
+	else if (ok)
+	{
+		file.CpyMemory(sprite.Data.lpbChunck, packed, dwDataCompIndex);
+		// Only the bytes actually read are initialized.
+		sprite.Header.dwDataUnpack = packed;
+	}
+
+	if (ok && expand)
+	{
+		const size_t decodedSize = stride * height;
+		BYTE* pixels = new (std::nothrow) BYTE[decodedSize];
+		ok = pixels && t5c_nck_unpack_indexed(sprite.Data.lpbChunck,
+			sprite.Header.dwDataUnpack, pixels, decodedSize,
+			width, height, static_cast<BYTE>(sprite.Header.ushTransColor)) != 0;
+		if (ok)
+		{
+			static volatile LONG traced = 0;
+			if (InterlockedCompareExchange(&traced, 1, 0) == 0)
+				t5c::render::TraceRenderLaunch("sprite", "Rust NCK indexed decoder active");
+			LoadSpriteUnpack_DD(lplpSpriteInfo, ii, pixels, decodedSize, lpszID, lpPal);
+			sprite.Header.dwCompType = COMP_DD;
+		}
+		delete[] pixels;
+		delete[] sprite.Data.lpbChunck;
+		sprite.Data.lpbChunck = NULL;
+	}
+
+	if (!ok)
+	{
+		delete[] sprite.Data.lpbChunck;
+		sprite.Data.lpbChunck = NULL;
+		char message[256] = {};
+		_snprintf_s(message, sizeof(message), _TRUNCATE, "NCK sprite decode failed: %s", lpszID);
+		t5c::render::TraceRenderLaunch("sprite", message);
+		return false;
 	}
 
 	ii->lpSpriteInfo = *lplpSpriteInfo;
+	return true;
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////

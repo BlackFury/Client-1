@@ -1,6 +1,7 @@
 use std::slice;
 
 mod indexed;
+mod nck;
 mod sprite_blend;
 mod sprite_glow;
 use indexed::{blit_indexed, image_len, palette_table, PALETTE_SIZE};

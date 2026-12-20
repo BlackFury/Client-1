@@ -6,14 +6,21 @@ The crate name/path stays unchanged to avoid changing the existing MSBuild integ
 - `src/lib.rs`: PCX decoding and DirectDraw RGB16 blit.
 - `src/indexed.rs`: generic indexed-pixel conversion and bounds checks shared by
   PCX and the sprite database.
+- `src/nck.rs`: bounded NCK chunk decoding into aligned indexed sprite rows.
 - `src/sprite_blend.rs`: keyed RGB565 alpha blending with independent surface pitches.
 - `src/sprite_glow.rs`: keyed lightening, edge glow and overlap modes with pitch-aware neighboring pixels.
 
 The sprite integration is in `CV2Database::LoadSprite_DD` and
 `CV2Database::LoadSpriteUnpack_DD`. The latter receives the real decoded buffer
 size from both its callers (NCK-to-surface and ZIP-to-surface).
-C++ still chooses palettes, unpacks assets, sets color keys, and locks and unlocks
-DirectDraw surfaces. The Rust function writes only visible pixels. The two previous C++ TransAlphaImproved implementations (Sprite and CV2Sprite)
+`CV2Database::LoadSprite_NCK` now calls the Rust NCK decoder for sprites expanded
+into cached RGB16 surfaces. Rust preserves legacy row alignment, transparent
+indices and the alternating shadow pattern; malformed streams are rejected before
+writing. C++ still handles the outer zlib decompression, chooses palettes, sets
+color keys, and locks and unlocks DirectDraw surfaces. The first successful call
+is logged as `Rust NCK indexed decoder active`; invalid assets use the existing
+missing-sprite fallback. Direct packed normal/mirrored sprite drawing remains
+in C++. The Rust function writes only visible pixels. The two previous C++ TransAlphaImproved implementations (Sprite and CV2Sprite)
 now call Rust through RustSpriteBlend.h. The adapter validates clipped bounds and
 uses paired surface locks; tests compare the old unsigned packed-pixel
 calculation across all alpha values and cover single-pixel widths and pitch.
