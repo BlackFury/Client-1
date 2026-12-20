@@ -3,6 +3,7 @@
 #include "../pch.h"
 
 #include "ChatterUI.h"
+#include "HudMath.h"
 #include "RootBoxUI.h"
 #include <process.h>
 #include "../SysMsg.h"
@@ -251,13 +252,22 @@ ChatterUI::ChatterUI( void )
     ignoreListButton.SetHighlightUI( "GUI_ChatIgnoreHUp" );
 
     // text input always has a cursor
-    int dwOffset = 985+8-(g_Global.GetScreenW()-287); // steph 985 au lieu de 729
-    dwOffset*=-1;
+    // Anchor controls to the real background, not the requested display width.
+    // The test installation may contain the legacy 1016/1024 px chat sprite.
+    minimizedGraph.SetSpriteId("GUI_backChat");
+    const int spriteWidth = minimizedGraph.GetVSF()->GetWidth();
+    const int chatWidth = HudMath::ChatWidth(spriteWidth);
+    m_chatRight = HudMath::ChatRight(g_Global.GetScreenW(), chatWidth);
+    const int graphX = m_chatRight - (spriteWidth > 0 ? spriteWidth : chatWidth);
+    const int dwOffset = m_chatRight - 1024;
+    LOG << "HUD chat: screen=" << g_Global.GetScreenW() << "x"
+        << g_Global.GetScreenH() << " sprite=" << spriteWidth
+        << " right=" << m_chatRight << "\r\n";
 
 
 
     textInput.EnableCursor( true );
-    textInput.SetPos( FramePos( 40,g_Global.GetScreenH()-28, dwOffset+8+1016-48-48, g_Global.GetScreenH()-8 ) ); // steph 1016 au lieu de 737
+    textInput.SetPos( FramePos( 40,g_Global.GetScreenH()-28, dwOffset+8+760-48-48, g_Global.GetScreenH()-8 ) ); // steph 1016 au lieu de 737
     SetHelpId( textInput, 259 );
     
     // The different chat toggles.   
@@ -323,7 +333,7 @@ ChatterUI::ChatterUI( void )
     minimizedGraphHR.DrawAlpha(true);
     minimizedGraphHL.SetSpriteId( "GUI_backHLChat" );
     minimizedGraphHL.SetPos( FramePos( dwOffset+8, g_Global.GetScreenH()-300, dwOffset+8+988, g_Global.GetScreenH()));
-    minimizedGraphHL.DrawAlpha(true); */ // steph désactivation
+    minimizedGraphHL.DrawAlpha(true); */ // steph dÃ©sactivation
 
 
 
@@ -331,14 +341,13 @@ ChatterUI::ChatterUI( void )
 	//////////////////////////////////////////////////////////////////////////////////////////
 	// steph ajout
 	//////////////////////////////////////////////////////////////////////////////////////////
-	minimizedGraph.SetSpriteId("GUI_backChat");
-	minimizedGraph.SetPos(FramePos(dwOffset+0, g_Global.GetScreenH() - 150, dwOffset+0 + 1280, g_Global.GetScreenH()));
+	minimizedGraph.SetPos(FramePos(graphX, g_Global.GetScreenH() - 150, m_chatRight, g_Global.GetScreenH()));
 	minimizedGraph.DrawAlpha(true);
 	minimizedGraphHR.SetSpriteId("GUI_backHRChat");
-	minimizedGraphHR.SetPos(FramePos(dwOffset+0, g_Global.GetScreenH() - 150, dwOffset+0 + 1280, g_Global.GetScreenH()));
+	minimizedGraphHR.SetPos(FramePos(graphX, g_Global.GetScreenH() - 150, graphX + minimizedGraphHR.GetVSF()->GetWidth(), g_Global.GetScreenH()));
 	minimizedGraphHR.DrawAlpha(true);
 	minimizedGraphHL.SetSpriteId("GUI_backHLChat");
-	minimizedGraphHL.SetPos(FramePos(dwOffset+0, g_Global.GetScreenH() - 300, dwOffset+0 + 996, g_Global.GetScreenH()));
+	minimizedGraphHL.SetPos(FramePos(graphX, g_Global.GetScreenH() - 300, graphX + minimizedGraphHL.GetVSF()->GetWidth(), g_Global.GetScreenH()));
 	minimizedGraphHL.DrawAlpha(true);
 
 
@@ -351,7 +360,7 @@ ChatterUI::ChatterUI( void )
 
     minimizedGraphHHHT.SetSpriteId( "GUI_backHHHTChat" );
     minimizedGraphHHHT.SetPos( FramePos( dwOffset+8, g_Global.GetScreenH()-592, dwOffset+8+988, g_Global.GetScreenH()-300));
-    minimizedGraphHHHT.DrawAlpha(true); */ // steph désactivation
+    minimizedGraphHHHT.DrawAlpha(true); */ // steph dÃ©sactivation
 
 
 
@@ -360,11 +369,11 @@ ChatterUI::ChatterUI( void )
 	// steph ajout
 	//////////////////////////////////////////////////////////////////////////////////////////
 	minimizedGraphHHHB.SetSpriteId("GUI_backHHHBChat");
-	minimizedGraphHHHB.SetPos(FramePos(dwOffset+0, g_Global.GetScreenH() - 300, dwOffset+0 + 996, g_Global.GetScreenH()));
+	minimizedGraphHHHB.SetPos(FramePos(graphX, g_Global.GetScreenH() - 300, graphX + minimizedGraphHHHB.GetVSF()->GetWidth(), g_Global.GetScreenH()));
 	minimizedGraphHHHB.DrawAlpha(true);
 
 	minimizedGraphHHHT.SetSpriteId("GUI_backHHHTChat");
-	minimizedGraphHHHT.SetPos(FramePos(dwOffset+0, g_Global.GetScreenH() - 292, dwOffset+0 + 996, g_Global.GetScreenH() - 300));
+	minimizedGraphHHHT.SetPos(FramePos(graphX, g_Global.GetScreenH() - 292, graphX + minimizedGraphHHHT.GetVSF()->GetWidth(), g_Global.GetScreenH() - 300));
 	minimizedGraphHHHT.DrawAlpha(true);
 
 
@@ -382,7 +391,7 @@ ChatterUI::ChatterUI( void )
     sideFillHHH.SetPos( FramePos( 0, g_Global.GetScreenH()-592, 8, g_Global.GetScreenH()));
     sideFillHHH.DrawAlpha(true);
     
-    MinHButton.SetPos( FramePos( g_Global.GetScreenW()-354+8, g_Global.GetScreenH()-33,   g_Global.GetScreenW()-354+28, g_Global.GetScreenH()-8 ) );
+    MinHButton.SetPos( FramePos( m_chatRight-354+8, g_Global.GetScreenH()-33,   m_chatRight-354+28, g_Global.GetScreenH()-8 ) );
     MinHButton.SetSpriteId   ("GUI_MinChatBtnHChatUp"   );
     MinHButton.SetDownUI     ("GUI_MinChatBtnHChatDown" );
     MinHButton.SetHighlightUI("GUI_MinChatBtnHChatHUp"  );
@@ -392,13 +401,13 @@ ChatterUI::ChatterUI( void )
 
     // Ajoute les bouton pour les options....
 
-    charSheetButton.SetPos( FramePos( g_Global.GetScreenW()-287+8, g_Global.GetScreenH()-48,   g_Global.GetScreenW()-287+48, g_Global.GetScreenH()-8 ) );
-    invButton      .SetPos( FramePos( g_Global.GetScreenW()-241+8, g_Global.GetScreenH()-48,   g_Global.GetScreenW()-241+48, g_Global.GetScreenH()-8 ) );
-    spellsButton   .SetPos( FramePos( g_Global.GetScreenW()-195+8, g_Global.GetScreenH()-48,   g_Global.GetScreenW()-195+48, g_Global.GetScreenH()-8 ) );
-    macroButton    .SetPos( FramePos( g_Global.GetScreenW()-149+8, g_Global.GetScreenH()-48,   g_Global.GetScreenW()-149+48, g_Global.GetScreenH()-8 ) );
-    groupPlayButton.SetPos( FramePos( g_Global.GetScreenW()-103+8, g_Global.GetScreenH()-48,   g_Global.GetScreenW()-103+48, g_Global.GetScreenH()-8 ) );
-    optionsButton  .SetPos( FramePos( g_Global.GetScreenW()-57 +8, g_Global.GetScreenH()-48,   g_Global.GetScreenW()-57 +48, g_Global.GetScreenH()-8 ) );
-    chatterButton  .SetPos( FramePos( g_Global.GetScreenW()-328+8, g_Global.GetScreenH()-33,   g_Global.GetScreenW()-328+28, g_Global.GetScreenH()-8 ) );
+    charSheetButton.SetPos( FramePos( m_chatRight-287+8, g_Global.GetScreenH()-48,   m_chatRight-287+48, g_Global.GetScreenH()-8 ) );
+    invButton      .SetPos( FramePos( m_chatRight-241+8, g_Global.GetScreenH()-48,   m_chatRight-241+48, g_Global.GetScreenH()-8 ) );
+    spellsButton   .SetPos( FramePos( m_chatRight-195+8, g_Global.GetScreenH()-48,   m_chatRight-195+48, g_Global.GetScreenH()-8 ) );
+    macroButton    .SetPos( FramePos( m_chatRight-149+8, g_Global.GetScreenH()-48,   m_chatRight-149+48, g_Global.GetScreenH()-8 ) );
+    groupPlayButton.SetPos( FramePos( m_chatRight-103+8, g_Global.GetScreenH()-48,   m_chatRight-103+48, g_Global.GetScreenH()-8 ) );
+    optionsButton  .SetPos( FramePos( m_chatRight-57 +8, g_Global.GetScreenH()-48,   m_chatRight-57 +48, g_Global.GetScreenH()-8 ) );
+    chatterButton  .SetPos( FramePos( m_chatRight-328+8, g_Global.GetScreenH()-33,   m_chatRight-328+28, g_Global.GetScreenH()-8 ) );
 
     charSheetButton.SetSpriteId("GUI_ChatBtnCharCheetUp");
     invButton      .SetSpriteId("GUI_ChatBtnBackPackUp");
@@ -426,12 +435,12 @@ ChatterUI::ChatterUI( void )
     chatterButton  .SetDownUI( "GUI_MinChatBtnInChatDown");
 
 
-    macroBtn0.SetPos( FramePos( g_Global.GetScreenW()-277, g_Global.GetScreenH()-101,   g_Global.GetScreenW()-240, g_Global.GetScreenH()-62 ) );
-    macroBtn1.SetPos( FramePos( g_Global.GetScreenW()-231, g_Global.GetScreenH()-101,   g_Global.GetScreenW()-194, g_Global.GetScreenH()-62 ) );
-    macroBtn2.SetPos( FramePos( g_Global.GetScreenW()-185, g_Global.GetScreenH()-101,   g_Global.GetScreenW()-148, g_Global.GetScreenH()-62 ) );
-    macroBtn3.SetPos( FramePos( g_Global.GetScreenW()-140, g_Global.GetScreenH()-101,   g_Global.GetScreenW()-101, g_Global.GetScreenH()-62 ) );
-    macroBtn4.SetPos( FramePos( g_Global.GetScreenW()-95 , g_Global.GetScreenH()-101,   g_Global.GetScreenW()-56 , g_Global.GetScreenH()-62 ) );
-    macroBtn5.SetPos( FramePos( g_Global.GetScreenW()-49 , g_Global.GetScreenH()-101,   g_Global.GetScreenW()-10 , g_Global.GetScreenH()-62 ) );
+    macroBtn0.SetPos( FramePos( m_chatRight-277, g_Global.GetScreenH()-101,   m_chatRight-240, g_Global.GetScreenH()-62 ) );
+    macroBtn1.SetPos( FramePos( m_chatRight-231, g_Global.GetScreenH()-101,   m_chatRight-194, g_Global.GetScreenH()-62 ) );
+    macroBtn2.SetPos( FramePos( m_chatRight-185, g_Global.GetScreenH()-101,   m_chatRight-148, g_Global.GetScreenH()-62 ) );
+    macroBtn3.SetPos( FramePos( m_chatRight-140, g_Global.GetScreenH()-101,   m_chatRight-101, g_Global.GetScreenH()-62 ) );
+    macroBtn4.SetPos( FramePos( m_chatRight-95 , g_Global.GetScreenH()-101,   m_chatRight-56 , g_Global.GetScreenH()-62 ) );
+    macroBtn5.SetPos( FramePos( m_chatRight-49 , g_Global.GetScreenH()-101,   m_chatRight-10 , g_Global.GetScreenH()-62 ) );
     
 
     SetHelpId( charSheetButton, 478 );
@@ -2516,8 +2525,6 @@ void ChatterUI::Minimize(bool newMinimizedState)
        dwYPos =0;
     
 
-     int dwOffset = 729+8-(g_Global.GetScreenW()-287);
-       dwOffset*=-1;
 
 
     if( newMinimizedState == true )
@@ -2544,8 +2551,7 @@ void ChatterUI::Minimize(bool newMinimizedState)
 void ChatterUI::SetMinimizedHight(bool bMax)
 {
     // Text input always has a cursor.
-   int dwOffset = 729+8-(g_Global.GetScreenW()-287);
-   dwOffset*=-1;
+   const int dwOffset = m_chatRight - 1024;
 
    m_bMinH = bMax;
    if(m_bMinH && g_SaveGame.GetOptionsParam()->bHyperChat)
@@ -2735,11 +2741,12 @@ void ChatterUI::DrawMinimized(V2SPRITEFX *vsfFX)
           MacroDataUI *macroUI = MacroUI::GetInstance()->macroGrid[k].macroItem->macroUI;
           if(macroUI != NULL)
           {
-             int xOffset = (k*91)-1;
+             int xOffset = (k*46)-1;
              int yOffset = 2;
 
              FramePos itemPos = macroUI->GetPos();
-             FramePos thisPos = FramePos(g_Global.GetScreenW()-280+xOffset,g_Global.GetScreenH()-105+yOffset,g_Global.GetScreenW()-280+44,g_Global.GetScreenH()-105+43+yOffset);
+             const int slotX = m_chatRight-280+xOffset;
+              FramePos thisPos = FramePos(slotX,g_Global.GetScreenH()-105+yOffset,slotX+44,g_Global.GetScreenH()-105+43+yOffset);
              itemPos.SetNewOffset(MousePos( thisPos.x - itemPos.Width() / 2 + thisPos.Width() / 2,thisPos.y - itemPos.Height() / 2+ thisPos.Height() / 2));
        
              macroUI->SetPos( itemPos );

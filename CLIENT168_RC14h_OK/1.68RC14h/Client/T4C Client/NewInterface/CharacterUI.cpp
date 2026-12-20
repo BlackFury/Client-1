@@ -4,6 +4,7 @@
 
 #include "RootBoxUI.h"
 #include "CharacterUI.h"
+#include "HudMath.h"
 #include "../Bitmap.h"
 #include "ChatterUI.h"
 #include "InventoryUI.h"
@@ -433,6 +434,7 @@ CharacterUI::CharacterUI( void )
     m_MainStatMP   .SetSpriteId( "GUI_BackChStat_MP" );
     m_MainStatMP   .SetPos( FramePos( g_Global.GetScreenW()-118, 52, g_Global.GetScreenW()-16, 64 ) );
     m_MainStatXP   .SetSpriteId( "GUI_BackChStat_XP" );
+    LOG << "HUD XP sprite width=" << (int)m_MainStatXP.GetVSF()->GetWidth() << "\r\n";
     m_MainStatXP   .SetPos( FramePos( g_Global.GetScreenW()-118, 71, g_Global.GetScreenW()-16, 83 ) );
 
 
@@ -1518,8 +1520,9 @@ void CharacterUI::DrawSingleStatusItem
 )
 //////////////////////////////////////////////////////////////////////////////////////////
 {
+    if (percent <= 0) return;
+    if (percent > 100) percent = 100;
     FramePos fullPos = fullBar.GetPos();
-    FramePos emptyPos = fullBar.GetPos();
 
     // Create a clipping area according to the group member's hp.
     long newWidth = fullPos.Width() * ( 100 - percent ) / 100;
@@ -1557,14 +1560,11 @@ void CharacterUI::DrawStatus( void )
 	else
 		DrawSingleStatusItem(m_MainStatHP, percent);
 
-	double curXP = (double)(Player.Exp - Player.ExpLastLevel);
-	double maxXP = (double)(Player.Exp2Go - Player.ExpLastLevel);
-	percent = (int)(maxXP == 0 ? 0 : (curXP * 100 / maxXP));
-
-	if (g_SaveGame.GetOptionsParam()->bOldStatBar)
-		DrawSingleStatusItem(m_MainStatXP2, percent);
-	else
-		DrawSingleStatusItem(m_MainStatXP, percent);
+    const int xpPercent = HudMath::XPPercent(Player.Level, Player.Exp, Player.ExpLastLevel, Player.Exp2Go);
+    GraphUI &xpBar = g_SaveGame.GetOptionsParam()->bOldStatBar ? m_MainStatXP2 : m_MainStatXP;
+    const bool xpSpriteMissing = xpBar.GetVSF()->GetWidth() == 0;
+    if (!xpSpriteMissing)
+        DrawSingleStatusItem(xpBar, xpPercent);
 
 
 	percent = Player.MaxMana == 0 ? 0 : Player.Mana * 100 / Player.MaxMana;
@@ -1578,6 +1578,15 @@ void CharacterUI::DrawStatus( void )
 	HDC hdc;
 	DXDGetDC(&hdc, 42);
 
+    // Compatibility fallback for installations lacking the XP fill sprite.
+    if (xpSpriteMissing && xpPercent > 0 && hdc)
+    {
+        FramePos pos = xpBar.GetPos();
+        RECT fill = {pos.x, pos.y, pos.x + pos.Width() * xpPercent / 100, pos.maxy};
+        HBRUSH brush = CreateSolidBrush(RGB(223, 157, 0));
+        if (brush) { FillRect(hdc, &fill, brush); DeleteObject(brush); }
+    }
+
 
 
 	if (g_SaveGame.GetOptionsParam()->bOldStatBar)
@@ -1586,7 +1595,7 @@ void CharacterUI::DrawStatus( void )
 		fSkillFont->DrawFont(hdc, g_Global.GetScreenW() - 273, 13, RGB(223, 157, 0), 0, World.MPString);
 		fSkillFont->DrawFont(hdc, g_Global.GetScreenW() - 138, 13, RGB(223, 157, 0), 0, World.XPString);
 
-		//BLBL tentative d'affichage de l'XP restante même sur la vielle barre d'xp
+		//BLBL tentative d'affichage de l'XP restante mÃªme sur la vielle barre d'xp
 		if (g_SaveGame.GetOptionsParam()->bDisplayXPBarText)
 		{
 			char displayedHp[50]; // steph ajout
@@ -1594,7 +1603,7 @@ void CharacterUI::DrawStatus( void )
 			char displayedMana[50]; // steph ajout
 			sprintf(displayedMana, "%li", Player.Mana); // steph ajout
 			char strXP2Go[50];
-			sprintf(strXP2Go, "%li", Player.Exp2Go - Player.Exp);
+			_i64toa(Player.Exp2Go > Player.Exp ? Player.Exp2Go - Player.Exp : 0, strXP2Go, 10);
 			int dw1Size = (int)fNewGuiFont->GetLen(hdc, displayedHp); // steph ajout
 			int dw2Size = (int)fNewGuiFont->GetLen(hdc, displayedMana); // steph ajout
 			int dw3Size = (int)fNewGuiFont->GetLen(hdc, strXP2Go); // steph dw3Size au lieu de dwSize
@@ -1625,12 +1634,12 @@ void CharacterUI::DrawStatus( void )
 			char displayedMana[50]; // steph ajout
 			sprintf(displayedMana, "%li", Player.Mana); // steph ajout
 			char strXP2Go[50];
-			sprintf(strXP2Go, "%li", Player.Exp2Go - Player.Exp);
+			_i64toa(Player.Exp2Go > Player.Exp ? Player.Exp2Go - Player.Exp : 0, strXP2Go, 10);
 			int dw1Size = (int)fNewGuiFont->GetLen(hdc, displayedHp); // steph ajout
 			int dw2Size = (int)fNewGuiFont->GetLen(hdc, displayedMana); // steph dw3Size au lieu de dwSize
 			int dw3Size = (int)fNewGuiFont->GetLen(hdc, strXP2Go);
 			int dw1Offset = (102 - dw1Size) / 2; // steph ajout
-			int dw2Offset = (102 - dw3Size) / 2; // steph ajout
+			int dw2Offset = (102 - dw2Size) / 2;
 			int dw3Offset = (102 - dw3Size) / 2; // steph dw3Size au lieu de dwSize
 			fNewGuiFont->DrawFont(hdc, g_Global.GetScreenW() - 112 + dw1Offset, 33, RGB(0, 0, 0), 0, displayedHp); // steph ajout
 			fNewGuiFont->DrawFont(hdc, g_Global.GetScreenW() - 112 + dw2Offset, 52, RGB(223, 157, 0), 0, displayedMana); // steph ajout

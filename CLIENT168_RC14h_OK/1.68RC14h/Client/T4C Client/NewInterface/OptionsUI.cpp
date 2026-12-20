@@ -12,6 +12,14 @@ extern CSaveGame g_SaveGame;
 extern Font *fNewGuiBtnFont;
 extern Font *fNewGuiFont;
 
+// Localized resources are not guaranteed to match the size of the legacy buffers.
+// Preserve valid labels while avoiding stack corruption and null string reads.
+template <size_t N>
+static void CopyOptionLabel(char (&dst)[N], const char *src)
+{
+    strncpy_s(dst, N, src ? src : "", _TRUNCATE);
+}
+
 //////////////////////////////////////////////////////////////////////////////////////////
 OptionsUI::OptionsUI( void ) 
  :
@@ -142,14 +150,14 @@ OptionsUI::OptionsUI( void )
     cdMusic.SetPos( FramePos( dwXPos+228, dwYPos+129 , dwXPos+243, dwYPos+144 ) ); // steph 228 au lieu de 233 et 243 au lieu de 248 et 129 au lieu de 132 et 144 au lieu de 147
     /* cdMusic.SetSpriteId   ( "CheckONLightUP" );
     cdMusic.SetDownUI     ( "CheckONLightDown" );
-    cdMusic.SetHighlightUI( "CheckONLightHUP" ); */ // steph désactivation
+    cdMusic.SetHighlightUI( "CheckONLightHUP" ); */ // steph dÃ©sactivation
     cdMusicEvent.SetUI( this );
     SetHelpId( cdMusic, 391 );
 
     disabledCdMusic.SetPos( FramePos( dwXPos+228, dwYPos+129 , dwXPos+243, dwYPos+144 ) ); // steph 228 au lieu de 233 et 243 au lieu de 248 et 129 au lieu de 132 et 144 au lieu de 147
     /* disabledCdMusic.SetSpriteId    ( "CheckOFFLightUP" );
     disabledCdMusic.SetDownUI      ( "CheckOFFLightDown" );
-    disabledCdMusic.SetHighlightUI ( "CheckOFFLightHUP" ); */ // steph désactivation
+    disabledCdMusic.SetHighlightUI ( "CheckOFFLightHUP" ); */ // steph dÃ©sactivation
     SetHelpId( disabledCdMusic, 391 );
 
 
@@ -272,42 +280,42 @@ void OptionsUI::Draw(V2SPRITEFX *vsfFX)
 
 
    // Draw les texte...
-   char strBtnTexte[25]; // steph 25 au lieu de 20
+   char strBtnTexte[256]; // steph 25 au lieu de 20
    // Draw Box Header
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[41]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[41]);
    fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,101)+ 206+1, dwYPos+0+1 , RGB(0, 0, 0)    , 0, strBtnTexte);
    fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,101)+ 206  , dwYPos+0   , g_Global.GetBtnTCE(), 0, strBtnTexte);
 
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[44]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[44]);
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,74)+ 22  , dwYPos+69    , g_Global.GetBtnTCE(), 0, strBtnTexte);
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[45]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[45]);
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,74)+ 22  , dwYPos+100   , g_Global.GetBtnTCE(), 0, strBtnTexte);
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[46]); // steph activation
-   //sprintf(strBtnTexte  ,"www.AboT4C.com"); // steph désactivation
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[46]); // steph activation
+   //sprintf(strBtnTexte  ,"www.AboT4C.com"); // steph dÃ©sactivation
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,122)+ 104  , dwYPos+134   , g_Global.GetBtnTCE(), 0, strBtnTexte);
 
 
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[51]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[51]);
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,116)+ 21  , dwYPos+274   , g_Global.GetBtnTCE(), 0, strBtnTexte);
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[65]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[65]);
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,98)+ 266  , dwYPos+271   , g_Global.GetBtnTCE(), 0, strBtnTexte);
 
 
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[42]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[42]);
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,99 )+ 83  , dwYPos+43   , g_Global.GetBtnTCE(), 0, strBtnTexte);
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[43]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[43]);
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,116)+ 295 , dwYPos+43   , g_Global.GetBtnTCE(), 0, strBtnTexte);
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[47]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[47]);
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,116)+ 50 , dwYPos+169   , g_Global.GetBtnTCE(), 0, strBtnTexte);
 
 
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[66]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[66]);
    fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,60)+ 177, dwYPos+300+4 , RGB(0, 0, 0)    , 0, strBtnTexte); // steph 177 au lieu de 274
 
-   sprintf(strBtnTexte, "%s", g_GUILocalString[11]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[11]);
    fNewGuiBtnFont->DrawFont(hdc, dwXPos + TxtOff(fNewGuiBtnFont, hdc, strBtnTexte, 60) + 253, dwYPos + 300 + 4, RGB(0, 0, 0), 0, strBtnTexte); // steph 253 au lieu de 174
 
-   sprintf(strBtnTexte  ,"%s",g_LocalString[580]);
+   CopyOptionLabel(strBtnTexte, g_LocalString[580]);
    fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,60)+ 361, dwYPos+300+4 , RGB(0, 0, 0)    , 0, strBtnTexte); // steph 361 au lieu de 437
 
 
@@ -316,7 +324,7 @@ void OptionsUI::Draw(V2SPRITEFX *vsfFX)
    //////////////////////////////////////////////////////////////////////////////////////////
    // steph ajout
    //////////////////////////////////////////////////////////////////////////////////////////
-   sprintf(strBtnTexte, "%s", g_LocalString[601]);
+   CopyOptionLabel(strBtnTexte, g_LocalString[601]);
    fNewGuiBtnFont->DrawFont(hdc, dwXPos + TxtOff(fNewGuiBtnFont, hdc, strBtnTexte, 60) + 437, dwYPos + 300 + 4, RGB(0, 0, 0), 0, strBtnTexte);
 
 
@@ -447,14 +455,14 @@ void OptionsUI::FileNamePopup::Draw(V2SPRITEFX *vsfFX)
 
    HDC hdc;
    DXDGetDC(&hdc, 730);
-   char strBtnTexte[20];
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[10]);
+   char strBtnTexte[256];
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[10]);
    fNewGuiBtnFont->DrawFont(hdc, dwOffX+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,60)+ 52, dwOffY+96 , RGB(0, 0, 0)    , 0, strBtnTexte);
    
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[11]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[11]);
    fNewGuiBtnFont->DrawFont(hdc, dwOffX+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,60)+ 128, dwOffY+96 , RGB(0, 0, 0)    , 0, strBtnTexte);
    
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[99]);
+   CopyOptionLabel(strBtnTexte, g_GUILocalString[99]);
    fNewGuiBtnFont->DrawFont(hdc, dwOffX+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,70)+ 20+1, dwOffY+35+1 , RGB(0, 0, 0)    , 0, strBtnTexte);
    fNewGuiBtnFont->DrawFont(hdc, dwOffX+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,70)+ 20  , dwOffY+35   , g_Global.GetBtnTCE(), 0, strBtnTexte);
    
@@ -554,7 +562,7 @@ void OptionsUI::CdMusicEvent::LeftClicked( void )
     OptionsUI *ui = static_cast< OptionsUI * >( GetUI() );
   
     /* g_GameMusic.Stop();
-    g_GameMusic.Reset(); */ // steph désactivation
+    g_GameMusic.Reset(); */ // steph dÃ©sactivation
     
     g_SaveGame.GetOptionsParam()->bEnable32FPS = !g_SaveGame.GetOptionsParam()->bEnable32FPS; // steph Enable32FPS au lieu de UseCD
 
@@ -569,7 +577,7 @@ void OptionsUI::CdMusicEvent::LeftClicked( void )
     }
 
     
-    //g_GameMusic.LoadNewSound(); // steph désactivation
+    //g_GameMusic.LoadNewSound(); // steph dÃ©sactivation
 }
 
 
@@ -724,30 +732,30 @@ void OptionsUI::UpdateGraphList()
     
 
    OptionParam *pOption = g_SaveGame.GetOptionsParam();
-   char strParam[50];
-   sprintf(strParam,"%s",g_GUILocalString[52]);
+   char strParam[256];
+   CopyOptionLabel(strParam, g_GUILocalString[52]);
    AddGraphparameters(strParam,0, pOption->bLightHightGraph);
-   sprintf(strParam,"%s",g_GUILocalString[53]);
+   CopyOptionLabel(strParam, g_GUILocalString[53]);
    AddGraphparameters(strParam,1, pOption->bHightGraphEffect);
-   sprintf(strParam,"%s",g_GUILocalString[168]);
+   CopyOptionLabel(strParam, g_GUILocalString[168]);
    AddGraphparameters(strParam,2, pOption->bAnimatedWater);
 
-   sprintf(strParam,"%s",g_GUILocalString[217]);
+   CopyOptionLabel(strParam, g_GUILocalString[217]);
    AddGraphparameters(strParam,3, pOption->bShowAnimDecorsLight);
 
 	// Destiny, weather on/off
-   sprintf( strParam, "%s", g_GUILocalString[218] );
+   CopyOptionLabel(strParam, g_GUILocalString[218]);
    AddGraphparameters( strParam, 4, pOption->bShowWeatherEffects );
 
-   sprintf(strParam, "%s", g_GUILocalString[54]);
+   CopyOptionLabel(strParam, g_GUILocalString[54]);
    AddGraphparameters(strParam, 5, pOption->bDitherGraph);
-   sprintf(strParam, "%s", g_GUILocalString[55]);
+   CopyOptionLabel(strParam, g_GUILocalString[55]);
    AddGraphparameters(strParam, 6, pOption->bGuiAlpha);
-   sprintf(strParam, "%s", g_GUILocalString[56]);
+   CopyOptionLabel(strParam, g_GUILocalString[56]);
    AddGraphparameters(strParam, 7, pOption->bSeraphAnim);
-   sprintf(strParam, "%s", g_GUILocalString[57]);
+   CopyOptionLabel(strParam, g_GUILocalString[57]);
    AddGraphparameters(strParam, 8, pOption->bDisplayStatus);
-   sprintf(strParam, "%s", g_GUILocalString[58]);
+   CopyOptionLabel(strParam, g_GUILocalString[58]);
    AddGraphparameters(strParam, 9, pOption->bDisplayXPBarText);
 
 
@@ -755,31 +763,31 @@ void OptionsUI::UpdateGraphList()
    //////////////////////////////////////////////////////////////////////////////////////////
    // steph ajout
    //////////////////////////////////////////////////////////////////////////////////////////
-   sprintf(strParam, "%s", g_GUILocalString[226]);
+   CopyOptionLabel(strParam, g_GUILocalString[226]);
    AddGraphparameters(strParam, 20, pOption->bEnableDisplayGold);
 
 
 
 
-   sprintf(strParam, "%s", g_GUILocalString[59]);
+   CopyOptionLabel(strParam, g_GUILocalString[59]);
    AddGraphparameters(strParam, 10, pOption->bDisplayMacroFullScreen);
-   /* sprintf(strParam,"%s",g_GUILocalString[60]); 
-   AddGraphparameters(strParam,11, pOption->bLockResize); */ // steph désactivation
-   sprintf(strParam, "%s", g_GUILocalString[61]);
+   /* CopyOptionLabel(strParam, g_GUILocalString[60]); 
+   AddGraphparameters(strParam,11, pOption->bLockResize); */ // steph dÃ©sactivation
+   CopyOptionLabel(strParam, g_GUILocalString[61]);
    AddGraphparameters(strParam, 12, pOption->bLockTarget);
-   sprintf(strParam, "%s", g_GUILocalString[62]);
+   CopyOptionLabel(strParam, g_GUILocalString[62]);
    AddGraphparameters(strParam, 13, pOption->bHighFont);
-   sprintf(strParam, "%s", g_GUILocalString[63]);
+   CopyOptionLabel(strParam, g_GUILocalString[63]);
    AddGraphparameters(strParam,14, pOption->bEnableZoom);
-   /* sprintf(strParam,"%s",g_GUILocalString[64]);
-   AddGraphparameters(strParam,15, pOption->bHyperChat); */ // steph désactivation
-   sprintf(strParam,"%s",g_GUILocalString[115]);
+   /* CopyOptionLabel(strParam, g_GUILocalString[64]);
+   AddGraphparameters(strParam,15, pOption->bHyperChat); */ // steph dÃ©sactivation
+   CopyOptionLabel(strParam, g_GUILocalString[115]);
    AddGraphparameters(strParam,16, pOption->bShowItemSpec);
-   sprintf(strParam,"%s",g_GUILocalString[171]);
+   CopyOptionLabel(strParam, g_GUILocalString[171]);
    AddGraphparameters(strParam,17, pOption->bShowNewLife);
-   sprintf(strParam,"%s",g_GUILocalString[173]);
+   CopyOptionLabel(strParam, g_GUILocalString[173]);
    AddGraphparameters(strParam,18, pOption->bOldStatBar);
-   sprintf(strParam,"%s",g_GUILocalString[174]);
+   CopyOptionLabel(strParam, g_GUILocalString[174]);
    AddGraphparameters(strParam,19, pOption->bShowNewOmbrage);
    
 
@@ -807,12 +815,12 @@ void OptionsUI::UpdateLogList()
    logList.DeleteList();
 
    OptionParam *pOption = g_SaveGame.GetOptionsParam();
-   char strParam[50];
-   sprintf(strParam,"%s",g_GUILocalString[48]);
+   char strParam[256];
+   CopyOptionLabel(strParam, g_GUILocalString[48]);
    AddLogParameters(strParam,0, pOption->blogNPC);
-   sprintf(strParam,"%s",g_GUILocalString[49]);
+   CopyOptionLabel(strParam, g_GUILocalString[49]);
    AddLogParameters(strParam,1, pOption->bLogUser);
-   sprintf(strParam,"%s",g_GUILocalString[50]);
+   CopyOptionLabel(strParam, g_GUILocalString[50]);
    AddLogParameters(strParam,2, pOption->bLogEnable);
 
    logFileName.SetText( ChatterUI::GetInstance()->GetBacklogFile() );
@@ -949,8 +957,8 @@ OptionsUI::QuitPopup::QuitPopup( void )
     AddChild( &cancelButton );
     AddChild( &textArea );
 
-    char strText[100];
-    sprintf(strText,"%s",g_GUILocalString[83]);
+    char strText[256];
+    CopyOptionLabel(strText, g_GUILocalString[83]);
     textArea.SetText( strText, RGB( 223, 157, 0 ), 190 );
 
     RootBoxUI::GetInstance()->AddChild( this );
@@ -965,11 +973,11 @@ void OptionsUI::QuitPopup::Draw(V2SPRITEFX *vsfFX )
     
     HDC hdc;
     DXDGetDC(&hdc, 669);
-    char strBtnTexte[20];
-    sprintf(strBtnTexte  ,"%s",g_GUILocalString[84]);
+    char strBtnTexte[256];
+    CopyOptionLabel(strBtnTexte, g_GUILocalString[84]);
     fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,60)+ 52, dwYPos+96 , RGB(0, 0, 0)    , 0, strBtnTexte);
     
-    sprintf(strBtnTexte  ,"%s",g_GUILocalString[85]);
+    CopyOptionLabel(strBtnTexte, g_GUILocalString[85]);
     fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,60)+ 128, dwYPos+96 , RGB(0, 0, 0)    , 0, strBtnTexte);
     DXDReleaseDC(hdc, 669);
 }
@@ -1062,7 +1070,7 @@ void OptionsUI::GraphListEvent::LeftClicked( void )
            case 9 :pOption->bDisplayXPBarText       = !pOption->bDisplayXPBarText       ; break;
 		   case 20:pOption->bEnableDisplayGold		= !pOption->bEnableDisplayGold		; break; // steph ajout
 		   case 10:pOption->bDisplayMacroFullScreen = !pOption->bDisplayMacroFullScreen	; break;
-		 //case 11 :pOption->bLockResize		    = !pOption->bLockResize		        ; break; // steph désactivation
+		 //case 11 :pOption->bLockResize		    = !pOption->bLockResize		        ; break; // steph dÃ©sactivation
            case 12 :pOption->bLockTarget             = !pOption->bLockTarget            ; break;
            case 13:
               pOption->bHighFont               = !pOption->bHighFont               ; 
@@ -1077,7 +1085,7 @@ void OptionsUI::GraphListEvent::LeftClicked( void )
               if(g_Global.GetDisplayW() <=640)
                  pOption->bHyperChat = FALSE;
 
-           break; */ // steph désactivation
+           break; */ // steph dÃ©sactivation
            case 16:
               pOption->bShowItemSpec             = !pOption->bShowItemSpec; 
            break;

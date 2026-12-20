@@ -407,6 +407,7 @@ private:
 
    friend MinHButtonEvent;
 
+   int m_chatRight; // right edge of the loaded chat artwork
    bool m_bMinimizedMax;
    bool m_bMinH;
    bool m_bOldMinH;

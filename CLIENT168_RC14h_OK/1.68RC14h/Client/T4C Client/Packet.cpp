@@ -548,8 +548,8 @@ void HandlePacket(TFCPacket *Msg) {
 		sprintf(strtoto,"++++++++IN PAK\n");
 		OutputDebugString(strtoto);*/
 		
-		Msg->Get((short *)&Type);//BLBL possible cause du client qui freeze en attente Èternelle, avec detection du dÈlai par prise rouge.
-		//BLBL il faudrait trouver un moyen d'annuler la lecture si Áa prend trop de temps.
+		Msg->Get((short *)&Type);//BLBL possible cause du client qui freeze en attente √©ternelle, avec detection du d√©lai par prise rouge.
+		//BLBL il faudrait trouver un moyen d'annuler la lecture si √ßa prend trop de temps.
 		
 		/*      sprintf(strtoto,"++++++++AFTER PAK Type was %d\n",Type);
 		OutputDebugString(strtoto);*/
@@ -612,7 +612,7 @@ void HandlePacket(TFCPacket *Msg) {
 			};
 		}
 		
-		if (Type == 10) //RQ_Ack // quand on recoit une demande d'accusÈ on renvoi juste un accusÈ
+		if (Type == 10) //RQ_Ack // quand on recoit une demande d'accus√© on renvoi juste un accus√©
 		{
 			TFCPacket Send; 
 			
@@ -2068,8 +2068,8 @@ void HandlePacket(TFCPacket *Msg) {
 				if (!hDrawThread) {
 					DXDClear();
 					DXDFlip();
-					DXDClear();  //BLBLBL : 26 mars 2009 retirÈ les appels en doublon
-					DXDFlip();   //modif annulÈe
+					DXDClear();  //BLBLBL : 26 mars 2009 retir√© les appels en doublon
+					DXDFlip();   //modif annul√©e
 					hDrawThread = (HANDLE)_beginthreadex(NULL, 0, DrawThread, NULL, CREATE_SUSPENDED, &iDrawThreadID);
 					LOG << "* DRW = Begin Thread, 1\r\n";
 				}
@@ -2388,7 +2388,11 @@ void HandlePacket(TFCPacket *Msg) {
 		Msg->Get((short *)&Player.Mana);
 		Msg->Get((short *)&Player.MaxMana);
 		// hp, max hp, mana, max mana
-		Player.ExpLastLevel = Player.Exp2Go;
+		// Repeated level notifications must not erase the previous XP threshold.
+		if (Player.Level == 1)
+			Player.ExpLastLevel = 0;
+		else if (oldLevel < Player.Level)
+			Player.ExpLastLevel = Player.Exp2Go;
 		Player.Exp2Go = ((__int64)(High) << 32) + (__int64)(Low);
 		
 		if (oldLevel < Player.Level) 
@@ -2423,6 +2427,9 @@ void HandlePacket(TFCPacket *Msg) {
 		XPStatValue+=XpVal-XPStatLastValue;
 		XPStatLastValue=Player.Exp;
 		Player.Exp = XpVal;
+		char xpLog[160];
+		sprintf_s(xpLog, sizeof(xpLog), "HUD XP: level=%u total=%I64d previous=%I64d next=%I64d\r\n", (unsigned)Player.Level, Player.Exp, Player.ExpLastLevel, Player.Exp2Go);
+		LOG << xpLog;
 		
 		LOG << "* PAK = 44, " << High << ", " << Low << "\r\n";
 		LOG << "* PAK = 44 }\r\n";
@@ -2541,7 +2548,7 @@ void HandlePacket(TFCPacket *Msg) {
 			lpbText = new char[ wLen + 1 + 7 ];
 			strcpy(lpbText, "http://");
 			int wI; // DaP ajout
-			for( wI = 0; wI < wLen; wI++ ){ // DaP int retirÈ
+			for( wI = 0; wI < wLen; wI++ ){ // DaP int retir√©
 				Msg->Get( (char *)&lpbText[ wI + 7 ] );
 			}
 			lpbText[ wI + 7 ] = 0;
@@ -3087,12 +3094,12 @@ void HandlePacket(TFCPacket *Msg) {
 		//Lecture de l'IR recue :
 		Msg->Get((long *)&ID);
 		
-		//Lecture du nom de l'unitÈ :
+		//Lecture du nom de l'unit√© :
 		Msg->Get((short *)&Len);
 		for (int j = 0; j < Len && j < 100; j++) Msg->Get((char *)&Name[j]);
 		Name[Len < 100 ? Len : 100] = 0;
 		
-		//Lecture de la couleur ‡ afficher :
+		//Lecture de la couleur √† afficher :
 		Msg->Get((unsigned long *)&color);
 		
 		//BLBLBL Version 1.63g2 lecture Guilde dans paquet
@@ -3403,7 +3410,7 @@ void HandlePacket(TFCPacket *Msg) {
 		GET_WORD(y);
 		
 		
-		//BLBLBL 26 mars 2009 : on n'ouvre pas le trade si la personne qui invite est ignorÈe
+		//BLBLBL 26 mars 2009 : on n'ouvre pas le trade si la personne qui invite est ignor√©e
 		char szName[256];
 		sprintf( szName, "%s", invitorName);
 		
@@ -3415,7 +3422,7 @@ void HandlePacket(TFCPacket *Msg) {
 		}else{
 			
 			
-			//Si le demandeur est ignorÈ, on annule le trade.
+			//Si le demandeur est ignor√©, on annule le trade.
 			TFCPacket packet;
 			packet << (RQ_SIZE)RQ_TradeCancel;
 			SEND_PACKET( packet );
@@ -4084,7 +4091,7 @@ Annex : stat values ( from Unit.h )
 			
         case TFCInGame: {
 			
-			if (WantPreGame==false) break;//BLBLBL : 26 mars 2009 Dans le cas o˘ on recoit une deuxieme fois la mise en jeu on saute.
+			if (WantPreGame==false) break;//BLBLBL : 26 mars 2009 Dans le cas o√π on recoit une deuxieme fois la mise en jeu on saute.
 			
 			LOG << "* PAK = 13 {\r\n";
 			
@@ -4092,14 +4099,14 @@ Annex : stat values ( from Unit.h )
 			unsigned long Low = 0;
 			WantPreGame = false;
 			
-			//BLBLBL dÈplacÈ ici au lieu de //**//
+			//BLBLBL d√©plac√© ici au lieu de //**//
 			IDirectXImage diLoading;
 			try 
 			{
 				// Load.PCX for 800 and 1024
 				// BL : used during the phase AFTER the menu as a background image behind the progress bar
 				char strLOADName[20];
-				sprintf(strLOADName,"%d.PCX", g_Global.GetScreenH()); // steph LOAD retirÈ // steph H ScreenH au lieu de ScreenW
+				sprintf(strLOADName,"%d.PCX", g_Global.GetScreenH()); // steph LOAD retir√© // steph H ScreenH au lieu de ScreenW
 				if (diLoading.LoadImage(strLOADName,g_Global.GetScreenW(),g_Global.GetScreenH())) {
 					DXDClear();
 					DXDBlt(diLoading);
@@ -4111,9 +4118,9 @@ Annex : stat values ( from Unit.h )
 			} 
 			catch (...) 
 			{
-				LOG << "* WRN = PCX\r\n"; // steph LOAD. retirÈ
+				LOG << "* WRN = PCX\r\n"; // steph LOAD. retir√©
 			};
-			//fin dÈplacement
+			//fin d√©placement
 			
 			unsigned char ERR;
 			Msg->Get((char *)&ERR);
@@ -4153,6 +4160,11 @@ Annex : stat values ( from Unit.h )
 			Msg->Get((long *)&High);
 			Msg->Get((long *)&Low);
 			Player.ExpLastLevel = ((__int64)(High) << 32) + (__int64)(Low);
+			// The server XP table starts at zero for level one.
+			if (Player.Level == 1) Player.ExpLastLevel = 0;
+			char xpLog[160];
+			sprintf_s(xpLog, sizeof(xpLog), "HUD XP: level=%u total=%I64d previous=%I64d next=%I64d\r\n", (unsigned)Player.Level, Player.Exp, Player.ExpLastLevel, Player.Exp2Go);
+			LOG << xpLog;
 			LOG << "* PAK = 13, " << 10 << "\r\n";
 			
 			//LOG << "Time Structure S(" << g_TimeStructure.Seconde << ") M(" << g_TimeStructure.Minute << ") H(" << g_TimeStructure.Hour << ") D(" << g_TimeStructure.Day << ") W(" << g_TimeStructure.Week << ") M(" << g_TimeStructure.Month<< ") Y(" << g_TimeStructure.Year << ")";
@@ -4227,7 +4239,7 @@ Annex : stat values ( from Unit.h )
 				diLoading.Release();
 			
 			delete VsfFX.lpClipRect;
-			DXDClear();//BL : on efface l'Ècran aprËs que tout ait ÈtÈ chargÈ correctement.
+			DXDClear();//BL : on efface l'√©cran apr√®s que tout ait √©t√© charg√© correctement.
 			
 			//::MessageBox(NULL,"END Loadingpart2","",MB_OK);
 			
@@ -4292,7 +4304,7 @@ Annex : stat values ( from Unit.h )
 				SEND_PACKET(Send);
 			}
 			{
-				//Il faut s'assurer que le client aie la rÈponse, sinon c'est le black screen assurÈ.
+				//Il faut s'assurer que le client aie la r√©ponse, sinon c'est le black screen assur√©.
 				TFCPacket Send;
 				Send << (short)46; // RQ_FromPreInGameToInGame
 				SEND_PACKET( Send );
@@ -4877,8 +4889,8 @@ Annex : stat values ( from Unit.h )
 				if (!hDrawThread) {
 					DXDClear();
 					DXDFlip();
-					DXDClear(); //BLBLBL 26 mars 2009 : retirÈ les doublons
-					DXDFlip();  //modif annulÈe
+					DXDClear(); //BLBLBL 26 mars 2009 : retir√© les doublons
+					DXDFlip();  //modif annul√©e
 					hDrawThread = (HANDLE)_beginthreadex(NULL, 0, DrawThread, NULL, CREATE_SUSPENDED, &iDrawThreadID);
 					LOG << "* DRW = Begin Thread, 1\r\n";
 				}
@@ -4926,7 +4938,7 @@ Annex : stat values ( from Unit.h )
 				boForceLogoff = false;
 			}else if (bSafePlugStatus == 1){
 				boInterruptLogoff = false;
-				boForceLogoff = true;//autrement si le serveur lui envoie le feu vert, on dÈco direct
+				boForceLogoff = true;//autrement si le serveur lui envoie le feu vert, on d√©co direct
 			}
 			
 						 }break;

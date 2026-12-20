@@ -1,5 +1,6 @@
 #include "RenderBackend.h"
 #include "IDirectXPcx.H"
+#include "NewInterface/HudMath.h"
 
 #include <cassert>
 #include <cstdio>
@@ -69,6 +70,23 @@ extern "C" int T5C_RUST_CALL t5c_pcx_blit_rgb16(
 
 int main(int argc, char** argv) {
     assert(argc == 2);
+    // HUD geometry and XP values are independent of graphics and the wire protocol.
+    assert(HudMath::ChatWidth(1016) == 1024);
+    assert(HudMath::ChatWidth(1024) == 1024);
+    assert(HudMath::ChatWidth(1272) == 1280);
+    assert(HudMath::ChatWidth(1280) == 1280);
+    assert(HudMath::ChatRight(1280, 1024) == 1024);
+    assert(HudMath::ChatRight(800, 1024) == 800);
+    assert(HudMath::XPPercent(1, 144, 1000, 1000) == 14);
+    assert(HudMath::XPPercent(1, 0, 0, 1000) == 0);
+    assert(HudMath::XPPercent(1, 1000, 0, 1000) == 100);
+    assert(HudMath::XPPercent(2, 2500, 1000, 4000) == 50);
+    assert(HudMath::XPPercent(2, 1000, 4000, 4000) == 0);
+    assert(HudMath::XPPercent(2, 500, 1000, 4000) == 0);
+    assert(HudMath::XPPercent(2, 5000, 1000, 4000) == 100);
+    assert(HudMath::XPPercent(2, 10000000000LL, 5000000000LL, 15000000000LL) == 50);
+    assert(HudMath::XPPercent(2, INT64_MAX - 1, INT64_MAX - 100, INT64_MAX) == 99);
+
     FakeFrame a, b;
     auto& frames = Frames();
     assert(!frames.ClearBlack());
