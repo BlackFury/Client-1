@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "RustSpriteBlend.h"
 #include "RustSpriteGlow.h"
+#include "RustNckDraw.h"
 #pragma warning( disable : 4786 )
 #include "V2Sprite.h"
 #include "WarningBox.h"
@@ -16,15 +17,6 @@
 #include "V2PalManager.h"
 #include "MacroHandler.h"
 #include "VisualObjectList.h"
-
-// No Color Key Decompression 
-#define V2_NCK_BREAK     0
-#define V2_NCK_SAME_LINE 1
-#define V2_NCK_NEXT_LINE 2
-
-#define V2_NCK_NORMAL 0
-#define V2_NCK_SHADOW 1 
-
 
 #define _RGB16BIT555_T(r,g,b) ((b & 31) + ((g & 31) << 5) + ((r & 31) << 10))
 #define _RGB16BIT565_T(r,g,b) ((b & 31) + ((g & 63) << 5) + ((r & 31) << 11))
@@ -1623,12 +1615,6 @@ HRESULT CV2Sprite::DrawNCKNormalSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
       return V2SPRITE_OK;
    }*/
    
-   // Variable
-   DDSURFACEDESC Surface;    // Dest Surface Desc.
-   SizeMemory(&Surface);
-   // Result.
-   HRESULT hr; 
-   BOOL    boExit = FALSE;
    // Clipping Variable
    long          wClipXl = 0;     // X left   Clipping Value.
    long          wClipXr = 65536;     // X right  Clipping Value.
@@ -1882,213 +1868,20 @@ HRESULT CV2Sprite::DrawNCKNormalSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
    } // End FX
    
    
-   // Get the Pointer of the Back Buffer. (Lock the Back Buffer)
-   const int MaxTries = 5; // DaP ajout de int
-   int tries = 0;   
-   do 
-   {
-      hr = lpDirectDrawSurface->Lock(NULL, &Surface, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-      if (hr == DDERR_SURFACELOST) 
-      {
-         Sleep( 5 );
-         /*if( !g_App.isFocus() )//BLBL Freeze test
-            return V2SPRITE_OK;*/
-         
-         lpDirectDrawSurface->Restore();
-      } 
-      else 
-         break;
-      if( tries++ > MaxTries )
-         return V2SPRITE_OK;          
-   } while (1);
-   
-   LPBYTE lpbSource = m_lpV2SpriteInfo->Data.lpbChunck;				   // The Source.
-   long   lPitch = Surface.lPitch;		                              // Pitch of the Back Buffer.
-   LPBYTE lpbDestStart = (LPBYTE)Surface.lpSurface + (yPos * lPitch) + (xPos<<1);  // Destination Start.
-   LPBYTE lpbDestCurr = 0;
-   long   wByte;						// Number of Byte to be Blit.
-   long   wByteTemp;
-   long   wAdv;     // Number of Pixel to advance before drawing sprite.
-   long   wClipXlTemp;
-   WORD   wColor = 0;
-   WORD   wMixColor = 0;
-   WORD   wRed;
-   WORD   wGreen;
-   WORD   wBlue;
-   WORD   wPal;
-   BYTE   bRDown = lpDXDirectDraw->bRDown;
-   BYTE   bGDown = lpDXDirectDraw->bGDown;
-   BYTE   bBDown = lpDXDirectDraw->bBDown;
-   BYTE   bRUp = lpDXDirectDraw->bRUp;
-   BYTE   bGUp = lpDXDirectDraw->bGUp;
-   BYTE   bBUp = lpDXDirectDraw->bBUp;
-   WORD   wRMask = lpDXDirectDraw->wRMask;
-   WORD   wGMask = lpDXDirectDraw->wGMask;
-   WORD   wBMask = lpDXDirectDraw->wBMask;
-   
-   int i;
-   
-   // This will decompress the NCK Folowing the Definition above.
-   int STPos = yPos;
-InnerLoop:
-   if (yPos >= wClipYb) 
-   {
-      // Do we end because of Clipping ?
-      goto EndLoop;
-   }
-   
-   wClipXlTemp = wClipXl;
-   // We calculate the offset of the Destination (Dest Start + Pos Offset)	
-   wAdv = *(LPWORD)lpbSource;
-   lpbSource++;
-   lpbSource++;
-   
-   if (wClipXlTemp) 
-   {
-      // Do we cut in the "transparent" pixel ?
-      if (wAdv > wClipXlTemp) {
-         wAdv -= wClipXlTemp;
-         wClipXlTemp = 0;
-      } else {
-         wClipXlTemp -= wAdv;
-         wAdv = 0;
-      }
-   }
-   
-   // We then Compute the number of byte to be blitted
-   // Number of DWORD Block * 4 + Number of remaining BYTE Block
-   // This has be devided in DWORD and BYTE block for futur optimization.
-   wByte  = ((*(LPBYTE)(lpbSource)) << 2);
-   lpbSource++;
-   wByte  += *(LPBYTE)(lpbSource);
-   lpbSource++;
-   wByteTemp = wByte;
-   
-   if (wAdv < wClipXr - wClipXl) {
-      
-      lpbDestCurr = lpbDestStart + (wAdv << 1);
-      
-      wByte = (signed(((wClipXr - (wClipXl-wClipXlTemp)) - wAdv) < wByte ? (wClipXr - (wClipXl-wClipXlTemp)) - wAdv : wByte));
-      
-      // Copy the memory.
-      if (wClipYt <= yPos) 
-      { 
-         if (*(LPBYTE)(lpbSource) == V2_NCK_SHADOW) 
-         {
-            lpbSource++;
-            
-            if (wByte > wClipXlTemp)  
-            {
-               wByte -= wClipXlTemp;
-               
-               if (wByte > 1) 
-               {
-                  if (!(yPos % 2)) 
-                  {
-                     if (((int)lpbDestCurr % 4)) 
-                     {
-                        wByte--;
-                        lpbDestCurr++;
-                        lpbDestCurr++;
-                     }
-                  } 
-                  else if (!((int)lpbDestCurr % 4)) 
-                  {
-                     lpbDestCurr++;
-                     lpbDestCurr++;
-                     wByte--;
-                  } 
-               }
-               
-               if (!boInvisible) 
-               {
-                  while (wByte > 0 && !OVERLAP) 
-                  {
-                     wByte -= 2;
-                     *lpbDestCurr = 0;
-                     lpbDestCurr++;
-                     *lpbDestCurr = 0;
-                     lpbDestCurr++;
-                     lpbDestCurr++;
-                     lpbDestCurr++;
-                  } 
-               }
-            }
-            wByteTemp = 0; 
-         } 
-         else 
-         {
-            lpbSource++;
-            if (wByte > wClipXlTemp) 
-            {
-               if (!boInvisible) 
-               {
-                  LPWORD lpwTmp = (LPWORD)lpbDestCurr;
-                  
-                  for (i = 0; i < (wByte-wClipXlTemp); i++) 
-                  {
-                     wPal = (*(BYTE *)(lpbSource+wClipXlTemp+i))*3;
-                     
-                     // Normal 
-                     wRed   = (m_pRefDataPal[wPal])>>bRDown;
-                     wGreen = (m_pRefDataPal[wPal+1])>>bGDown;
-                     wBlue  = (m_pRefDataPal[wPal+2])>>bBDown;
-                     
-                     wColor = (wRed<<bRUp)+(wGreen<<bGUp)+(wBlue<<bBUp);
-                     *lpwTmp++ = wColor;
-                  }
-               }
-               if (boOutline) 
-               {  
-                  if (wByte == wByteTemp) 
-                  {
-                     ((LPWORD)(lpbDestCurr))[0] = (WORD)FX->dwOutlineColor;
-                  }
-                  ((LPWORD)(lpbDestCurr))[wByte-1-wClipXlTemp] = (WORD)FX->dwOutlineColor;
-               }
-            }
-         }
-      } 
-      else 
-      {
-         if (*(LPBYTE)(lpbSource) == V2_NCK_SHADOW) 
-         {
-            wByteTemp = 0;   
-         }
-         lpbSource++;
-      }
-      // What's the Next Step (Default is on the same line)
-   } 
-   else 
-   {
- 		   if (*(LPBYTE)(lpbSource) == V2_NCK_SHADOW) 
-         {
-            wByteTemp = 0;   
-         }
-         lpbSource++;
-   }
-   lpbSource += wByteTemp;
-   
-   switch (*(LPBYTE)(lpbSource)) 
-   {
-      // Next Line.
-			case V2_NCK_NEXT_LINE: 
-            lpbDestStart += lPitch; yPos++; 
-            break;
-            // End of Decompression.
-         case V2_NCK_BREAK: 
-            goto EndLoop; break;
-            
-   }
-   lpbSource++;
-   
-   // Get the Next Chunck.
-   goto InnerLoop;
-   EndLoop: ;
-         
-   // Unlock the Back Buffer.
-   lpDirectDrawSurface->Unlock(Surface.lpSurface);
-   return V2SPRITE_OK;
+   const NckDrawParams params = {
+      static_cast<int32_t>(xPos), static_cast<int32_t>(yPos),
+      static_cast<int32_t>(wClipXl), static_cast<int32_t>(wClipXr),
+      static_cast<int32_t>(wClipYt), static_cast<int32_t>(wClipYb),
+      m_lpV2SpriteInfo->Header.dwHeight,
+      (boOutline ? NckOutline : 0u) | (boInvisible ? NckInvisible : 0u) |
+         (OVERLAP ? NckOverlap : 0u),
+      boOutline ? static_cast<uint32_t>(FX->dwOutlineColor) : 0u,
+      {lpDXDirectDraw->bRDown, lpDXDirectDraw->bGDown, lpDXDirectDraw->bBDown},
+      {lpDXDirectDraw->bRUp, lpDXDirectDraw->bGUp, lpDXDirectDraw->bBUp}
+   };
+   return t5c::render::DrawLockedNckRgb16(lpDirectDrawSurface,
+      m_lpV2SpriteInfo->Data.lpbChunck, m_lpV2SpriteInfo->Header.dwDataUnpack,
+      m_pRefDataPal, params);
 }
 
 /**********************************************************************************
@@ -2151,10 +1944,6 @@ HRESULT CV2Sprite::DrawNCKMirrorSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
       return V2SPRITE_OK;
    }*/
    
-   DDSURFACEDESC Surface;    // Dest Surface Desc.
-   SizeMemory(&Surface);
-   HRESULT hr; 
-   BOOL    boExit = FALSE;
    long          wClipXl = 65536;     // X left   Clipping Value.
    long          wClipXr = 0;         // X right  Clipping Value.
    long          wClipYt = 0;         // Y top    Clipping Value.
@@ -2387,173 +2176,20 @@ HRESULT CV2Sprite::DrawNCKMirrorSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
       }
    }
 	
-   // Get the Pointer of the Back Buffer. (Lock the Back Buffer)
-   const int MaxTries = 5; // DaP ajout de int
-   int tries = 0;
-   do {
-      hr = lpDirectDrawSurface->Lock(NULL, &Surface, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-      
-      if (hr == DDERR_SURFACELOST) {
-         Sleep( 5 );
-         /*if( !g_App.isFocus() ){//BLBL Freeze test
-             return V2SPRITE_OK;
-         }*/
-         lpDirectDrawSurface->Restore();
-      } else {
-         break;
-      }
-      if( tries++ > 5 ){
-        return V2SPRITE_OK;
-      }
-   } while (1);
-
-	LPBYTE lpbSource = m_lpV2SpriteInfo->Data.lpbChunck;				   // The Source.
-	long   lPitch = Surface.lPitch;		// Pitch of the Back Buffer.
-	LPBYTE lpbDestStart = (LPBYTE)Surface.lpSurface +  
-                         ((yPos * lPitch) + (xPos<<1));  // Destination Start.
-	LPBYTE lpbDestCurr = 0;
-  
-	long   wByte;						// Number of Byte to be Blit.
-   long   wByteTemp;
-   long   wByteTemp2;
-
-   long   wAdv;     // Number of Pixel to advance before drawing sprite.
-   long   wAdvTemp;
-
-   long   wClipXrTemp;
-   WORD   wColor = 0;
-   WORD   wRed;
-   WORD   wGreen;
-   WORD   wBlue;
-   WORD   wPal;
-   BYTE   bRDown = lpDXDirectDraw->bRDown;
-   BYTE   bGDown = lpDXDirectDraw->bGDown;
-   BYTE   bBDown = lpDXDirectDraw->bBDown;
-   BYTE   bRUp = lpDXDirectDraw->bRUp;
-   BYTE   bGUp = lpDXDirectDraw->bGUp;
-   BYTE   bBUp = lpDXDirectDraw->bBUp;
-   int    i;
-   
-   // This will decompress the NCK Folowing the Definition above.
-	InnerLoop:
-      if (yPos >= wClipYb) {
-      // Do we end because of Clipping ?
-         goto EndLoop;
-      }
-
-      wClipXrTemp = wClipXr;
-
-      // We calculate the offset of the Destination (Dest Start + Pos Offset)	
-      wAdvTemp = wAdv = *(LPWORD)lpbSource;
-      lpbSource++;
-      lpbSource++;
-      
-      if (wClipXrTemp) {
-      // Do we cut in the "transparent" pixel ?
-         if (wAdv > wClipXrTemp) {
-            wAdv -= wClipXrTemp;
-            wClipXrTemp = 0;
-         } else {
-            wClipXrTemp -= wAdv;
-            wAdv = 0;
-         }
-      }
-
-	   // We then Compute the number of byte to be blitted
-	   // Number of DWORD Block * 4 + Number of remaining BYTE Block
-      // This has be devided in DWORD and BYTE block for futur optimization.
-      wByte  = ((*(LPBYTE)(lpbSource)) << 2);
-      lpbSource++;
-      wByte  += *(LPBYTE)(lpbSource);
-      lpbSource++;
-      wByteTemp = wByte;
-
-      if (wAdv < wClipXl - wClipXr) {
-      
-         lpbDestCurr = lpbDestStart - (wAdv<<1);
-		
-         wByte = signed(((wClipXl - (wClipXr - wClipXrTemp)) - wAdv) < wByte ? (wClipXl - (wClipXr - wClipXrTemp)) - wAdv : wByte);
-		
-   		// Copy the memory.
-         if (wClipYt <= yPos) 
-         {
-            if (*(LPBYTE)(lpbSource) == V2_NCK_SHADOW) 
-            {
-               lpbSource++;
-               wByteTemp = 0;
-            } else 
-            {
-               lpbSource++;
-               if (wByte > wClipXrTemp) 
-               {
-                  wByteTemp2 = wByte - wClipXrTemp;
-
-                  lpbDestCurr--;
-                  lpbDestCurr--;
-                  if (!boInvisible) 
-                  {
-                     for (i = 0; i < wByteTemp2; i++) 
-                     {
-                        wPal = (*(BYTE *)(lpbSource+wClipXrTemp+i))*3;
-                        
-                        wRed   = (m_pRefDataPal[wPal])>>bRDown;
-                        wGreen = (m_pRefDataPal[wPal+1])>>bGDown;
-                        wBlue  = (m_pRefDataPal[wPal+2])>>bBDown;
-                        
-                        wColor = (wRed<<bRUp)+(wGreen<<bGUp)+(wBlue<<bBUp);
-                        
-                        ((LPWORD)(lpbDestCurr))[0] = wColor;
-                        lpbDestCurr--;
-                        lpbDestCurr--;
-                     }
-                  }
-                  if (boOutline) {  
-                     lpbDestCurr = lpbDestStart - (wAdv<<1);
-                     lpbDestCurr--;
-                     lpbDestCurr--;
-                     if (wByte == wByteTemp) {
-                        ((LPWORD)(lpbDestCurr))[0] = (WORD)FX->dwOutlineColor;
-                     }
-                     if (!wClipXrTemp) {
-                        *(LPWORD)(lpbDestCurr-(wByte<<1)) = (WORD)FX->dwOutlineColor;
-                     }
-                  }
-               }
-            }
-         } else {
-   		   if (*(LPBYTE)(lpbSource) == V2_NCK_SHADOW) {
-               wByteTemp = 0;   
-            }
-            lpbSource++;
-         }
-   		
-         // What's the Next Step (Default is on the same line)
-      } else {
- 		   if (*(LPBYTE)(lpbSource) == V2_NCK_SHADOW) {
-           wByteTemp = 0;   
-         }
-         lpbSource++;
-      }
-         
-      lpbSource += wByteTemp;
-	
-      switch (*(LPBYTE)(lpbSource)) {
-			// Next Line.
-			case V2_NCK_NEXT_LINE: lpbDestStart += lPitch; yPos++; break;
-			// End of Decompression.
-			case V2_NCK_BREAK: 
-         goto EndLoop; break;
-		}
-      lpbSource++;
-
-      // Get the Next Chunck.
-		goto InnerLoop;
-	EndLoop:
-
-   // Unlock the Back Buffer.
-	lpDirectDrawSurface->Unlock(Surface.lpSurface);
-
-	return V2SPRITE_OK;
+   const NckDrawParams params = {
+      static_cast<int32_t>(xPos), static_cast<int32_t>(yPos),
+      static_cast<int32_t>(wClipXr), static_cast<int32_t>(wClipXl),
+      static_cast<int32_t>(wClipYt), static_cast<int32_t>(wClipYb),
+      m_lpV2SpriteInfo->Header.dwHeight,
+      NckMirror | (boOutline ? NckOutline : 0u) | (boInvisible ? NckInvisible : 0u) |
+         (OVERLAP ? NckOverlap : 0u),
+      boOutline ? static_cast<uint32_t>(FX->dwOutlineColor) : 0u,
+      {lpDXDirectDraw->bRDown, lpDXDirectDraw->bGDown, lpDXDirectDraw->bBDown},
+      {lpDXDirectDraw->bRUp, lpDXDirectDraw->bGUp, lpDXDirectDraw->bBUp}
+   };
+   return t5c::render::DrawLockedNckRgb16(lpDirectDrawSurface,
+      m_lpV2SpriteInfo->Data.lpbChunck, m_lpV2SpriteInfo->Header.dwDataUnpack,
+      m_pRefDataPal, params);
 }
 
 

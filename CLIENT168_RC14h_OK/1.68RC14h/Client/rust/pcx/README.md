@@ -7,6 +7,7 @@ The crate name/path stays unchanged to avoid changing the existing MSBuild integ
 - `src/indexed.rs`: generic indexed-pixel conversion and bounds checks shared by
   PCX and the sprite database.
 - `src/nck.rs`: bounded NCK chunk decoding into aligned indexed sprite rows.
+- `src/nck_draw.rs`: normal and mirrored packed NCK drawing on borrowed RGB16 buffers.
 - `src/sprite_blend.rs`: keyed RGB565 alpha blending with independent surface pitches.
 - `src/sprite_glow.rs`: keyed lightening, edge glow and overlap modes with pitch-aware neighboring pixels.
 
@@ -19,8 +20,14 @@ indices and the alternating shadow pattern; malformed streams are rejected befor
 writing. C++ still handles the outer zlib decompression, chooses palettes, sets
 color keys, and locks and unlocks DirectDraw surfaces. The first successful call
 is logged as `Rust NCK indexed decoder active`; invalid assets use the existing
-missing-sprite fallback. Direct packed normal/mirrored sprite drawing remains
-in C++. The Rust function writes only visible pixels. The two previous C++ TransAlphaImproved implementations (Sprite and CV2Sprite)
+missing-sprite fallback. `CV2Sprite::DrawNCKNormalSprite` and
+`CV2Sprite::DrawNCKMirrorSprite` now call the shared Rust packed-run renderer
+through `RustNckDraw.h`. C++ retains legacy sprite correction, clip/wrap setup,
+and surface locks; Rust handles bounded chunk parsing, palette conversion,
+normal/mirror pixels, shadow parity, overlap and outline behavior. Physical
+surface bounds are checked even if legacy clip geometry extends outside it.
+The first calls with actual pixel writes are logged as `Rust NCK normal draw active`
+and `Rust NCK mirror draw active`. The two previous C++ TransAlphaImproved implementations (Sprite and CV2Sprite)
 now call Rust through RustSpriteBlend.h. The adapter validates clipped bounds and
 uses paired surface locks; tests compare the old unsigned packed-pixel
 calculation across all alpha values and cover single-pixel widths and pitch.
@@ -29,8 +36,7 @@ in T5C-render.log. The glow path (CV2Sprite::TransAlphaGlow) now also calls Rust
 RustSpriteGlow.h. It preserves the legacy RGB16 color masks, shifts and
 diagonal-neighbor test, but respects the locked source pitch and clips
 neighborhoods safely. The first call is logged as `Rust RGB16 sprite glow active`.
-Other packed sprite drawing paths, outline filters and the network protocol
-are unchanged.
+Other rendering paths and the network protocol are unchanged.
 
 Run the unit tests with:
 

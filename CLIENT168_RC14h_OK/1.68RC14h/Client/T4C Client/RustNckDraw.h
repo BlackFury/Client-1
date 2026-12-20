@@ -1,0 +1,56 @@
+#ifndef T5C_RUST_NCK_DRAW_H
+#define T5C_RUST_NCK_DRAW_H
+
+#include "RustSpriteNck.h"
+#include "RustSpriteBlend.h"
+
+namespace t5c {
+namespace render {
+
+// DirectDraw remains the owner of the memory for now. All packed-run parsing,
+// palette mapping, normal/mirror drawing, shadow and outline pixels are Rust.
+inline HRESULT DrawLockedNckRgb16(LPDIRECTDRAWSURFACE surface,
+    const BYTE* data, size_t dataLen, const BYTE* palette, const NckDrawParams& params) {
+    if (!surface || !data || !dataLen || !palette) return E_INVALIDARG;
+    SpriteSurfaceLock lock(surface);
+    HRESULT hr = E_FAIL;
+    for (int tries = 0; tries != 7; ++tries) {
+        hr = lock.Lock();
+        if (hr != DDERR_SURFACELOST) break;
+        Sleep(5);
+        surface->Restore();
+    }
+    if (FAILED(hr)) return hr;
+
+    const DDSURFACEDESC& desc = lock.Desc();
+    unsigned char* dest = NULL;
+    size_t span = 0;
+    int drawn = 0;
+    const bool rgb16 = (desc.dwFlags & DDSD_PIXELFORMAT)
+        ? ((desc.ddpfPixelFormat.dwFlags & DDPF_RGB) && desc.ddpfPixelFormat.dwRGBBitCount == 16)
+        : IsLegacy16BitSpriteSurface(surface);
+    if (rgb16 && SpriteRegion(desc, 0, 0, desc.dwWidth, desc.dwHeight, dest, span)) {
+        drawn = t5c_nck_draw_rgb16(data, dataLen, palette, 256 * 3, dest, span,
+            desc.dwWidth, desc.dwHeight, desc.lPitch, &params);
+    }
+    const HRESULT unlocked = lock.Unlock();
+    if (FAILED(unlocked)) return unlocked;
+    if (!drawn) {
+        static volatile LONG tracedError = 0;
+        if (InterlockedCompareExchange(&tracedError, 1, 0) == 0)
+            TraceRenderLaunch("sprite", "Rust NCK direct draw rejected invalid stream or surface");
+        return E_FAIL;
+    }
+    if (drawn == 2) {
+        static volatile LONG tracedNormal = 0, tracedMirror = 0;
+        volatile LONG* traced = (params.flags & NckMirror) ? &tracedMirror : &tracedNormal;
+        if (InterlockedCompareExchange(traced, 1, 0) == 0)
+            TraceRenderLaunch("sprite", (params.flags & NckMirror)
+                ? "Rust NCK mirror draw active" : "Rust NCK normal draw active");
+    }
+    return DD_OK;
+}
+
+} // namespace render
+} // namespace t5c
+#endif

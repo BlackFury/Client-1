@@ -2,6 +2,7 @@
 #define T5C_RUST_SPRITE_NCK_H
 
 #include <cstddef>
+#include <cstdint>
 
 // Decode the packed NCK stream to four-byte-aligned indexed rows.
 // The buffers must be disjoint; Rust initializes every byte on success.
@@ -9,5 +10,26 @@ extern "C" int __cdecl t5c_nck_unpack_indexed(
     const unsigned char* data, size_t dataLen,
     unsigned char* output, size_t outputLen,
     size_t width, size_t height, unsigned char transparent);
+
+struct NckDrawParams {
+    int32_t anchorX, anchorY;
+    int32_t clipStart, clipEnd, clipTop, clipBottom;
+    uint32_t spriteHeight, flags, outlineColor;
+    uint32_t down[3], up[3];
+};
+
+static_assert(sizeof(NckDrawParams) == 60, "NCK drawing C ABI layout");
+
+enum NckDrawFlags : uint32_t {
+    NckMirror = 1, NckOutline = 2, NckInvisible = 4, NckOverlap = 8
+};
+
+// The RGB16 surface may contain uninitialized bytes. Only visible run pixels
+// are written. 2 = drew pixels; 1 = valid no-op; 0 = invalid input/stream.
+extern "C" int __cdecl t5c_nck_draw_rgb16(
+    const unsigned char* data, size_t dataLen,
+    const unsigned char* palette, size_t paletteLen,
+    unsigned char* dest, size_t destLen,
+    size_t width, size_t height, size_t pitch, const NckDrawParams* params);
 
 #endif

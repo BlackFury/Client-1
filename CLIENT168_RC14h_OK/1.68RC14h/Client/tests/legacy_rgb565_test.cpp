@@ -2,6 +2,7 @@
 #include "RustSpriteBlend.h"
 #include "RustSpriteGlow.h"
 #include "RustSpriteNck.h"
+#include "RustNckDraw.h"
 #include <cassert>
 #include <cstdio>
 
@@ -70,6 +71,26 @@ int main() {
     assert(t5c_nck_unpack_indexed(nck, sizeof(nck) - 1, nckOutput, sizeof(nckOutput), 6, 2, 99) == 0);
     for (size_t i = 0; i < sizeof(nckExpected); ++i) assert(nckOutput[i] == nckExpected[i]);
     std::puts("Win32 Rust NCK indexed decoder C ABI passed.");
+
+    // Real C ABI for both drawing directions; pitch padding and neighbors survive.
+    const unsigned char directNck[] = {1, 0, 0, 3, 0, 1, 2, 3, 0};
+    unsigned char nckPalette[256 * 3] = {};
+    nckPalette[3] = 255; nckPalette[7] = 255; nckPalette[11] = 255;
+    NckDrawParams nckParams = {1, 0, 0, 6, 0, 2, 1, 0, 0, {3, 2, 3}, {11, 5, 0}};
+    unsigned char nckDraw[32];
+    for (auto& pixel : nckDraw) pixel = 0x5a;
+    assert(t5c_nck_draw_rgb16(directNck, sizeof(directNck), nckPalette, sizeof(nckPalette),
+        nckDraw, sizeof(nckDraw), 7, 2, 16, &nckParams) == 2);
+    assert(nckDraw[4] == 0 && nckDraw[5] == 0xf8 && nckDraw[6] == 0xe0 && nckDraw[7] == 0x07 &&
+        nckDraw[8] == 0x1f && nckDraw[9] == 0 && nckDraw[2] == 0x5a && nckDraw[14] == 0x5a);
+    nckParams.anchorX = 7;
+    nckParams.anchorY = 1;
+    nckParams.flags = NckMirror;
+    assert(t5c_nck_draw_rgb16(directNck, sizeof(directNck), nckPalette, sizeof(nckPalette),
+        nckDraw, sizeof(nckDraw), 7, 2, 16, &nckParams) == 2);
+    assert(nckDraw[26] == 0 && nckDraw[27] == 0xf8 && nckDraw[24] == 0xe0 && nckDraw[25] == 0x07 &&
+        nckDraw[22] == 0x1f && nckDraw[23] == 0 && nckDraw[28] == 0x5a && nckDraw[30] == 0x5a);
+    std::puts("Win32 Rust NCK normal/mirror drawing C ABI passed.");
 
     // Real allocation and lock test, if the CI runner offers a display driver.
     // The descriptor assertions above always run, even on a headless runner.
@@ -189,6 +210,23 @@ int main() {
         row[9] == 0xf800 && row[10] == 0x1234 && row[11] == 0x55aa);
     assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
     std::puts("DirectDraw surfaces -> C++ lock/clip adapter -> Rust glow passed.");
+    // Exercise the same lock adapter used by CV2Sprite on real surfaces.
+    nckParams.anchorX = 1;
+    nckParams.anchorY = 4;
+    nckParams.clipBottom = 7;
+    nckParams.flags = 0;
+    assert(SUCCEEDED(DrawLockedNckRgb16(other, directNck, sizeof(directNck), nckPalette, nckParams)));
+    nckParams.anchorX = 12;
+    nckParams.flags = NckMirror;
+    assert(SUCCEEDED(DrawLockedNckRgb16(other, directNck, sizeof(directNck), nckPalette, nckParams)));
+    locked = {};
+    locked.dwSize = sizeof(locked);
+    assert(SUCCEEDED(other->Lock(NULL, &locked, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL)));
+    row = reinterpret_cast<WORD*>(static_cast<unsigned char*>(locked.lpSurface) + 4 * locked.lPitch);
+    assert(row[2] == 0xf800 && row[3] == 0x07e0 && row[4] == 0x001f);
+    assert(row[10] == 0xf800 && row[9] == 0x07e0 && row[8] == 0x001f);
+    assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
+    std::puts("DirectDraw surfaces -> C++ lock adapter -> Rust NCK normal/mirror passed.");
     other->Release();
     surface->Release();
     dd->Release();

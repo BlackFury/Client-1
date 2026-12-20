@@ -2,13 +2,13 @@
 use std::{mem::MaybeUninit, slice};
 
 #[derive(Clone, Copy)]
-enum Run<'a> {
+pub(super) enum Run<'a> {
     Pixels(&'a [u8]),
     Shadow(usize),
 }
 
 impl Run<'_> {
-    fn len(self) -> usize {
+    pub(super) fn len(self) -> usize {
         match self {
             Self::Pixels(pixels) => pixels.len(),
             Self::Shadow(len) => len,
@@ -16,9 +16,30 @@ impl Run<'_> {
     }
 }
 
-// One chunk: signed LE x, DWORD count, remainder, kind, optional
-// palette indices, then the continuation flag. Historical NCK expansion
-// uses absolute x, and accepts a next-line flag on the final row as an end.
+// The cached expansion treats x as a signed WORD; the historical
+// direct renderer treats the same bytes as unsigned. Keep the raw value
+// so each consumer can apply its original convention.
+pub(super) fn read_chunk(data: &[u8]) -> Option<(u16, Run<'_>, u8, &[u8])> {
+    let (header, tail) = data.split_at_checked(5)?;
+    let x = u16::from_le_bytes([header[0], header[1]]);
+    let count = usize::from(header[2]) * 4 + usize::from(header[3]);
+    let (run, tail) = match header[4] {
+        0 => {
+            let (pixels, tail) = tail.split_at_checked(count)?;
+            (Run::Pixels(pixels), tail)
+        }
+        1 => (Run::Shadow(count), tail),
+        _ => return None,
+    };
+    let (&next, tail) = tail.split_first()?;
+    if next > 2 {
+        return None;
+    }
+    Some((x, run, next, tail))
+}
+
+// Historical NCK expansion uses absolute signed x and accepts a next-line
+// flag on the final row as an end.
 fn visit<'a>(
     mut data: &'a [u8],
     stride: usize,
@@ -27,26 +48,16 @@ fn visit<'a>(
 ) -> Option<()> {
     let mut y = 0;
     loop {
-        let (header, tail) = data.split_at_checked(5)?;
-        let x = i16::from_le_bytes([header[0], header[1]]);
-        let count = usize::from(header[2]) * 4 + usize::from(header[3]);
-        let (chunk, tail) = match header[4] {
-            0 => {
-                let (pixels, tail) = tail.split_at_checked(count)?;
-                (Run::Pixels(pixels), tail)
-            }
-            1 => (Run::Shadow(count), tail),
-            _ => return None,
-        };
+        let (x, chunk, next, tail) = read_chunk(data)?;
+        let count = chunk.len();
         // Empty runs and one-pixel shadows perform no writes in the original.
         if count != 0 && !matches!(chunk, Run::Shadow(1)) {
-            let x = usize::try_from(x).ok()?;
-            if x.checked_add(chunk.len())? > stride {
+            let x = usize::try_from(x as i16).ok()?;
+            if x.checked_add(count)? > stride {
                 return None;
             }
             run(x, y, chunk);
         }
-        let (&next, tail) = tail.split_first()?;
         data = tail;
         match next {
             0 => return Some(()),
@@ -89,7 +100,7 @@ fn unpack(
             Run::Shadow(_) => {
                 // In the cached indexed expansion, paint palette index zero
                 // for alternating source pixels. The direct-draw path uses
-                // destination geometry instead and is intentionally unchanged.
+                // destination geometry instead (see nck_draw).
                 let start = if (x + y) % 2 == 0 { 1 } else { 0 };
                 for dest in row.iter_mut().skip(start).step_by(2) {
                     dest.write(0);
