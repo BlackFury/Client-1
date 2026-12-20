@@ -1,4 +1,5 @@
 #include "LegacyRgb565Surface.h"
+#include "RustSpriteBlend.h"
 #include <cassert>
 #include <cstdio>
 
@@ -27,6 +28,26 @@ int main() {
     wrong.dwFlags |= DDPF_ALPHAPIXELS;
     assert(!IsGameRgb565(wrong));
     std::puts("Win32 RGB565 descriptor contract passed.");
+
+    // Exercise the real i686 C ABI even when the runner has no display.
+    const unsigned char pixels[] = {0, 248, 224, 7};
+    unsigned char result[] = {0, 0, 0x34, 0x12, 0x5a, 0x5a};
+    assert(t5c_sprite_blend_rgb565(pixels, 4, 4, result, 4, 4, 2, 1, 128, 0x07e0) == 1);
+    assert(result[0] == 0 && result[1] == 120);
+    assert(result[2] == 0x34 && result[3] == 0x12 && result[4] == 0x5a && result[5] == 0x5a);
+    unsigned char regionBytes[24] = {};
+    DDSURFACEDESC regionDesc = {};
+    regionDesc.lpSurface = regionBytes;
+    regionDesc.dwWidth = 3;
+    regionDesc.dwHeight = 3;
+    regionDesc.lPitch = 8;
+    unsigned char* start = NULL;
+    size_t span = 0;
+    assert(SpriteRegion(regionDesc, 1, 1, 2, 2, start, span));
+    assert(start == regionBytes + 10 && span == 12);
+    assert(!SpriteRegion(regionDesc, 2, 1, 2, 2, start, span));
+    assert(!SpriteRegion(regionDesc, -1, 1, 2, 2, start, span));
+    std::puts("Win32 Rust sprite C ABI and clipped region contract passed.");
 
     // Real allocation and lock test, if the CI runner offers a display driver.
     // The descriptor assertions above always run, even on a headless runner.
@@ -82,6 +103,31 @@ int main() {
     first = static_cast<WORD*>(locked.lpSurface);
     assert(first[0] == 0xf800 && first[1] == 0x07e0 && first[2] == 0x001f);
     assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
+    // Call the exact adapter used by Sprite and CV2Sprite on real surfaces.
+    locked = {};
+    locked.dwSize = sizeof(locked);
+    assert(SUCCEEDED(other->Lock(NULL, &locked, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL)));
+    WORD* row = reinterpret_cast<WORD*>(static_cast<unsigned char*>(locked.lpSurface) + 2 * locked.lPitch);
+    row[2] = 0x55aa;
+    row[3] = 0;
+    row[4] = 0x1234;
+    row[5] = 0;
+    row[6] = 0;
+    row[7] = 0x55aa;
+    assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
+    RECT clipped = {0, 0, 3, 1};
+    assert(SUCCEEDED(BlendLockedSpriteRgb565(surface, other, 3, 2, clipped, 128, 0x07e0, 16)));
+    RECT single = {0, 0, 1, 1};
+    assert(SUCCEEDED(BlendLockedSpriteRgb565(surface, other, 6, 2, single, 128, 0xffff, 16)));
+    assert(FAILED(BlendLockedSpriteRgb565(surface, other, 19, 2, single, 128, 0xffff, 16)));
+    locked = {};
+    locked.dwSize = sizeof(locked);
+    assert(SUCCEEDED(other->Lock(NULL, &locked, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL)));
+    row = reinterpret_cast<WORD*>(static_cast<unsigned char*>(locked.lpSurface) + 2 * locked.lPitch);
+    assert(row[2] == 0x55aa && row[3] == 0x7800 && row[4] == 0x1234 &&
+        row[5] == 0x000f && row[6] == 0x7800 && row[7] == 0x55aa);
+    assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
+    std::puts("DirectDraw surfaces -> C++ lock/clip adapter -> Rust alpha blend passed.");
     other->Release();
     surface->Release();
     dd->Release();

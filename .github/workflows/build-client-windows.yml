@@ -26,14 +26,16 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - name: Test the Rust image decoder
+      - name: Test Rust image and sprite modules
         shell: pwsh
         run: |
           rustup target add i686-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/pcx/Cargo.toml'
+          cargo test --locked --target i686-pc-windows-msvc --manifest-path 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/pcx/Cargo.toml'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Test Win32 RGB565 surface descriptor and offscreen allocation
+          cargo build --locked --release --target i686-pc-windows-msvc --manifest-path 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/pcx/Cargo.toml'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test Win32 RGB565 surfaces and Rust sprite ABI
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
@@ -41,7 +43,7 @@ jobs:
           call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
           if errorlevel 1 exit /b 1
           cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
-          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\legacy_rgb565_test.cpp /Fe:"%RUNNER_TEMP%\t5c-rgb565-test.exe" ddraw.lib
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\legacy_rgb565_test.cpp /Fe:"%RUNNER_TEMP%\t5c-rgb565-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" ddraw.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-rgb565-test.exe"
           if errorlevel 1 exit /b 1

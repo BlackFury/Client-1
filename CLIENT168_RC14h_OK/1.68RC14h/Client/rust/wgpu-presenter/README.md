@@ -32,7 +32,10 @@ mode still uses its original surface policy. T5C-render.log in the game director
 selection, actual adapter backend, first presented frame, and any fallback.
 The C++ startup/bridge traces fall back to %TEMP%\T5C-render.log if the game
 directory is not writable.
-No network, world data, character, or server changes.
+The legacy keyed sprite alpha blend now calls a Rust raster module shared by
+both Sprite and CV2Sprite. Its first successful call is logged as
+"Rust RGB565 alpha blend active". Packed NCK rendering and glow effects are
+still legacy implementations. No network, world data, character, or server changes.
 
 Next integration stage: SDL3 window, event/focus and mouse management, then
 native logical world dimensions and individual sprite drawing on wgpu.
