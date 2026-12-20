@@ -2777,7 +2777,7 @@ void InitializeTFCData(void)
      HRESULT hrLoading = FALSE;
      try 
      {
-		 hrLoading = diLoading.LoadScreenImage(g_Global.GetScreenW(),g_Global.GetScreenH());
+		 hrLoading = diLoading.LoadScreenImage(g_Global.GetScreenW(),g_Global.GetScreenH(), t5c::render::LoadingScreenKind::Startup);
 		 if (hrLoading) 
 		 {
 			 DXDBlt(diLoading);

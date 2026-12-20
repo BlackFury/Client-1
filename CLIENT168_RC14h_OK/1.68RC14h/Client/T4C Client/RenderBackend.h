@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace t5c {
 namespace render {
@@ -113,6 +114,25 @@ int LoadBackgroundVariant(int preferred, TryLoad tryLoad) {
         if (height != preferred && tryLoad(height)) return height;
     }
     return 0;
+}
+
+enum class LoadingScreenKind { Startup, World };
+
+// Historical installations name initial and world loading artwork ISP*.PCX
+// and LOAD*.PCX respectively. Numeric-only names are retained as a fallback
+// for custom installations; never substitute one phase's artwork for the other.
+template<class TryLoad>
+std::string LoadPcxScreenVariant(LoadingScreenKind kind, int preferred, TryLoad tryLoad) {
+    std::string filename;
+    const char* prefixes[] = {kind == LoadingScreenKind::Startup ? "ISP" : "LOAD", ""};
+    for (const char* prefix : prefixes) {
+        const int chosen = LoadBackgroundVariant(preferred, [&](int height) {
+            filename = std::string(prefix) + std::to_string(height) + ".PCX";
+            return tryLoad(filename.c_str());
+        });
+        if (chosen) return filename;
+    }
+    return {};
 }
 
 struct CropRect { int left, top, right, bottom; };

@@ -23,7 +23,7 @@ class IDirectXImage
 		void Release(void);				// Closing		
 		HRESULT LoadImage(LPCSTR,int dwWidth,int dwHeight);    // Load the Image
 
-		HRESULT LoadScreenImage(int width, int height); // choose and fit a loading-screen asset
+		HRESULT LoadScreenImage(int width, int height, t5c::render::LoadingScreenKind kind); // choose and fit a loading-screen asset
 
 		operator LPDIRECTDRAWSURFACE (void);
 		LPDIRECTDRAWSURFACE ImageSurface(void);

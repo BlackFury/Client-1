@@ -131,6 +131,29 @@ int main(int argc, char** argv) {
     crop = CoverCrop(0, 800, 1280, 720);
     assert(crop.right == 0 && crop.bottom == 0);
     std::puts("Background fallback and centered crop contracts passed.");
+    int pcxTrials = 0;
+    assert(LoadPcxScreenVariant(LoadingScreenKind::Startup, 720, [&](const char* name) {
+        ++pcxTrials;
+        return std::strcmp(name, "ISP800.PCX") == 0;
+    }) == "ISP800.PCX");
+    assert(pcxTrials == 2);
+    pcxTrials = 0;
+    assert(LoadPcxScreenVariant(LoadingScreenKind::World, 720, [&](const char* name) {
+        ++pcxTrials;
+        assert(std::strncmp(name, "ISP", 3) != 0);
+        return std::strcmp(name, "LOAD800.PCX") == 0;
+    }) == "LOAD800.PCX");
+    assert(pcxTrials == 2);
+    assert(LoadPcxScreenVariant(LoadingScreenKind::Startup, 720, [](const char* name) {
+        return std::strcmp(name, "720.PCX") == 0 || std::strcmp(name, "ISP800.PCX") == 0;
+    }) == "ISP800.PCX"); // prefer phase-specific resources
+    assert(LoadPcxScreenVariant(LoadingScreenKind::World, 720, [](const char* name) {
+        return std::strcmp(name, "800.PCX") == 0;
+    }) == "800.PCX"); // numeric custom installation still works
+    assert(LoadPcxScreenVariant(LoadingScreenKind::Startup, 720, [](const char*) {
+        return false;
+    }).empty());
+    std::puts("Startup/world PCX name contracts passed.");
     const auto compact = HudMath::CharacterSheet(576, 368);
     assert(!compact.extended && compact.width == 576 && compact.height == 368);
     assert(compact.titleX == 237 && compact.xpLabelY == 281 && compact.xpValueY == 301);

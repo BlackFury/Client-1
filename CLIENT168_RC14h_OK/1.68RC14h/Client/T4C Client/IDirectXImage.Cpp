@@ -76,7 +76,7 @@ HRESULT IDirectXImage::LoadImage(LPCSTR filename, int width, int height)
     return LoadPcxImage(filename, width, height, target) ? TRUE : FALSE;
 }
 
-HRESULT IDirectXImage::LoadScreenImage(int width, int height)
+HRESULT IDirectXImage::LoadScreenImage(int width, int height, t5c::render::LoadingScreenKind kind)
 {
     if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return FALSE;
     if (!lpImageSurface && FAILED(Create(width, height))) {
@@ -85,18 +85,17 @@ HRESULT IDirectXImage::LoadScreenImage(int width, int height)
     }
 
     DirectDrawImageTarget target(lpImageSurface);
-    const int loadedHeight = t5c::render::LoadBackgroundVariant(height, [&](int candidate) {
-        char filename[32] = {};
-        sprintf_s(filename, sizeof(filename), "%d.PCX", candidate);
-        return LoadPcxImage(filename, width, height, target, true);
+    const std::string filename = t5c::render::LoadPcxScreenVariant(kind, height, [&](const char* candidate) {
+        return LoadPcxImage(candidate, width, height, target, true);
     });
-    char message[128] = {};
-    if (loadedHeight)
-        sprintf_s(message, sizeof(message), "loading image %d.PCX fitted to %dx%d in Rust", loadedHeight, width, height);
+    const char* phase = kind == t5c::render::LoadingScreenKind::Startup ? "startup" : "world";
+    char message[160] = {};
+    if (!filename.empty())
+        sprintf_s(message, sizeof(message), "%s loading image %s fitted to %dx%d in Rust", phase, filename.c_str(), width, height);
     else
-        sprintf_s(message, sizeof(message), "no usable loading PCX for %dx%d", width, height);
+        sprintf_s(message, sizeof(message), "no usable %s loading PCX for %dx%d", phase, width, height);
     t5c::render::TraceRenderLaunch("background", message);
-    return loadedHeight ? TRUE : FALSE;
+    return !filename.empty() ? TRUE : FALSE;
 }
 
 LPDIRECTDRAWSURFACE IDirectXImage::ImageSurface(void) {

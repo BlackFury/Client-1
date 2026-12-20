@@ -49,3 +49,7 @@ If the target logical height has no loading PCX or character-menu background,
 the client tries alternative installed variants (including 800). Backgrounds are
 center-cropped to cover the logical frame without stretching; the game UI and
 input coordinates are unchanged. The selected asset is recorded in T5C-render.log.
+
+The two PCX phases first search historical names (`ISP800.PCX` at startup,
+`LOAD800.PCX` when entering the world), and then numeric-only custom names.
+The selected filename and phase are logged separately.

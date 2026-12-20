@@ -1059,7 +1059,7 @@ void TFCSocket::MainThread(void) {
             IDirectXImage diLoading;
             try 
             {
-               if (diLoading.LoadScreenImage(g_Global.GetScreenW(), g_Global.GetScreenH())) 
+               if (diLoading.LoadScreenImage(g_Global.GetScreenW(), g_Global.GetScreenH(), t5c::render::LoadingScreenKind::World)) 
                {
                   DXDClear();
                   DXDBlt(diLoading);
