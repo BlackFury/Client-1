@@ -441,7 +441,8 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 	// reader expects an in-range offset and a live file handle.
 	MemMapFile& file = m_pDataBuffer[ii->dwDataFileIndex];
 	const unsigned long long maxSpan = static_cast<size_t>(-1) / 2;
-	const unsigned long long offset = static_cast<unsigned long long>(dwDataCompIndex) + file.m_dwRelativeOffset;
+	const unsigned long long offset = file.m_pfFile ?
+		static_cast<unsigned long long>(dwDataCompIndex) + file.m_dwRelativeOffset : 0;
 	bool ok = dwDataCompIndex >= 0 && file.m_pfFile && packed && capacity &&
 		packed <= maxSpan && capacity <= maxSpan && offset <= file.m_qwFileSize &&
 		packed <= file.m_qwFileSize - offset &&
@@ -452,12 +453,12 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 
 	if (ok)
 	{
-		sprite.Data.lpbChunck = new (std::nothrow) BYTE[capacity];
+		sprite.Data.lpbChunck = new (std::nothrow) BYTE[capacity]();
 		ok = sprite.Data.lpbChunck != NULL;
 	}
 	if (ok && compressed)
 	{
-		BYTE* packedData = new (std::nothrow) BYTE[packed];
+		BYTE* packedData = new (std::nothrow) BYTE[packed]();
 		ok = packedData != NULL;
 		if (ok)
 		{
