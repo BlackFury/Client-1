@@ -109,19 +109,23 @@ CharacterUI::CharacterUI( void )
 {
     InitSound();
 
-    int dwXPos = (g_Global.GetScreenW()-700)/2; // steph 700 au lieu de 576
-    int dwYPos = (g_Global.GetScreenH()-150-408)/2; // steph 408 au lieu de 368
+    // Select the supported geometry from the loaded background, not the screen size.
+    backStat.SetSpriteId( "GUI_BackStat" );
+    const int spriteWidth = backStat.GetVSF()->GetWidth();
+    const int spriteHeight = spriteWidth > 0 ? backStat.GetVSF()->GetHeight() : 0;
+    sheetLayout = HudMath::CharacterSheet(spriteWidth, spriteHeight);
+    const int dwXPos = (g_Global.GetScreenW()-sheetLayout.width)/2;
+    int dwYPos = (g_Global.GetScreenH()-150-sheetLayout.height)/2;
     if(dwYPos <0)
        dwYPos =0;
-    
-    SetPos( FramePos( dwXPos, dwYPos, dwXPos+700, dwYPos+408 ) ); // steph 408 au lieu de 368 et 700 au lieu de 576
+
+    SetPos( FramePos( dwXPos, dwYPos, dwXPos+sheetLayout.width, dwYPos+sheetLayout.height ) );
     SetHelpId( this, 297 );
-    
-    backStat.SetSpriteId( "GUI_BackStat" );
-    backStat.SetPos( FramePos( dwXPos, dwYPos, dwXPos+700, dwYPos+408 ) ); // steph 408 au lieu de 368 et 700 au lieu de 576
+
+    backStat.SetPos( GetPos() );
     backStat.DrawAlpha(true);
 
-    X_Button.SetPos        ( FramePos( dwXPos+700-28, dwYPos+0, dwXPos+700-4, dwYPos+0+24 ) ); // steph 700 au lieu de 576
+    X_Button.SetPos        ( FramePos( dwXPos+sheetLayout.width-28, dwYPos+0, dwXPos+sheetLayout.width-4, dwYPos+0+24 ) ); // steph 700 au lieu de 576
     X_Button.SetSpriteId   ( "GUI_X_ButtonUp" );
     X_Button.SetDownUI     ( "GUI_X_ButtonDown" );
     X_Button.SetHighlightUI( "GUI_X_ButtonHUp" );
@@ -178,13 +182,13 @@ CharacterUI::CharacterUI( void )
     SetHelpId( statPnts, 288 );
     SetHelpId( skillPnts, 289 );
     
-    statXP.SetPos   ( FramePos( dwXPos+39, dwYPos+342 , dwXPos+210, dwYPos+353 ) ); // steph 342 au lieu de 301 et 353 au lieu de 312
+    statXP.SetPos   ( FramePos( dwXPos+39, dwYPos+sheetLayout.xpValueY , dwXPos+210, dwYPos+sheetLayout.xpValueY+11 ) ); // steph 342 au lieu de 301 et 353 au lieu de 312
     SetHelpId( statXP, 292 );
 
-    statXP2GO.SetPos( FramePos( dwXPos+233, dwYPos+342 , dwXPos+404, dwYPos+353 ) ); // steph 342 au lieu de 301 et 353 au lieu de 312
+    statXP2GO.SetPos( FramePos( dwXPos+233, dwYPos+sheetLayout.xpValueY , dwXPos+404, dwYPos+sheetLayout.xpValueY+11 ) ); // steph 342 au lieu de 301 et 353 au lieu de 312
     SetHelpId( statXP2GO, 293 );
 
-    karma.SetPos    ( FramePos( dwXPos+426, dwYPos+342 , dwXPos+535, dwYPos+353 ) ); // steph 342 au lieu de 301 et 353 au lieu de 312
+    karma.SetPos    ( FramePos( dwXPos+426, dwYPos+sheetLayout.xpValueY , dwXPos+535, dwYPos+sheetLayout.xpValueY+11 ) ); // steph 342 au lieu de 301 et 353 au lieu de 312
     SetHelpId( karma, 294 );
 
     statLevel.SetPos( FramePos( dwXPos+258, dwYPos+53 , dwXPos+283, dwYPos+64 ) );
@@ -418,7 +422,7 @@ CharacterUI::CharacterUI( void )
 	SetHelpId( iconLuck, 583 );
 
 
-    macroButton.SetPos ( FramePos( dwXPos+700-35-60, dwYPos+1, dwXPos+700-35, dwYPos+1+22 ) ); // steph 700 au lieu de 576
+    macroButton.SetPos ( FramePos( dwXPos+sheetLayout.width-35-60, dwYPos+1, dwXPos+sheetLayout.width-35, dwYPos+1+22 ) ); // steph 700 au lieu de 576
     macroButton.SetSpriteId( "GUI_ButtonTUp" );
     macroButton.SetDownUI( "GUI_ButtonTDown" );
     macroButton.SetHighlightUI( "GUI_ButtonTHUp" );
@@ -467,8 +471,11 @@ CharacterUI::CharacterUI( void )
 	//////////////////////////////////////////////////////////////////////////////////////////
 	// steph ajout
 	//////////////////////////////////////////////////////////////////////////////////////////
-	AddChild(&iconKill);
-	AddChild(&iconDeath);
+	if (sheetLayout.extended)
+    {
+        AddChild(&iconKill);
+        AddChild(&iconDeath);
+    }
 
 
 
@@ -489,20 +496,25 @@ CharacterUI::CharacterUI( void )
 	//////////////////////////////////////////////////////////////////////////////////////////
 	// steph ajout
 	//////////////////////////////////////////////////////////////////////////////////////////
-	AddChild(&kill);
-	AddChild(&death);
-	AddChild(&resistAir);
-	AddChild(&resistWater);
-	AddChild(&resistFire);
-	AddChild(&resistEarth);
-	AddChild(&resistDark);
-	AddChild(&resistLight);
-	AddChild(&powerAir);
-	AddChild(&powerWater);
-	AddChild(&powerFire);
-	AddChild(&powerEarth);
-	AddChild(&powerDark);
-	AddChild(&powerLight);
+    // These fields have no cells on the compact background. Keep their data
+    // updated but register displayed controls only for the extended artwork.
+    if (sheetLayout.extended)
+    {
+    AddChild(&kill);
+    AddChild(&death);
+    AddChild(&resistAir);
+    AddChild(&resistWater);
+    AddChild(&resistFire);
+    AddChild(&resistEarth);
+    AddChild(&resistDark);
+    AddChild(&resistLight);
+    AddChild(&powerAir);
+    AddChild(&powerWater);
+    AddChild(&powerFire);
+    AddChild(&powerEarth);
+    AddChild(&powerDark);
+    AddChild(&powerLight);
+    }
 
 
 
@@ -556,10 +568,9 @@ CharacterUI::~CharacterUI( void )
 
 void CharacterUI::Draw(V2SPRITEFX *vsfFX)
 {
-   int dwXPos = (g_Global.GetScreenW()-700)/2; // steph 700 au lieu de 576
-   int dwYPos = (g_Global.GetScreenH()-150-408)/2; // steph 408 au lieu de 368
-   if(dwYPos <0)
-       dwYPos =0;
+   FramePos panel = GetPos();
+   const int dwXPos = panel.x;
+   const int dwYPos = panel.y;
     
    GameUI::Draw( vsfFX );
 
@@ -567,31 +578,31 @@ void CharacterUI::Draw(V2SPRITEFX *vsfFX)
    DXDGetDC(&hdc, 705);
 
    // Draw les texte...
-   char strBtnTexte[20];
+   char strBtnTexte[256];
    // Draw Box Header
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[15]);
-   fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,101)+ 300+1, dwYPos+0+1 , RGB(0, 0, 0)    , 0, strBtnTexte); // steph 300 au lieu de 237
-   fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,101)+ 300  , dwYPos+0   , g_Global.GetBtnTCE(), 0, strBtnTexte); // steph 300 au lieu de 237
+   { const char *label = g_GUILocalString[15]; strncpy_s(strBtnTexte, sizeof(strBtnTexte), label ? label : "", _TRUNCATE); }
+   fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,101)+ sheetLayout.titleX+1, dwYPos+0+1 , RGB(0, 0, 0)    , 0, strBtnTexte); // steph 300 au lieu de 237
+   fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,101)+ sheetLayout.titleX  , dwYPos+0   , g_Global.GetBtnTCE(), 0, strBtnTexte); // steph 300 au lieu de 237
 
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[18]);
+   { const char *label = g_GUILocalString[18]; strncpy_s(strBtnTexte, sizeof(strBtnTexte), label ? label : "", _TRUNCATE); }
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,65)+ 333  , dwYPos+100    , g_Global.GetBtnTCE(), 0, strBtnTexte);
 
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[19]);
+   { const char *label = g_GUILocalString[19]; strncpy_s(strBtnTexte, sizeof(strBtnTexte), label ? label : "", _TRUNCATE); }
    fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,65)+ 333  , dwYPos+152   , g_Global.GetBtnTCE(), 0, strBtnTexte);
 
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[20]);
-   fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,174)+ 38  , dwYPos+321   , g_Global.GetBtnTCE(), 0, strBtnTexte); // steph 321 au lieu de 281
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[21]);
-   fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,174)+ 232  , dwYPos+321   , g_Global.GetBtnTCE(), 0, strBtnTexte); // steph 321 au lieu de 281
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[22]);
-   fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,112)+ 425  , dwYPos+321   , g_Global.GetBtnTCE(), 0, strBtnTexte); // steph 321 au lieu de 281
+   { const char *label = g_GUILocalString[20]; strncpy_s(strBtnTexte, sizeof(strBtnTexte), label ? label : "", _TRUNCATE); }
+   fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,174)+ 38  , dwYPos+sheetLayout.xpLabelY   , g_Global.GetBtnTCE(), 0, strBtnTexte); // steph 321 au lieu de 281
+   { const char *label = g_GUILocalString[21]; strncpy_s(strBtnTexte, sizeof(strBtnTexte), label ? label : "", _TRUNCATE); }
+   fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,174)+ 232  , dwYPos+sheetLayout.xpLabelY   , g_Global.GetBtnTCE(), 0, strBtnTexte); // steph 321 au lieu de 281
+   { const char *label = g_GUILocalString[22]; strncpy_s(strBtnTexte, sizeof(strBtnTexte), label ? label : "", _TRUNCATE); }
+   fNewGuiFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiFont,hdc,strBtnTexte ,112)+ 425  , dwYPos+sheetLayout.xpLabelY   , g_Global.GetBtnTCE(), 0, strBtnTexte); // steph 321 au lieu de 281
 
-   sprintf(strBtnTexte  ,"%s",g_GUILocalString[16]);
-   fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,60)+ 700-35-60, dwYPos , RGB(0, 0, 0)    , 0, strBtnTexte); // steph 700 au lieu de 576
+   { const char *label = g_GUILocalString[16]; strncpy_s(strBtnTexte, sizeof(strBtnTexte), label ? label : "", _TRUNCATE); }
+   fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,60)+ sheetLayout.width-35-60, dwYPos , RGB(0, 0, 0)    , 0, strBtnTexte); // steph 700 au lieu de 576
 
    if(statsCommitButton.IsShown())
    {
-      sprintf(strBtnTexte  ,"%s",g_GUILocalString[17]);
+      { const char *label = g_GUILocalString[17]; strncpy_s(strBtnTexte, sizeof(strBtnTexte), label ? label : "", _TRUNCATE); }
       fNewGuiBtnFont->DrawFont(hdc, dwXPos+TxtOff(fNewGuiBtnFont,hdc,strBtnTexte ,60)+ 337, dwYPos+198+4 , RGB(0, 0, 0)    , 0, strBtnTexte);
    }
 

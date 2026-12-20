@@ -70,6 +70,15 @@ extern "C" int T5C_RUST_CALL t5c_pcx_blit_rgb16(
 
 int main(int argc, char** argv) {
     assert(argc == 2);
+    const auto compact = HudMath::CharacterSheet(576, 368);
+    assert(!compact.extended && compact.width == 576 && compact.height == 368);
+    assert(compact.titleX == 237 && compact.xpLabelY == 281 && compact.xpValueY == 301);
+    const auto extended = HudMath::CharacterSheet(700, 408);
+    assert(extended.extended && extended.width == 700 && extended.height == 408);
+    assert(extended.titleX == 300 && extended.xpLabelY == 321 && extended.xpValueY == 342);
+    assert(!HudMath::CharacterSheet(700, 368).extended);
+    assert(!HudMath::CharacterSheet(0, 0).extended);
+
     // HUD geometry and XP values are independent of graphics and the wire protocol.
     assert(HudMath::ChatWidth(1016) == 1024);
     assert(HudMath::ChatWidth(1024) == 1024);

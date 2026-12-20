@@ -7,6 +7,7 @@
 #include "ButtonUI.h"
 #include "GraphUI.h"
 #include "MacroUI.h"
+#include "HudMath.h"
 
 class CharacterUI : public BoxUI
 {
@@ -130,6 +131,7 @@ private:
 
     ButtonUI  X_Button;
     GraphUI   backStat;
+    HudMath::CharacterSheetLayout sheetLayout;
 
     GraphUI   skillScrollUp;
     GraphUI   skillScrollDown;

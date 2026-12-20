@@ -15,6 +15,29 @@ namespace HudMath {
         return screenWidth < chatWidth ? screenWidth : chatWidth;
     }
 
+    // The historical character-sheet sprite has two supported layouts.
+    struct CharacterSheetLayout {
+        int width;
+        int height;
+        int titleX;
+        int xpLabelY;
+        int xpValueY;
+        bool extended;
+    };
+
+    inline CharacterSheetLayout CharacterSheet(int spriteWidth, int spriteHeight) {
+        const bool extended = spriteWidth >= 700 && spriteHeight >= 408;
+        CharacterSheetLayout result = {
+            extended ? 700 : 576,
+            extended ? 408 : 368,
+            extended ? 300 : 237,
+            extended ? 321 : 281,
+            extended ? 342 : 301,
+            extended
+        };
+        return result;
+    }
+
     inline int XPPercent(unsigned level, int64_t total, int64_t previous, int64_t next) {
         if (level == 1) previous = 0;
         if (next <= previous || total <= previous) return 0;
