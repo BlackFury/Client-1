@@ -625,18 +625,13 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
                      destRectTmp.bottom = destRect.bottom-destRect.top;
                   
                   
-                     lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT);
-                  
-                     // COntient la zone du back en dessous du sprite a blitter en alpha...
-                  
-                     DDCOLORKEY ddColorKey;
-                     lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-                   
-                     // si on clip la surface a dessiner...
-                     ddColorKey.dwColorSpaceLowValue = TransColor;
-                  
-                     TransAlphaImproved(lpSpriteSurface,lpNewSurface,0,0,0,0, sourceRect, 140, ddColorKey.dwColorSpaceLowValue,16);
-                     ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                     // The Rust blend reads the background; do not call it with an uninitialized
+                     // work surface if the DirectDraw copy fails.
+                     if (SUCCEEDED(lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT)))
+                     {
+                        if (SUCCEEDED(TransAlphaImproved(lpSpriteSurface, lpNewSurface, 0,0,0,0, sourceRect, 140, TransColor, 16)))
+                           ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                     }
                   
                      lpNewSurface->Release();
                   }

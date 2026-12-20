@@ -1223,19 +1223,16 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                         destRectTmp.bottom = destRect.bottom-destRect.top;
  
  
-                        lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT);
-
-                        // COntient la zone du back en dessous du sprite a blitter en alpha...
-
-                        DDCOLORKEY ddColorKey;
-                        lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-
-                        // si on clip la surface a dessiner...
-                        if(!m_lpV2SpriteInfo->Header.ushTransparency)
+                        // The Rust blend reads the background; do not call it with an uninitialized
+                        // work surface if the DirectDraw copy fails.
+                        if (SUCCEEDED(lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT)))
+                        {
+                           DDCOLORKEY ddColorKey = {};
                            ddColorKey.dwColorSpaceLowValue = 65535;
-
-                        TransAlphaImproved(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, 140, ddColorKey.dwColorSpaceLowValue,16);
-                        ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                           if ((!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey))) &&
+                               SUCCEEDED(TransAlphaImproved(m_lpV2SpriteInfo->Data.lpDDSurface, lpNewSurface, 0,0,0,0, sourceRect, 140, ddColorKey.dwColorSpaceLowValue, 16)))
+                              ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                        }
 
                         lpNewSurface->Release();
                      }
@@ -1266,19 +1263,16 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                      destRectTmp.bottom = destRect.bottom-destRect.top;
  
  
-                     lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT);
-
-                     // COntient la zone du back en dessous du sprite a blitter en alpha...
-
-                     DDCOLORKEY ddColorKey;
-                     lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-
-                     // si on clip la surface a dessiner...
-                     if(!m_lpV2SpriteInfo->Header.ushTransparency)
+                     // The Rust blend reads the background; do not call it with an uninitialized
+                     // work surface if the DirectDraw copy fails.
+                     if (SUCCEEDED(lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT)))
+                     {
+                        DDCOLORKEY ddColorKey = {};
                         ddColorKey.dwColorSpaceLowValue = 65535;
-
-                     TransAlphaImproved(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, chAlphaLevel, ddColorKey.dwColorSpaceLowValue,16);
-                     ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                        if ((!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey))) &&
+                            SUCCEEDED(TransAlphaImproved(m_lpV2SpriteInfo->Data.lpDDSurface, lpNewSurface, 0,0,0,0, sourceRect, chAlphaLevel, ddColorKey.dwColorSpaceLowValue, 16)))
+                           ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                     }
 
                      lpNewSurface->Release();
                   }
