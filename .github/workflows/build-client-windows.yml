@@ -43,7 +43,7 @@ jobs:
           call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
           if errorlevel 1 exit /b 1
           cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
-          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\legacy_rgb565_test.cpp /Fe:"%RUNNER_TEMP%\t5c-rgb565-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" ddraw.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\legacy_rgb565_test.cpp /Fe:"%RUNNER_TEMP%\t5c-rgb565-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" ddraw.lib dxguid.lib uuid.lib gdi32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-rgb565-test.exe"
           if errorlevel 1 exit /b 1
@@ -297,6 +297,7 @@ jobs:
           cp presenter/t5c_wgpu_presenter.dll package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-fenetre.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-secours-DirectDraw.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
       - uses: actions/upload-artifact@v4
         with:

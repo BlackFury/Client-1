@@ -1,6 +1,6 @@
 # T5C experimental presentation bridge
 
-This Win32 DLL presents the existing completed DirectDraw frame using Rust/wgpu
+This Win32 DLL presents the completed native RGB565 CPU frame using Rust/wgpu
 (DX12 or Vulkan). It is **not** yet a GPU sprite renderer or SDL3 window/input port.
 The legacy logical game frame and original window coordinate mapping remain intact.
 
@@ -24,11 +24,13 @@ The regular executable without --t5c-wgpu / --t5c-wgpu-borderless or
 T5C_RENDERER=wgpu continues using DirectDraw. The supplied launchers pass an
 explicit command-line switch as well as environment selection; renderer intent
 is preserved on the historical client restart.
-If the DLL is absent, a GPU is unavailable or upload/present fails, the client
-uses its DirectDraw windowed path, with a GDI RGB565 fallback if a
-cross-format DirectDraw blit fails. In wgpu windowed mode the legacy frame,
-sprites, terrain, temporary surfaces and cursor are explicitly allocated as
-system-memory RGB565 surfaces, independently of the desktop pixel format.
+In wgpu mode the frame, sprites, terrain, temporary surfaces and cursor now use
+Rust-owned RGB565 buffers through a compatibility surface interface. DirectDrawCreate
+is skipped completely on this path. Surfaces used for GDI text are lazily promoted
+to matching top-down RGB565 DIBs. If the presenter fails, a GDI RGB565 fallback
+uses the native frame without creating a DirectDraw device. For diagnostic fallback
+run Lancer-T5C-wgpu-secours-DirectDraw.cmd (or add --t5c-dd-surfaces) to use the
+previous DirectDraw-backed RGB565 surfaces with the same wgpu presentation.
 Disable XP compatibility and the reduced-color setting when testing the new
 path. If RGB565 allocation is rejected, the client logs the HRESULT instead
 of handing a 32-bit surface to the historical rasterizer. The classic launch
@@ -39,8 +41,10 @@ directory is not writable.
 The legacy keyed sprite alpha blend now calls a Rust raster module shared by
 both Sprite and CV2Sprite. Its first successful call is logged as
 "Rust RGB565 alpha blend active". The keyed lightening and edge-glow routines now also use Rust and record
-"Rust RGB16 sprite glow active". Packed NCK rendering and separate outline
-filters are still legacy implementations. No network, world data, character, or server changes.
+"Rust RGB16 sprite glow active". The NCK decoder and normal/mirrored packed
+NCK drawing also use Rust. The native surface path is logged as
+"native Rust RGB565 surfaces active; DirectDrawCreate skipped". The classic fallback
+still links and can call DirectDraw; SDL3 and individual GPU sprite drawing remain future work. No network, world data, character, or server changes.
 
 Next integration stage: SDL3 window, event/focus and mouse management, then
 native logical world dimensions and individual sprite drawing on wgpu.

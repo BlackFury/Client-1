@@ -15,6 +15,7 @@ struct LaunchOptions {
     bool wgpu;
     bool borderless;
     bool explicitArgument;
+    bool legacySurfaces;
 };
 
 inline bool EnvEquals(const char* key, const char* value) {
@@ -26,7 +27,7 @@ inline bool EnvEquals(const char* key, const char* value) {
 // Explicit switches take precedence over the environment. This survives
 // launches through Explorer, elevation and the legacy client's own restart.
 inline LaunchOptions ReadLaunchOptions() {
-    LaunchOptions options = {false, false, false};
+    LaunchOptions options = {false, false, false, EnvEquals("T5C_SURFACES", "directdraw")};
     int count = 0;
     LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (args) {
@@ -38,6 +39,8 @@ inline LaunchOptions ReadLaunchOptions() {
                 options.wgpu = true;
                 options.borderless = true;
                 options.explicitArgument = true;
+            } else if (wcscmp(args[i], L"--t5c-dd-surfaces") == 0) {
+                options.legacySurfaces = true;
             }
         }
         LocalFree(args);
@@ -106,6 +109,9 @@ inline void PreserveRendererOnRestart(std::string& params) {
     if (params.find(flag) == std::string::npos) {
         if (!params.empty()) params += " ";
         params += flag;
+    }
+    if (options.legacySurfaces && params.find("--t5c-dd-surfaces") == std::string::npos) {
+        params += " --t5c-dd-surfaces";
     }
 }
 

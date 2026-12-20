@@ -8,6 +8,7 @@ The crate name/path stays unchanged to avoid changing the existing MSBuild integ
   PCX and the sprite database.
 - `src/nck.rs`: bounded NCK chunk decoding into aligned indexed sprite rows.
 - `src/nck_draw.rs`: normal and mirrored packed NCK drawing on borrowed RGB16 buffers.
+- `src/surface.rs`: owned CPU RGB565 buffers, clipped color fills and opaque/keyed/mirrored/scaled blits, including overlap-safe self copies.
 - `src/sprite_blend.rs`: keyed RGB565 alpha blending with independent surface pitches.
 - `src/sprite_glow.rs`: keyed lightening, edge glow and overlap modes with pitch-aware neighboring pixels.
 
@@ -54,3 +55,5 @@ same as the last working build. Watch the debugger output for
 Loading screens can also use `t5c_pcx_fit_rgb16`, which preserves aspect ratio
 with a centered crop and fills the logical frame from the native PCX dimensions.
 The original `t5c_pcx_blit_rgb16` API retains its clipping behavior.
+
+The wgpu launch path now provides `NativeRgb565Surface` in place of a DirectDraw device. The compatibility interface (Lock/Unlock, Blt/BltFast, color key, GDI DC and lifetime) keeps existing C++ callers unchanged while Rust owns and copies RGB565 pixels. A surface needing text is promoted lazily to a matching top-down 16-bit GDI DIB. The legacy DirectDraw device remains available through the classic launch or `--t5c-dd-surfaces`; `T5C_RENDERER=wgpu` uses native surfaces by default. The native path logs `native Rust RGB565 surfaces active; DirectDrawCreate skipped`.

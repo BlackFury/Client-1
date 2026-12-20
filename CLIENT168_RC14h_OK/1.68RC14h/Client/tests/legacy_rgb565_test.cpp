@@ -3,6 +3,7 @@
 #include "RustSpriteGlow.h"
 #include "RustSpriteNck.h"
 #include "RustNckDraw.h"
+#include "NativeRgb565Surface.h"
 #include <cassert>
 #include <cstdio>
 
@@ -91,6 +92,69 @@ int main() {
     assert(nckDraw[26] == 0 && nckDraw[27] == 0xf8 && nckDraw[24] == 0xe0 && nckDraw[25] == 0x07 &&
         nckDraw[22] == 0x1f && nckDraw[23] == 0 && nckDraw[28] == 0x5a && nckDraw[30] == 0x5a);
     std::puts("Win32 Rust NCK normal/mirror drawing C ABI passed.");
+
+    // The new software allocation path does not create any DirectDraw object.
+    // Test the same compatibility interface used by the real client.
+    DDSURFACEDESC nativeDesc=desc;
+    nativeDesc.dwWidth=5; nativeDesc.dwHeight=4;
+    LPDIRECTDRAWSURFACE nativeSource=nullptr, nativeDest=nullptr;
+    assert(SUCCEEDED(NativeRgb565Surface::Create(nativeDesc,&nativeSource,nullptr)));
+    assert(SUCCEEDED(NativeRgb565Surface::Create(nativeDesc,&nativeDest,nullptr)));
+    DDPIXELFORMAT nativeFormat={}; nativeFormat.dwSize=sizeof(nativeFormat);
+    assert(SUCCEEDED(nativeSource->GetPixelFormat(&nativeFormat)) && IsGameRgb565(nativeFormat));
+    DDSURFACEDESC ns={}; ns.dwSize=sizeof(ns);
+    assert(SUCCEEDED(nativeSource->Lock(nullptr,&ns,DDLOCK_WAIT,nullptr)));
+    assert(ns.lPitch==12 && ns.dwWidth==5 && ns.dwHeight==4);
+    WORD* nrow=static_cast<WORD*>(ns.lpSurface);
+    assert(nrow[0]==0 && nrow[4]==0);
+    nrow[0]=0xf800; nrow[1]=0x1234; nrow[2]=0x07e0;
+    nrow[3]=0x001f; nrow[4]=0x55aa;
+    assert(SUCCEEDED(nativeSource->Unlock(ns.lpSurface)));
+    DDCOLORKEY nativeKey={0x1234,0x1234};
+    assert(SUCCEEDED(nativeSource->SetColorKey(DDCKEY_SRCBLT,&nativeKey)));
+    DDBLTFX fill={}; fill.dwSize=sizeof(fill); fill.dwFillColor=0x5a5a;
+    assert(SUCCEEDED(nativeDest->Blt(nullptr,nullptr,nullptr,DDBLT_WAIT|DDBLT_COLORFILL,&fill)));
+    RECT sr={0,0,5,1};
+    assert(SUCCEEDED(nativeDest->BltFast(0,0,nativeSource,&sr,DDBLTFAST_WAIT|DDBLTFAST_SRCCOLORKEY)));
+    RECT dr={0,1,5,2};
+    DDBLTFX mirrorFx={}; mirrorFx.dwSize=sizeof(mirrorFx); mirrorFx.dwDDFX=DDBLTFX_MIRRORLEFTRIGHT;
+    assert(SUCCEEDED(nativeDest->Blt(&dr,nativeSource,&sr,DDBLT_WAIT|DDBLT_DDFX,&mirrorFx)));
+    ns={}; ns.dwSize=sizeof(ns);
+    assert(SUCCEEDED(nativeDest->Lock(nullptr,&ns,DDLOCK_WAIT,nullptr)));
+    nrow=static_cast<WORD*>(ns.lpSurface);
+    assert(nrow[0]==0xf800 && nrow[1]==0x5a5a && nrow[2]==0x07e0 && nrow[4]==0x55aa);
+    nrow=reinterpret_cast<WORD*>(static_cast<BYTE*>(ns.lpSurface)+ns.lPitch);
+    assert(nrow[0]==0x55aa && nrow[1]==0x001f && nrow[2]==0x07e0 && nrow[3]==0x1234 && nrow[4]==0xf800);
+    HDC denied=nullptr;
+    assert(FAILED(nativeDest->GetDC(&denied)) && !denied);
+    assert(SUCCEEDED(nativeDest->Unlock(ns.lpSurface)));
+    RECT part={1,0,3,1}, shifted={2,0,4,1};
+    assert(SUCCEEDED(nativeDest->Blt(&shifted,nativeDest,&part,DDBLT_WAIT,nullptr)));
+    // Lazy GDI promotion preserves existing CPU pixels and shares the same DIB.
+    HDC dc=nullptr;
+    assert(SUCCEEDED(nativeDest->GetDC(&dc)) && dc);
+    assert(SetPixelV(dc,4,3,RGB(255,0,0)));
+    assert(SUCCEEDED(nativeDest->ReleaseDC(dc)));
+    ns={}; ns.dwSize=sizeof(ns);
+    assert(SUCCEEDED(nativeDest->Lock(nullptr,&ns,DDLOCK_WAIT,nullptr)));
+    nrow=static_cast<WORD*>(ns.lpSurface);
+    assert(nrow[0]==0xf800 && nrow[2]==0x5a5a && nrow[3]==0x07e0);
+    nrow=reinterpret_cast<WORD*>(static_cast<BYTE*>(ns.lpSurface)+3*ns.lPitch);
+    assert(nrow[4]==0xf800);
+    assert(SUCCEEDED(nativeDest->Unlock(ns.lpSurface)));
+    // Existing direct sprite renderer works on the new Rust/GDI memory as-is.
+    NckDrawParams nativeNckParams={0,2,0,5,0,4,1,0,0,{3,2,3},{11,5,0}};
+    assert(SUCCEEDED(DrawLockedNckRgb16(nativeDest,directNck,sizeof(directNck),nckPalette,nativeNckParams)));
+    RECT lockRect={1,2,4,3};
+    ns={}; ns.dwSize=sizeof(ns);
+    assert(SUCCEEDED(nativeDest->Lock(&lockRect,&ns,DDLOCK_WAIT,nullptr)));
+    assert(ns.dwWidth==3 && ns.dwHeight==1 && ns.lPitch==12);
+    nrow=static_cast<WORD*>(ns.lpSurface);
+    assert(nrow[0]==0xf800 && nrow[1]==0x07e0 && nrow[2]==0x001f);
+    assert(SUCCEEDED(nativeDest->Unlock(ns.lpSurface)));
+    assert(nativeSource->Release()==0);
+    assert(nativeDest->Release()==0);
+    std::puts("Native Rust RGB565 surfaces: allocation, key, mirror, overlap, GDI and NCK without DirectDraw passed.");
 
     // Real allocation and lock test, if the CI runner offers a display driver.
     // The descriptor assertions above always run, even on a headless runner.

@@ -36,6 +36,7 @@ inline bool IsPrimaryDrawBufferOn(){
 class IDirectXDraw {
     private:
         bool rgb565GameSurfaces_;
+        bool nativeGameSurfaces_;
         bool gdiFallbackLogged_;
 
 	public:

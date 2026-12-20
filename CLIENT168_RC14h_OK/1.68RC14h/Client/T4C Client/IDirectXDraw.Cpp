@@ -5,6 +5,7 @@
 #include "IDirectXDraw.h"
 #include "WgpuBridge.h"
 #include "LegacyRgb565Surface.h"
+#include "NativeRgb565Surface.h"
 #include <vector>
 #include "PowerDebug.h"
 #include "LocalString.h"
@@ -63,6 +64,17 @@ private:
 };
 DirectDrawFrameBackend directDrawFrames;
 WgpuBridge wgpuPresentation;
+
+void ConfigureGameWindow(HWND hwnd) {
+   //SetWindowPos(hwnd,NULL,0,0,g_Global.GetDisplayW(),g_Global.GetDisplayH(),SWP_DRAWFRAME); // steph désactivation
+   SetWindowPos(hwnd, NULL, (GetSystemMetrics(SM_CXSCREEN) - g_Global.GetScreenW()) / 2, (GetSystemMetrics(SM_CYSCREEN) - g_Global.GetScreenH()) / 4, g_Global.GetDisplayW(), g_Global.GetDisplayH(), SWP_DRAWFRAME); // steph ajout
+
+   ShowWindow(hwnd,SW_SHOW);
+   RECT ClientRect;
+   GetClientRect(hwnd,&ClientRect);
+   SetWindowPos(hwnd,NULL,0,0,2*g_Global.GetDisplayW()-ClientRect.right,2*g_Global.GetDisplayH()-ClientRect.bottom,SWP_NOMOVE);
+
+}
 
 // DirectDraw is not guaranteed to convert RGB565 to a 32-bit primary surface.
 // If the modern presenter fails, this software path preserves the valid frame
@@ -127,11 +139,13 @@ IDirectXDraw::IDirectXDraw(void) {
 /* Initialize the DirectX Environment.
    */                      
    rgb565GameSurfaces_ = false;
+   nativeGameSurfaces_ = false;
    gdiFallbackLogged_ = false;
    lpddpal = 0;
    lpdd = 0;
    lpFrontBuffer = 0;
    lpBackBuffer = 0;
+   lpClipper = 0;
    DXCompleteInit = FALSE;
 }
 
@@ -148,7 +162,7 @@ LONG CALLBACK HookMessageCallback( int message, WPARAM wParam, LPARAM lParam );
 HRESULT IDirectXDraw::CreateGameSurface(LPDDSURFACEDESC desc,
     LPDIRECTDRAWSURFACE* surface, IUnknown* outer) {
     if (!rgb565GameSurfaces_) return lpdd->CreateSurface(desc, surface, outer);
-    if (!desc || !surface || !lpdd) return E_INVALIDARG;
+    if (!desc || !surface || (!nativeGameSurfaces_ && !lpdd)) return E_INVALIDARG;
 
     // These are exclusively independently allocated offscreen work surfaces.
     // Never force a format on the primary surface or exclusive flip chain.
@@ -157,7 +171,9 @@ HRESULT IDirectXDraw::CreateGameSurface(LPDDSURFACEDESC desc,
     DDSURFACEDESC requested = *desc;
     t5c::render::SetGameRgb565(requested);
     *surface = NULL;
-    HRESULT hr = lpdd->CreateSurface(&requested, surface, outer);
+    HRESULT hr = nativeGameSurfaces_
+        ? t5c::render::NativeRgb565Surface::Create(requested, surface, outer)
+        : lpdd->CreateSurface(&requested, surface, outer);
     if (SUCCEEDED(hr)) {
         DDPIXELFORMAT actual = {};
         actual.dwSize = sizeof(actual);
@@ -186,7 +202,51 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
    Release();
    DXCompleteInit = FALSE;
    rgb565GameSurfaces_ = Custom.gWindowed && t5c::render::ReadLaunchOptions().wgpu;
+   nativeGameSurfaces_ = rgb565GameSurfaces_ && !t5c::render::ReadLaunchOptions().legacySurfaces;
    gdiFallbackLogged_ = false;
+
+   if (nativeGameSurfaces_)
+   {
+      // The wgpu path needs only a Win32 HWND and CPU pixels. In particular,
+      // it must not create a DirectDraw device, primary surface or clipper.
+      ConfigureGameWindow(hwnd);
+      OldScreenX = GetSystemMetrics(SM_CXSCREEN);
+      OldScreenY = GetSystemMetrics(SM_CYSCREEN);
+      HDC desktop = ::GetDC(NULL);
+      OldScreenBPP = desktop ? GetDeviceCaps(desktop, BITSPIXEL) * GetDeviceCaps(desktop, PLANES) : 32;
+      if (desktop) ::ReleaseDC(NULL, desktop);
+
+      DDSURFACEDESC frame = {};
+      frame.dwSize = sizeof(frame);
+      frame.dwFlags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_CKSRCBLT;
+      frame.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN;
+      frame.dwWidth = g_Global.GetDisplayW();
+      frame.dwHeight = g_Global.GetDisplayH();
+      hresult = CreateGameSurface(&frame, &lpBackBuffer, NULL);
+      if (FAILED(hresult)) return hresult;
+      // Both historical accessors target the same game buffer in windowed
+      // mode. Keep two references for the legacy shutdown code.
+      lpFrontBuffer = lpBackBuffer;
+      lpFrontBuffer->AddRef();
+      lpDXPrimarySurface = lpFrontBuffer;
+      lpDXComplexSurface = lpBackBuffer;
+      lpClipper = NULL;
+      ZeroMemory(&ddsd, sizeof(ddsd));
+      ddsd.dwSize = sizeof(ddsd);
+      hresult = lpBackBuffer->GetSurfaceDesc(&ddsd);
+      if (FAILED(hresult) || !t5c::render::IsGameRgb565(ddsd.ddpfPixelFormat)) {
+         Release();
+         return FAILED(hresult) ? hresult : DDERR_INVALIDPIXELFORMAT;
+      }
+      wRMask = 0xf800; wGMask = 0x07e0; wBMask = 0x001f;
+      bRUp = 11; bGUp = 5; bBUp = 0;
+      bRDown = 3; bGDown = 2; bBDown = 3;
+      DXCompleteInit = TRUE;
+      directDrawFrames.Bind(*this);
+      t5c::render::TraceRenderLaunch("surface", "native Rust RGB565 surfaces active; DirectDrawCreate skipped");
+      wgpuPresentation.Start(hwnd, true, g_Global.GetDisplayW(), g_Global.GetDisplayH());
+      return DD_OK;
+   }
    
 
    // Initialize the DirectX Draw Environment.
@@ -237,14 +297,7 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
          return hresult;// Can't set the Cooperative Level.
    }   
    
-   //SetWindowPos(hwnd,NULL,0,0,g_Global.GetDisplayW(),g_Global.GetDisplayH(),SWP_DRAWFRAME); // steph désactivation
-   SetWindowPos(hwnd, NULL, (GetSystemMetrics(SM_CXSCREEN) - g_Global.GetScreenW()) / 2, (GetSystemMetrics(SM_CYSCREEN) - g_Global.GetScreenH()) / 4, g_Global.GetDisplayW(), g_Global.GetDisplayH(), SWP_DRAWFRAME); // steph ajout
-
-   ShowWindow(hwnd,SW_SHOW);
-   RECT ClientRect; 
-   GetClientRect(hwnd,&ClientRect);
-   SetWindowPos(hwnd,NULL,0,0,2*g_Global.GetDisplayW()-ClientRect.right,2*g_Global.GetDisplayH()-ClientRect.bottom,SWP_NOMOVE);
-
+   ConfigureGameWindow(hwnd);
 
    if (Custom.gWindowed)
    {
@@ -567,7 +620,7 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
 }
 
 void IDirectXDraw::RestoreDisplayMode(void) {
-	if (DXCompleteInit)
+	if (DXCompleteInit && lpdd)
 		lpdd->RestoreDisplayMode();
 }
 
@@ -579,7 +632,9 @@ void IDirectXDraw::Release(void) {
    directDrawFrames.Unbind(*this);
    wgpuPresentation.Stop();
    rgb565GameSurfaces_ = false;
+   nativeGameSurfaces_ = false;
    gdiFallbackLogged_ = false;
+   DXCompleteInit = FALSE;
 /* Close the DirectX Draw Environment.
  */                      
 	if (lpBackBuffer/* && g_App.isFocus() */) { //BLBL Freeze test
@@ -1181,6 +1236,7 @@ void DXDErrorHandle(HRESULT hresult, char *Method) {
 }*/
 
 void DXDSetView(void) {
+	if (!lpDXDirectDraw || !lpDXDirectDraw->lpdd) return; // Native wgpu has no display mode to restore.
 	if (Custom.gWindowed)
 	{
 	   DXDErrorHandle(lpDXDirectDraw->lpdd->SetCooperativeLevel(siGethWnd(), DDSCL_NORMAL), "SetCooperative"); 
@@ -1394,6 +1450,18 @@ void IDirectXDraw::ReleaseFDC( HDC x ){
 void IDirectXDraw::Flip()
 {
    if (Custom.gWindowed && wgpuPresentation.TryPresent(siGethWnd(), lpDXComplexSurface)) return;
+   if (nativeGameSurfaces_)
+   {
+      // A software fallback never passes our in-process surfaces to a real
+      // DirectDraw object. It uses the same RGB565 pixels as wgpu.
+      const bool ok = PresentRgb565WithGdi(siGethWnd(), lpDXComplexSurface);
+      if (!gdiFallbackLogged_) {
+         t5c::render::TraceRenderLaunch("surface", ok ?
+             "native RGB565 GDI fallback active" : "native RGB565 GDI presentation failed");
+         gdiFallbackLogged_ = true;
+      }
+      return;
+   }
    if (Custom.gWindowed)
    {
       RECT rcRectDest;
