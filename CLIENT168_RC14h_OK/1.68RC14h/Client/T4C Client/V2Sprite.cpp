@@ -1,6 +1,7 @@
 #include "pch.h"
 #include <windows.h>
 #include "RustSpriteBlend.h"
+#include "RustSpriteGlow.h"
 #pragma warning( disable : 4786 )
 #include "V2Sprite.h"
 #include "WarningBox.h"
@@ -889,9 +890,13 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
          DDBltFx.dwSize = sizeof(DDBltFx);
          DDBltFx.dwDDFX = DDBLTFX_MIRRORLEFTRIGHT;
          
-         lpNewSurface->Blt(NULL, lpSpriteSurface, NULL, DDBLT_WAIT | DDBLT_DDFX, &DDBltFx);
-         
+         const HRESULT mirrored = lpNewSurface->Blt(NULL, lpSpriteSurface, NULL, DDBLT_WAIT | DDBLT_DDFX, &DDBltFx);
+
          delete lpddColorKey;
+         if (FAILED(mirrored)) {
+             lpNewSurface->Release();
+             return mirrored;
+         }
          
          for (int i = 0; i < 4; i++) 
          {
@@ -959,9 +964,13 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
          DDBltFx.dwSize = sizeof(DDBltFx);
          DDBltFx.dwDDFX = DDBLTFX_MIRRORLEFTRIGHT;
          
-         lpNewSurface->Blt(NULL, lpSpriteSurface, NULL, DDBLT_WAIT | DDBLT_DDFX, &DDBltFx);
-         
+         const HRESULT mirrored = lpNewSurface->Blt(NULL, lpSpriteSurface, NULL, DDBLT_WAIT | DDBLT_DDFX, &DDBltFx);
+
          delete lpddColorKey;
+         if (FAILED(mirrored)) {
+             lpNewSurface->Release();
+             return mirrored;
+         }
          
          if (Format < 0) 
          {
@@ -1002,19 +1011,14 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                destRectTmp.right  = destRect.right -destRect.left;
                destRectTmp.bottom = destRect.bottom-destRect.top;
                //lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT);
-               lpNewSurface->Blt(NULL, ToBlit,&destRect, DDBLT_WAIT | DDBLT_DDFX, &DDBltFx);
-               // COntient la zone du back en dessous du sprite a blitter en alpha...
-               
-               DDCOLORKEY ddColorKey;
-               lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-               
-               // si on clip la surface a dessiner...
-               if(!m_lpV2SpriteInfo->Header.ushTransparency)
-                  ddColorKey.dwColorSpaceLowValue = 65535;
-               
-               TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, ddColorKey.dwColorSpaceLowValue,16,0);
-               //ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
-               ToBlit->Blt(&destRect, lpNewSurface, &destRectTmp, DDBLT_WAIT | DDBLT_DDFX, &DDBltFx);
+               // Glow reads the background: do not use an uninitialized work surface.
+               DDCOLORKEY glowKey = {};
+               glowKey.dwColorSpaceLowValue = 65535;
+               const bool glowDrawn = SUCCEEDED(lpNewSurface->Blt(NULL, ToBlit,&destRect, DDBLT_WAIT | DDBLT_DDFX, &DDBltFx)) &&
+                  (!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &glowKey))) &&
+                  SUCCEEDED(TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, glowKey.dwColorSpaceLowValue,16,0));
+               if (glowDrawn)
+                  ToBlit->Blt(&destRect, lpNewSurface, &destRectTmp, DDBLT_WAIT | DDBLT_DDFX, &DDBltFx);
                lpNewSurface->Release();
             }
          }
@@ -1039,17 +1043,17 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                destRectTmp.top    = 0;
                destRectTmp.right  = destRect.right -destRect.left;
                destRectTmp.bottom = destRect.bottom-destRect.top;
-               lpNewSurface2->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT);
-               // COntient la zone du back en dessous du sprite a blitter en alpha...
-            
-               DDCOLORKEY ddColorKey2;
-               lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey2); 
-            
-               TransAlphaGlow(lpNewSurface,lpNewSurface2,0,0,0,0, sourceRect, ddColorKey2.dwColorSpaceLowValue,16,2);
-               ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface2, &destRectTmp, DDBLTFAST_WAIT);
+               // Glow reads the background: do not use an uninitialized work surface.
+               DDCOLORKEY glowKey = {};
+               glowKey.dwColorSpaceLowValue = 65535;
+               const bool glowDrawn = SUCCEEDED(lpNewSurface2->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT)) &&
+                  (!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &glowKey))) &&
+                  SUCCEEDED(TransAlphaGlow(lpNewSurface,lpNewSurface2,0,0,0,0, sourceRect, glowKey.dwColorSpaceLowValue,16,2));
+               if (glowDrawn)
+                  ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface2, &destRectTmp, DDBLTFAST_WAIT);
 
                //////////////////////////
-               if(boOutline)
+               if(glowDrawn && boOutline)
                {
                   DDSURFACEDESC ddsd;
                   DDSURFACEDESC ddsd2;
@@ -1098,7 +1102,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                         q += ddsd2.lPitch>>1; 
                      }
                   
-                     lpSpriteSurface->Unlock(ddsd.lpSurface);
+                     lpNewSurface->Unlock(ddsd.lpSurface);
                      ToBlit->Unlock(ddsd2.lpSurface);
                   }
                }
@@ -1300,18 +1304,14 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                      destRectTmp.top    = 0;
                      destRectTmp.right  = destRect.right -destRect.left;
                      destRectTmp.bottom = destRect.bottom-destRect.top;
-                     lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT);
-                     // COntient la zone du back en dessous du sprite a blitter en alpha...
-
-                     DDCOLORKEY ddColorKey;
-                     lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-
-                     // si on clip la surface a dessiner...
-                     if(!m_lpV2SpriteInfo->Header.ushTransparency)
-                        ddColorKey.dwColorSpaceLowValue = 65535;
-
-                     TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, ddColorKey.dwColorSpaceLowValue,16,0);
-                     ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                     // Glow reads the background: do not use an uninitialized work surface.
+                     DDCOLORKEY glowKey = {};
+                     glowKey.dwColorSpaceLowValue = 65535;
+                     const bool glowDrawn = SUCCEEDED(lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT)) &&
+                        (!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &glowKey))) &&
+                        SUCCEEDED(TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, glowKey.dwColorSpaceLowValue,16,0));
+                     if (glowDrawn)
+                        ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
                      lpNewSurface->Release();
                   }
                }
@@ -1338,18 +1338,14 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                      destRectTmp.top    = 0;
                      destRectTmp.right  = destRect.right -destRect.left;
                      destRectTmp.bottom = destRect.bottom-destRect.top;
-                     lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT);
-                     // COntient la zone du back en dessous du sprite a blitter en alpha...
-
-                     DDCOLORKEY ddColorKey;
-                     lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-
-                     // si on clip la surface a dessiner...
-                     if(!m_lpV2SpriteInfo->Header.ushTransparency)
-                        ddColorKey.dwColorSpaceLowValue = 65535;
-
-                     TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, ddColorKey.dwColorSpaceLowValue,16,0);
-                     ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                     // Glow reads the background: do not use an uninitialized work surface.
+                     DDCOLORKEY glowKey = {};
+                     glowKey.dwColorSpaceLowValue = 65535;
+                     const bool glowDrawn = SUCCEEDED(lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT)) &&
+                        (!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &glowKey))) &&
+                        SUCCEEDED(TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, glowKey.dwColorSpaceLowValue,16,0));
+                     if (glowDrawn)
+                        ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
                      lpNewSurface->Release();
                   }
                }
@@ -1375,19 +1371,16 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                      destRectTmp.top    = 0;
                      destRectTmp.right  = destRect.right -destRect.left;
                      destRectTmp.bottom = destRect.bottom-destRect.top;
-                     lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT);
-                     // COntient la zone du back en dessous du sprite a blitter en alpha...
+                     // Glow reads the background: do not use an uninitialized work surface.
+                     DDCOLORKEY glowKey = {};
+                     glowKey.dwColorSpaceLowValue = 65535;
+                     const bool glowDrawn = SUCCEEDED(lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT)) &&
+                        (!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &glowKey))) &&
+                        SUCCEEDED(TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, glowKey.dwColorSpaceLowValue,16,2));
+                     if (glowDrawn)
+                        ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
 
-                     DDCOLORKEY ddColorKey;
-                     lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-
-                     // si on clip la surface a dessiner...
-                     if(!m_lpV2SpriteInfo->Header.ushTransparency)
-                        ddColorKey.dwColorSpaceLowValue = 65535;
-                     TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, ddColorKey.dwColorSpaceLowValue,16,2);
-                     ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
-
-                     if(boOutline)
+                     if(glowDrawn && boOutline)
                      {
                         DDSURFACEDESC ddsd;
                         DDSURFACEDESC ddsd2;
@@ -1465,20 +1458,14 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                      destRectTmp.top    = 0;
                      destRectTmp.right  = destRect.right -destRect.left;
                      destRectTmp.bottom = destRect.bottom-destRect.top;
-                     lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT);
-                     // COntient la zone du back en dessous du sprite a blitter en alpha...
-
-                     DDCOLORKEY ddColorKey;
-                     lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-                     DDCOLORKEY ddColorKey2;
-                     ddColorKey2.dwColorSpaceLowValue = 0;
-                     
-                     // si on clip la surface a dessiner...
-                     if(!m_lpV2SpriteInfo->Header.ushTransparency)
-                        ddColorKey.dwColorSpaceLowValue = 65535;
-                     
-                     TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, ddColorKey.dwColorSpaceLowValue,16,2,OVERLAP);
-                     ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                     // Glow reads the background: do not use an uninitialized work surface.
+                     DDCOLORKEY glowKey = {};
+                     glowKey.dwColorSpaceLowValue = 65535;
+                     const bool glowDrawn = SUCCEEDED(lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT)) &&
+                        (!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &glowKey))) &&
+                        SUCCEEDED(TransAlphaGlow(m_lpV2SpriteInfo->Data.lpDDSurface,lpNewSurface,0,0,0,0, sourceRect, glowKey.dwColorSpaceLowValue,16,2,OVERLAP));
+                     if (glowDrawn)
+                        ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
 
                      lpNewSurface->Release();
                   }
@@ -2629,235 +2616,16 @@ HRESULT CV2Sprite::TransAlphaImproved(LPDIRECTDRAWSURFACE src, LPDIRECTDRAWSURFA
 
 HRESULT CV2Sprite::TransAlphaGlow(LPDIRECTDRAWSURFACE src, LPDIRECTDRAWSURFACE dest,LONG lDestX, LONG lDestY,LONG lDestW,LONG lDestH, RECT srcRect, DWORD ColorKey, WORD BPP,int dwDiv,DWORD ColorKey2)
 {
-   int register i,j;
-   int height,width;
-   BYTE* lpSprite;
-   WORD* lpSpriteBase;
-   BYTE* lpDest;
-   WORD dPitch, SpritePitch;
-   DWORD sColorKey;
-   DWORD sTemp,dTemp;
-   DWORD sr,sg,sb,dr,dg,db;
-   WORD sbuf,dbuf;
-   WORD   wRed,wGreen,wBlue;
-   DDSURFACEDESC srcDDSD, destDDSD;
-   BYTE   bRDown = lpDXDirectDraw->bRDown;
-   BYTE   bGDown = lpDXDirectDraw->bGDown;
-   BYTE   bBDown = lpDXDirectDraw->bBDown;
-   BYTE   bRUp = lpDXDirectDraw->bRUp;
-   BYTE   bGUp = lpDXDirectDraw->bGUp;
-   BYTE   bBUp = lpDXDirectDraw->bBUp;
-
-   WORD   bR,bG,bB;
-
-    
-   // Set height and width of SPRITE
-   height = srcRect.bottom - srcRect.top;
-   width = srcRect.right - srcRect.left; 
-   
-   // Lock down both surfaces for read and write
-   ZeroMemory(&srcDDSD, sizeof(srcDDSD));
-   srcDDSD.dwSize = sizeof(srcDDSD);
-	src->Lock(NULL, &srcDDSD, DDLOCK_WAIT, NULL);
-    
-	ZeroMemory(&destDDSD, sizeof(destDDSD));
-   destDDSD.dwSize = sizeof(destDDSD);
-   dest->Lock(NULL, &destDDSD, DDLOCK_WAIT, NULL);
-   
-   // Get the color key for sprite surface
-   sColorKey = ColorKey;
-   
-   // Set the pitch for both surfaces
-   SpritePitch = (WORD)srcDDSD.lPitch;
-   dPitch      = (WORD)destDDSD.lPitch;
-   
-   // Initialize the pointers to the upper left hand corner of surface
-   lpSprite = (BYTE*)srcDDSD.lpSurface;
-   lpDest   = (BYTE*)destDDSD.lpSurface;
-
-   lpSpriteBase = (WORD*)srcDDSD.lpSurface;
-   
-      
-   switch(BPP)
-   {
-      case 16:
-      
-         // Initialize the pointers to the first pixel in the rectangle
-         lpSprite += (srcRect.top * SpritePitch) + (srcRect.left * 2);
-         lpDest   += (lDestY * dPitch) + (lDestX * 2);
-      
-         // Set the horizontal padding
-         sbuf = (WORD)(SpritePitch - (2 * width));
-         dbuf = (WORD)(dPitch - (2 * width));
-
-         DWORD RBM, GBM, BBM;
-         RBM = lpDXDirectDraw->ddsd.ddpfPixelFormat.dwRBitMask;
-         GBM = lpDXDirectDraw->ddsd.ddpfPixelFormat.dwGBitMask;
-         BBM = lpDXDirectDraw->ddsd.ddpfPixelFormat.dwBBitMask;
-      
-         if(dwDiv >0)
-         {
-            int xx = srcRect.left;
-            int yy = srcRect.top;
-            int dwStat = 0;
-            bool bBlend = false;
-
-            i = height;
-            do
-            {
-               j = width;
-               xx = srcRect.left;
-               do
-               {
-                  sTemp = *((WORD*)lpSprite);
-                  if (sTemp != ColorKey)
-                  {
-                     if(xx >1 && (DWORD)xx<srcDDSD.dwWidth-2 && yy>1 && (DWORD)yy<srcDDSD.dwHeight-2)
-                     {
-                        bBlend = isNeedGlow(lpSpriteBase,srcDDSD.dwWidth,srcDDSD.dwHeight,xx,yy,(USHORT)ColorKey,dwDiv);
-                     }
-                     else
-                        bBlend = true; // on ets sur le bord de l<images...
-
-                     dTemp = *((WORD*)lpDest);
-
-                     sr =((sTemp & RBM) * 255) / RBM;
-                     sg =((sTemp & GBM) * 255) / GBM;
-                     sb =((sTemp & BBM) * 255) / BBM;
-
-                     dr =((dTemp & RBM) * 255) / RBM;
-                     dg =((dTemp & GBM) * 255) / GBM;
-                     db =((dTemp & BBM) * 255) / BBM;
-
-                     
-                     if( bBlend)
-                     {
-                        if(ColorKey2)
-                        {
-                           bR = (WORD)sr;
-                           bG = (WORD)sg;
-                           bB = (WORD)sb;
-                        }
-                        else
-                        {
-                           bR = (WORD)(dr+(sr/3));
-                           bG = (WORD)(dg+(sg/3));
-                           bB = (WORD)(db+(sb/3));
-                           if(bR >255)
-                              bR = 255;
-                           if(bG >255)
-                              bG = 255;
-                           if(bB >255)
-                              bB = 255;
-                        }
-
-                     }
-                     else
-                     {
-                         bR = (WORD)sr;
-                         bG = (WORD)sg;
-                         bB = (WORD)sb;
-                     }
-
-                     wRed   = bR>>bRDown;
-                     wGreen = bG>>bGDown;
-                     wBlue  = bB>>bBDown;
-                     *((WORD*)lpDest) = (wRed<<bRUp)+(wGreen<<bGUp)+(wBlue<<bBUp);
-
-                  }
-                  lpDest    += 2;
-                  lpSprite  += 2;
-                  xx++;
-               }while (--j > 0);
-               lpDest   += dbuf;
-               lpSprite += sbuf;
-               yy++;
-            }while (--i > 0);
-         }
-         else
-         {
-            i = height;
-            do
-            {
-               j = width;
-               do
-               {
-                  sTemp = *((WORD*)lpSprite);
-                  if (sTemp != ColorKey)
-                  {
-                     dTemp = *((WORD*)lpDest);
-
-                     sr =((sTemp & RBM) * 255) / RBM;
-                     sg =((sTemp & GBM) * 255) / GBM;
-                     sb =((sTemp & BBM) * 255) / BBM;
-
-                     dr =((dTemp & RBM) * 255) / RBM;
-                     dg =((dTemp & GBM) * 255) / GBM;
-                     db =((dTemp & BBM) * 255) / BBM;
-
-                     {           
-                        if(sr > dr)
-                           bR = (WORD)sr;
-                        else
-                           bR = (WORD)dr;
-                        
-                        if(sg > dg)
-                           bG = (WORD)sg;
-                        else
-                           bG = (WORD)dg;
-                        
-                        if(sb > db)
-                           bB = (WORD)sb;
-                        else
-                           bB = (WORD)db;
-                     }
-
-                     wRed   = bR>>bRDown;
-                     wGreen = bG>>bGDown;
-                     wBlue  = bB>>bBDown;
-                     *((WORD*)lpDest) = (wRed<<bRUp)+(wGreen<<bGUp)+(wBlue<<bBUp);
-                  }
-                  lpDest    += 2;
-                  lpSprite  += 2;
-               }while (--j > 0);
-               
-               lpDest   += dbuf;
-               lpSprite += sbuf;
-            }while (--i > 0);
-         }
-      break;
-
-	} // End RGB Format switch statement
-	src->Unlock(NULL);
-	dest->Unlock(NULL);
-
-	return DD_OK;
+   const DDPIXELFORMAT& format = lpDXDirectDraw->ddsd.ddpfPixelFormat;
+   const SpriteGlowChannels channels = {
+       {static_cast<unsigned int>(format.dwRBitMask), static_cast<unsigned int>(format.dwGBitMask),
+        static_cast<unsigned int>(format.dwBBitMask)},
+       {lpDXDirectDraw->bRDown, lpDXDirectDraw->bGDown, lpDXDirectDraw->bBDown},
+       {lpDXDirectDraw->bRUp, lpDXDirectDraw->bGUp, lpDXDirectDraw->bBUp}
+   };
+   return t5c::render::GlowLockedSpriteRgb16(src, dest, lDestX, lDestY, srcRect,
+       ColorKey, BPP, dwDiv, ColorKey2, channels);
 }
-
-
-bool CV2Sprite::isNeedGlow(WORD *pchSource,int dwW,int dwH,int dwX,int dwY,WORD wColorKey,int Range)
-{
-   if(dwX < 2 || dwX>=dwW-2 || dwY <2 || dwY >=dwH-2)
-      return true;
-
-   WORD *pWTmp;
-   for(int y=0;y<Range*2+1;y++)
-   {
-      pWTmp = pchSource + ((((dwY-Range)+y)*dwW)+(dwX-Range));
-      for(int x=0;x<Range*2+1;x++)
-      {
-         if(y != Range && x != Range)
-         {
-            if(pWTmp[x] == wColorKey)
-               return true;
-         }
-      }
-   }
-   return false;
-}
-
-
-
 
 
 //////////////////////////////////////////////////////////////////////////////////////////

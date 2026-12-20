@@ -115,11 +115,7 @@ public:
    HRESULT TransAlphaImproved(LPDIRECTDRAWSURFACE src, LPDIRECTDRAWSURFACE dest,LONG lDestX, LONG lDestY,LONG lDestW,LONG lDestH, RECT srcRect, WORD ALPHA, DWORD ColorKey, WORD BPP);
 
    HRESULT TransAlphaGlow    (LPDIRECTDRAWSURFACE src, LPDIRECTDRAWSURFACE dest,LONG lDestX, LONG lDestY,LONG lDestW,LONG lDestH, RECT srcRect, DWORD ColorKey, WORD BPP,int dwDiv,DWORD ColorKey2 = 0);
-   bool    isNeedGlow(WORD *pchSource,int dwW,int dwH,int dwX,int dwY,WORD wColorKey,int Range);
 
-   
-
-   
 public:
    std::string    m_strName;
    LPV2SPRITEINFO m_lpV2SpriteInfo;

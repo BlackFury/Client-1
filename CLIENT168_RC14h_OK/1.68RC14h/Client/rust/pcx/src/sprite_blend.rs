@@ -39,7 +39,7 @@ fn blend_row(source: &[u8], dest: &mut [u8], alpha: u32, color_key: u32) {
     }
 }
 
-fn disjoint(source: usize, source_len: usize, dest: usize, dest_len: usize) -> bool {
+pub(super) fn disjoint(source: usize, source_len: usize, dest: usize, dest_len: usize) -> bool {
     match (source.checked_add(source_len), dest.checked_add(dest_len)) {
         (Some(source_end), Some(dest_end)) => source_end <= dest || dest_end <= source,
         _ => false,

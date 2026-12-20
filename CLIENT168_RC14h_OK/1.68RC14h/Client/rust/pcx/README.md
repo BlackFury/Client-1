@@ -7,6 +7,7 @@ The crate name/path stays unchanged to avoid changing the existing MSBuild integ
 - `src/indexed.rs`: generic indexed-pixel conversion and bounds checks shared by
   PCX and the sprite database.
 - `src/sprite_blend.rs`: keyed RGB565 alpha blending with independent surface pitches.
+- `src/sprite_glow.rs`: keyed lightening, edge glow and overlap modes with pitch-aware neighboring pixels.
 
 The sprite integration is in `CV2Database::LoadSprite_DD` and
 `CV2Database::LoadSpriteUnpack_DD`. The latter receives the real decoded buffer
@@ -17,8 +18,12 @@ now call Rust through RustSpriteBlend.h. The adapter validates clipped bounds an
 uses paired surface locks; tests compare the old unsigned packed-pixel
 calculation across all alpha values and cover single-pixel widths and pitch.
 The first successful client call is recorded as `Rust RGB565 alpha blend active`
-in T5C-render.log. Other packed sprite drawing paths, glow, and the network
-protocol are unchanged.
+in T5C-render.log. The glow path (CV2Sprite::TransAlphaGlow) now also calls Rust through
+RustSpriteGlow.h. It preserves the legacy RGB16 color masks, shifts and
+diagonal-neighbor test, but respects the locked source pitch and clips
+neighborhoods safely. The first call is logged as `Rust RGB16 sprite glow active`.
+Other packed sprite drawing paths, outline filters and the network protocol
+are unchanged.
 
 Run the unit tests with:
 

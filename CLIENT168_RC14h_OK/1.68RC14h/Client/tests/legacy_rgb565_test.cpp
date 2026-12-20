@@ -1,5 +1,6 @@
 #include "LegacyRgb565Surface.h"
 #include "RustSpriteBlend.h"
+#include "RustSpriteGlow.h"
 #include <cassert>
 #include <cstdio>
 
@@ -48,6 +49,12 @@ int main() {
     assert(!SpriteRegion(regionDesc, 2, 1, 2, 2, start, span));
     assert(!SpriteRegion(regionDesc, -1, 1, 2, 2, start, span));
     std::puts("Win32 Rust sprite C ABI and clipped region contract passed.");
+    const SpriteGlowChannels channels = {{0xf800, 0x07e0, 0x001f}, {3, 2, 3}, {11, 5, 0}};
+    unsigned char glowAbi[] = {224, 7, 0x5a, 0x5a};
+    assert(t5c_sprite_glow_rgb16(pixels, 4, 4, 2, 1, 0, 0, 1, 1,
+        glowAbi, 2, 4, 0, 0, 0, &channels) == 1);
+    assert(glowAbi[0] == 224 && glowAbi[1] == 255 && glowAbi[2] == 0x5a && glowAbi[3] == 0x5a);
+    std::puts("Win32 Rust sprite glow C ABI passed.");
 
     // Real allocation and lock test, if the CI runner offers a display driver.
     // The descriptor assertions above always run, even on a headless runner.
@@ -128,6 +135,45 @@ int main() {
         row[5] == 0x000f && row[6] == 0x7800 && row[7] == 0x55aa);
     assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
     std::puts("DirectDraw surfaces -> C++ lock/clip adapter -> Rust alpha blend passed.");
+
+    // Initialize every visible source pixel; the edge lookup is allowed to
+    // inspect neighbors outside the clipped rectangle, but never row padding.
+    locked = {};
+    locked.dwSize = sizeof(locked);
+    assert(SUCCEEDED(surface->Lock(NULL, &locked, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL)));
+    for (DWORD y = 0; y < locked.dwHeight; ++y) {
+        row = reinterpret_cast<WORD*>(static_cast<unsigned char*>(locked.lpSurface) + y * locked.lPitch);
+        for (DWORD x = 0; x < locked.dwWidth; ++x) row[x] = 0xf800;
+        if (y == 1) row[1] = 0;
+    }
+    assert(SUCCEEDED(surface->Unlock(locked.lpSurface)));
+    locked = {};
+    locked.dwSize = sizeof(locked);
+    assert(SUCCEEDED(other->Lock(NULL, &locked, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL)));
+    row = reinterpret_cast<WORD*>(static_cast<unsigned char*>(locked.lpSurface) + 3 * locked.lPitch);
+    row[6] = 0x55aa;
+    row[7] = 0x07e0;
+    row[8] = 0x001f;
+    row[9] = 0x001f;
+    row[10] = 0x1234;
+    row[11] = 0x55aa;
+    assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
+    RECT glowRect = {3, 3, 4, 4};
+    assert(SUCCEEDED(GlowLockedSpriteRgb16(surface, other, 7, 3, glowRect, 0, 16, 0, 0, channels)));
+    assert(SUCCEEDED(GlowLockedSpriteRgb16(surface, other, 8, 3, glowRect, 0, 16, 2, 0, channels)));
+    assert(SUCCEEDED(GlowLockedSpriteRgb16(surface, other, 9, 3, glowRect, 0, 16, 2, 1, channels)));
+    RECT transparent = {1, 1, 2, 2};
+    assert(SUCCEEDED(GlowLockedSpriteRgb16(surface, other, 10, 3, transparent, 0, 16, 2, 0, channels)));
+    RECT outside = {19, 0, 20, 1};
+    assert(FAILED(GlowLockedSpriteRgb16(surface, other, 10, 3, outside, 0, 16, 2, 0, channels)));
+    locked = {};
+    locked.dwSize = sizeof(locked);
+    assert(SUCCEEDED(other->Lock(NULL, &locked, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL)));
+    row = reinterpret_cast<WORD*>(static_cast<unsigned char*>(locked.lpSurface) + 3 * locked.lPitch);
+    assert(row[6] == 0x55aa && row[7] == 0xffe0 && row[8] == 0x501f &&
+        row[9] == 0xf800 && row[10] == 0x1234 && row[11] == 0x55aa);
+    assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
+    std::puts("DirectDraw surfaces -> C++ lock/clip adapter -> Rust glow passed.");
     other->Release();
     surface->Release();
     dd->Release();
