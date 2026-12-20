@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "RenderBackend.h"
 #pragma warning( disable : 4291 )
 
 #define uMinus(a, b) (b > a ? (0) : (a - b))
@@ -1058,10 +1059,7 @@ void TFCSocket::MainThread(void) {
             IDirectXImage diLoading;
             try 
             {
-               // Load.PCX for 800 and 1024
-               char strLOADName[20];
-               sprintf(strLOADName,"%d.PCX", g_Global.GetScreenH()); // steph LOAD retiré // steph H ScreenH au lieu de ScreenW
-               if (diLoading.LoadImage(strLOADName,g_Global.GetScreenW(),g_Global.GetScreenH())) 
+               if (diLoading.LoadScreenImage(g_Global.GetScreenW(), g_Global.GetScreenH())) 
                {
                   DXDClear();
                   DXDBlt(diLoading);
@@ -1959,7 +1957,34 @@ void TFCSocket::MenuThread(void)
       if (TFC_State >= TFC_INTRODUCTION ) 
       {
          DXDClear();
-         Intro[dwDisplayIndex].DrawSpriteN(0, 0, &vsffx2);
+         // Missing animation frames must not flash black when a different
+         // height is used. Retain the first available background if needed.
+         int backgroundIndex = dwDisplayIndex;
+         if (!Intro[backgroundIndex].m_lpV2SpriteInfo) {
+             for (int i = 0; i < NM_CONNECT_SCREEN_NBR_BACK_ANIM; ++i) {
+                 if (Intro[i].m_lpV2SpriteInfo) { backgroundIndex = i; break; }
+             }
+         }
+         CV2Sprite& background = Intro[backgroundIndex];
+         const auto* info = background.m_lpV2SpriteInfo;
+         // Backgrounds from another logical height are center-cropped. The
+         // game's sprite, text and cursor coordinates remain unchanged.
+         if (info && info->Header.dwCompType == COMP_DD && info->Data.lpDDSurface &&
+             (info->Header.dwWidth != g_Global.GetScreenW() || info->Header.dwHeight != g_Global.GetScreenH()))
+         {
+             const auto crop = t5c::render::CoverCrop(info->Header.dwWidth, info->Header.dwHeight,
+                 g_Global.GetScreenW(), g_Global.GetScreenH());
+             RECT source = {crop.left, crop.top, crop.right, crop.bottom};
+             RECT destination = {0, 0, g_Global.GetScreenW(), g_Global.GetScreenH()};
+             LPDIRECTDRAWSURFACE target = lpDXDirectDraw->GetBackBufferDirect();
+             if (target && crop.right > crop.left && crop.bottom > crop.top) {
+                 const DWORD flags = DDBLT_WAIT | (info->Header.ushTransparency ? DDBLT_KEYSRC : 0);
+                 if (FAILED(target->Blt(&destination, info->Data.lpDDSurface, &source, flags, NULL)))
+                     background.DrawSpriteN(0, 0, &vsffx2);
+             }
+         }
+         else if (info)
+             background.DrawSpriteN(0, 0, &vsffx2);
          
          if(TFC_State != TFC_INTRODUCTION && TFC_State != TFC_VIEW_CREDITS )
          {

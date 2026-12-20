@@ -10,6 +10,7 @@ using namespace t5c::render;
 
 namespace {
 int calls = 0;
+int fitCalls = 0;
 bool decodeSucceeds = true;
 
 struct FakeFrame final : FrameBackend {
@@ -68,6 +69,14 @@ extern "C" int T5C_RUST_CALL t5c_pcx_blit_rgb16(
     return 1;
 }
 
+extern "C" int T5C_RUST_CALL t5c_pcx_fit_rgb16(
+    const unsigned char* input, std::size_t inputSize, unsigned char* output,
+    std::size_t outputSize, std::size_t width, std::size_t height, std::size_t pitch,
+    unsigned short red, unsigned short green, unsigned short blue) {
+    ++fitCalls;
+    return t5c_pcx_blit_rgb16(input, inputSize, output, outputSize, width, height, pitch, red, green, blue);
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
     const auto rgb565 = Rgb565Format();
@@ -104,6 +113,24 @@ int main(int argc, char** argv) {
     frame = BorderlessFrameSize({1024, 768}, 0, 0);
     assert(frame.width == 1024 && frame.height == 768);
     std::puts("Modern launch mode and borderless resolution contracts passed.");
+    int trials = 0;
+    assert(LoadBackgroundVariant(720, [&](int h) { ++trials; return h == 800; }) == 800);
+    assert(trials == 2);
+    trials = 0;
+    assert(LoadBackgroundVariant(800, [&](int h) { ++trials; return h == 800; }) == 800);
+    assert(trials == 1);
+    trials = 0;
+    assert(LoadBackgroundVariant(720, [&](int) { ++trials; return false; }) == 0);
+    assert(trials == 5); // preferred never tried twice
+    auto crop = CoverCrop(1280, 800, 1280, 720);
+    assert(crop.left == 0 && crop.top == 40 && crop.right == 1280 && crop.bottom == 760);
+    crop = CoverCrop(1024, 768, 1280, 720);
+    assert(crop.left == 0 && crop.top == 96 && crop.right == 1024 && crop.bottom == 672);
+    crop = CoverCrop(1920, 1080, 1280, 800);
+    assert(crop.left == 96 && crop.top == 0 && crop.right == 1824 && crop.bottom == 1080);
+    crop = CoverCrop(0, 800, 1280, 720);
+    assert(crop.right == 0 && crop.bottom == 0);
+    std::puts("Background fallback and centered crop contracts passed.");
     const auto compact = HudMath::CharacterSheet(576, 368);
     assert(!compact.extended && compact.width == 576 && compact.height == 368);
     assert(compact.titleX == 237 && compact.xpLabelY == 281 && compact.xpValueY == 301);
@@ -186,8 +213,13 @@ int main(int argc, char** argv) {
     assert(!loader.LoadPcxImage(argv[1], -1, 2, target));
     assert(calls == 3 && target.uploadCount == 2);
     target.describeSucceeds = true;
+    target.uploadSucceeds = true;
+    target.layout.bitsPerPixel = 16;
+    decodeSucceeds = true;
+    assert(loader.LoadPcxImage(argv[1], 2, 2, target, true));
+    assert(fitCalls == 1 && calls == 4 && target.uploadCount == 3);
     assert(std::remove(argv[1]) == 0);
-    assert(!loader.LoadPcxImage(argv[1], 2, 2, target));
-    assert(calls == 3 && target.uploadCount == 2);
+    assert(!loader.LoadPcxImage(argv[1], 2, 2, target, true));
+    assert(fitCalls == 1 && calls == 4 && target.uploadCount == 3);
     std::puts("Portable rendering contracts passed.");
 }

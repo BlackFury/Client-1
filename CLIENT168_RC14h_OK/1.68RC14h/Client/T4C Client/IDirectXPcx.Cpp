@@ -21,8 +21,14 @@ extern "C" int T5C_RUST_CALL t5c_pcx_blit_rgb16(
     std::size_t width, std::size_t height, std::size_t pitch,
     unsigned short red, unsigned short green, unsigned short blue);
 
+extern "C" int T5C_RUST_CALL t5c_pcx_fit_rgb16(
+    const unsigned char* input, std::size_t inputSize,
+    unsigned char* output, std::size_t outputSize,
+    std::size_t width, std::size_t height, std::size_t pitch,
+    unsigned short red, unsigned short green, unsigned short blue);
+
 bool IDirectXPcx::LoadPcxImage(const char* filename, int width, int height,
-                              t5c::render::ImageTarget& target)
+                              t5c::render::ImageTarget& target, bool fitBackground)
 {
     if (!filename || width <= 0 || height <= 0 || width > 4096 || height > 4096)
         return false;
@@ -46,7 +52,8 @@ bool IDirectXPcx::LoadPcxImage(const char* filename, int width, int height,
 
     const std::size_t rowBytes = static_cast<std::size_t>(width) * 2;
     std::vector<unsigned char> pixels(rowBytes * height);
-    if (!t5c_pcx_blit_rgb16(encoded.data(), encoded.size(), pixels.data(), pixels.size(),
+    const auto decode = fitBackground ? t5c_pcx_fit_rgb16 : t5c_pcx_blit_rgb16;
+    if (!decode(encoded.data(), encoded.size(), pixels.data(), pixels.size(),
                            width, height, rowBytes, static_cast<unsigned short>(format.redMask),
                            static_cast<unsigned short>(format.greenMask),
                            static_cast<unsigned short>(format.blueMask)))

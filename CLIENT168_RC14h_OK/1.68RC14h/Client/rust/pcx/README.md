@@ -37,3 +37,7 @@ character creation, entering the world, colored/mirrored sprites, movement,
 and melee damage. The transparent color and RGB16 conversion should look the
 same as the last working build. Watch the debugger output for
 `T5C: indexed sprite conversion failed.` if assets fail to display.
+
+Loading screens can also use `t5c_pcx_fit_rgb16`, which preserves aspect ratio
+with a centered crop and fills the logical frame from the native PCX dimensions.
+The original `t5c_pcx_blit_rgb16` API retains its clipping behavior.

@@ -44,3 +44,8 @@ filters are still legacy implementations. No network, world data, character, or 
 
 Next integration stage: SDL3 window, event/focus and mouse management, then
 native logical world dimensions and individual sprite drawing on wgpu.
+
+If the target logical height has no loading PCX or character-menu background,
+the client tries alternative installed variants (including 800). Backgrounds are
+center-cropped to cover the logical frame without stretching; the game UI and
+input coordinates are unchanged. The selected asset is recorded in T5C-render.log.

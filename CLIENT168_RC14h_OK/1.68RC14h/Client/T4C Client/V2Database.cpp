@@ -333,6 +333,16 @@ unsigned char  CV2Database::CalcChecksumComp2(unsigned char	*pData, unsigned lon
 // Load a Sprite Info Object.
 // 
 //////////////////////////////////////////////////////////////////////////////////////////
+bool CV2Database::HasSprite(LPCTSTR lpszID)
+{
+    if (!lpszID || !*lpszID) return false;
+    EnterCriticalSection(&csThreadLock);
+    if (!m_bIndexLoaded) LoadIndex();
+    const bool found = idInfo.find(lpszID) != idInfo.end();
+    LeaveCriticalSection(&csThreadLock);
+    return found;
+}
+
 DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DWORD dwRelativeIndex,
 	LPBYTE  lpPal, int iPalIndex)
 {

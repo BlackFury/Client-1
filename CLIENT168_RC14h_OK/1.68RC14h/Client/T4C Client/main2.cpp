@@ -2774,13 +2774,10 @@ void InitializeTFCData(void)
      fNewGuiFont->Create();
      
      IDirectXImage diLoading;
-     HRESULT hrLoading;
+     HRESULT hrLoading = FALSE;
      try 
      {
-		 //Isp.PCX for 800 or 1024...
-		 char strISPName[20];
-		 sprintf(strISPName,"%d.PCX", g_Global.GetScreenH()); // steph ISP retiré // steph H ScreenH au lieu de ScreenW
-		 hrLoading = diLoading.LoadImage(strISPName,g_Global.GetScreenW(),g_Global.GetScreenH());
+		 hrLoading = diLoading.LoadScreenImage(g_Global.GetScreenW(),g_Global.GetScreenH());
 		 if (hrLoading) 
 		 {
 			 DXDBlt(diLoading);
@@ -2967,8 +2964,26 @@ void InitializeTFCData(void)
      char strNameTmp[128];
      for(int aa=0;aa<NM_CONNECT_SCREEN_NBR_BACK_ANIM;aa++)
      {
-		 sprintf(strNameTmp,"Back%02d_%d",aa+1,g_Global.GetScreenH()); // steph H au lieu de W
-		 Intro [aa].LoadSprite(strNameTmp);
+         const int loadedHeight = t5c::render::LoadBackgroundVariant(g_Global.GetScreenH(), [&](int candidate) {
+             sprintf_s(strNameTmp, sizeof(strNameTmp), "Back%02d_%d", aa + 1, candidate);
+             if (!g_V2Database.HasSprite(strNameTmp)) return false;
+             Intro[aa].LoadSprite(strNameTmp);
+             const auto* info = Intro[aa].m_lpV2SpriteInfo;
+             if (Intro[aa].m_strName == strNameTmp && info &&
+                 info->Header.dwCompType == COMP_DD && info->Data.lpDDSurface &&
+                 info->Header.dwWidth && info->Header.dwHeight)
+                 return true;
+             Intro[aa].Release();
+             Intro[aa].m_lpV2SpriteInfo = NULL;
+             return false;
+         });
+         char message[128] = {};
+         if (loadedHeight)
+             sprintf_s(message, sizeof(message), "menu background %s (%dx%d) for %dx%d", strNameTmp,
+                 Intro[aa].GetWidth(), Intro[aa].GetHeight(), g_Global.GetScreenW(), g_Global.GetScreenH());
+         else
+             sprintf_s(message, sizeof(message), "menu background frame %d unavailable", aa + 1);
+         t5c::render::TraceRenderLaunch("background", message);
      }
 	 
      /* for(int aa=0;aa<36;aa++) // DaP ajout de int

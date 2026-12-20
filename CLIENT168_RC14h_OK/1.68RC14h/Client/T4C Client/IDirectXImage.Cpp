@@ -5,6 +5,7 @@
 #include "IDirectXDraw.H"
 #include "IDirectXImage.H"
 #include "DirectDrawImageTarget.h"
+#include "RenderLaunch.h"
 #include "PowerDebug.h"
 #include "App.h"
 #include "Global.h"
@@ -73,6 +74,29 @@ HRESULT IDirectXImage::LoadImage(LPCSTR filename, int width, int height)
     DirectDrawImageTarget target(lpImageSurface);
     // Preserve the TRUE/FALSE convention expected by the legacy callers.
     return LoadPcxImage(filename, width, height, target) ? TRUE : FALSE;
+}
+
+HRESULT IDirectXImage::LoadScreenImage(int width, int height)
+{
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return FALSE;
+    if (!lpImageSurface && FAILED(Create(width, height))) {
+        t5c::render::TraceRenderLaunch("background", "cannot allocate PCX loading screen");
+        return FALSE;
+    }
+
+    DirectDrawImageTarget target(lpImageSurface);
+    const int loadedHeight = t5c::render::LoadBackgroundVariant(height, [&](int candidate) {
+        char filename[32] = {};
+        sprintf_s(filename, sizeof(filename), "%d.PCX", candidate);
+        return LoadPcxImage(filename, width, height, target, true);
+    });
+    char message[128] = {};
+    if (loadedHeight)
+        sprintf_s(message, sizeof(message), "loading image %d.PCX fitted to %dx%d in Rust", loadedHeight, width, height);
+    else
+        sprintf_s(message, sizeof(message), "no usable loading PCX for %dx%d", width, height);
+    t5c::render::TraceRenderLaunch("background", message);
+    return loadedHeight ? TRUE : FALSE;
 }
 
 LPDIRECTDRAWSURFACE IDirectXImage::ImageSurface(void) {

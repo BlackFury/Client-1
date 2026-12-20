@@ -103,6 +103,35 @@ inline FrameSize BorderlessFrameSize(FrameSize requested, int monitorWidth, int 
     return requested; // bridge skips borderless rather than distorting unsupported ratios
 }
 
+// Try the exact logical-height asset first, then the common legacy variants.
+// Assets may be absent from an installation, so success means an actual load.
+template<class TryLoad>
+int LoadBackgroundVariant(int preferred, TryLoad tryLoad) {
+    if (preferred > 0 && tryLoad(preferred)) return preferred;
+    const int fallback[] = {800, 720, 768, 1024, 640};
+    for (int height : fallback) {
+        if (height != preferred && tryLoad(height)) return height;
+    }
+    return 0;
+}
+
+struct CropRect { int left, top, right, bottom; };
+
+// Center crop for a full-frame background: preserve proportions, no distortion.
+inline CropRect CoverCrop(int sw, int sh, int dw, int dh) {
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return {0, 0, 0, 0};
+    int cw = sw, ch = sh;
+    if (static_cast<std::int64_t>(sw) * dh > static_cast<std::int64_t>(sh) * dw) {
+        cw = static_cast<int>(static_cast<std::int64_t>(sh) * dw / dh);
+        if (cw < 1) cw = 1;
+    } else {
+        ch = static_cast<int>(static_cast<std::int64_t>(sw) * dh / dw);
+        if (ch < 1) ch = 1;
+    }
+    const int x = (sw - cw) / 2, y = (sh - ch) / 2;
+    return {x, y, x + cw, y + ch};
+}
+
 class ImageTarget {
 public:
     virtual ~ImageTarget() = default;

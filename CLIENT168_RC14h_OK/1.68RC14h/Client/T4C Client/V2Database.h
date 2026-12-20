@@ -73,6 +73,7 @@ typedef class CV2Database
       void Release(void);
       void Release( LPCTSTR lpszID);
       void LoadIndex(void);
+      bool HasSprite(LPCTSTR lpszID);
 
       DWORD LoadSprite    (LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DWORD dwRelativeIndex,LPBYTE lpPal, int iPalIndex); // Load a Sprite Type.
       void  LoadSprite_NCK(LPV2SPRITEINFO *, LPDATAHEADER ii,LPCTSTR lpszID,LPBYTE lpPal, int iPalIndex, int dwDataCompIndex);	// Load a g_V2Database.LoadSprite No Color Keying.
