@@ -26,6 +26,32 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - name: Acquire pinned Win32 SDL3 SDK
+        shell: pwsh
+        run: |
+          $version = '3.2.28'
+          $assetName = "SDL3-devel-$version-VC.zip"
+          $release = Invoke-RestMethod "https://api.github.com/repos/libsdl-org/SDL/releases/tags/release-$version"
+          $asset = $release.assets | Where-Object name -eq $assetName | Select-Object -First 1
+          if (!$asset -or $asset.digest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Official SDL3 release asset/digest missing.' }
+          $archive = Join-Path $env:RUNNER_TEMP $assetName
+          Invoke-WebRequest $asset.browser_download_url -OutFile $archive
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ("sha256:$actual" -ne $asset.digest) { throw 'SDL3 SDK checksum mismatch.' }
+          $sdkDir = Join-Path $env:RUNNER_TEMP 't5c-sdl3-sdk'
+          Expand-Archive -LiteralPath $archive -DestinationPath $sdkDir -Force
+          $root = Join-Path $sdkDir "SDL3-$version"
+          $include = Join-Path $root 'include'
+          $dll = Join-Path $root 'lib/x86/SDL3.dll'
+          $license = Join-Path $root 'LICENSE.txt'
+          if (!(Test-Path (Join-Path $include 'SDL3/SDL.h')) -or !(Test-Path $dll) -or !(Test-Path $license)) { throw 'Unexpected SDL3 SDK structure.' }
+          $bytes = [IO.File]::ReadAllBytes($dll)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x14c) { throw 'Expected an x86 SDL3 DLL.' }
+          "T5C_SDL3_INCLUDE=$include" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "T5C_SDL3_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "T5C_SDL3_LICENSE=$license" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Verified SDL3 $version x86 SDK $actual"
       - name: Test Rust image and sprite modules
         shell: pwsh
         run: |
@@ -46,6 +72,25 @@ jobs:
           cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\legacy_rgb565_test.cpp /Fe:"%RUNNER_TEMP%\t5c-rgb565-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" gdi32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-rgb565-test.exe"
+          if errorlevel 1 exit /b 1
+      - name: Test SDL3 external window, sizing, message forwarding and fallback
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
+          if errorlevel 1 exit /b 1
+          cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
+          copy /y "%T5C_SDL3_DLL%" "%RUNNER_TEMP%\SDL3.dll"
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" /I"%T5C_SDL3_INCLUDE%" tests\sdl_window_test.cpp /Fe:"%RUNNER_TEMP%\t5c-sdl-window-test.exe" user32.lib shell32.lib
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\t5c-sdl-window-test.exe"
+          if errorlevel 1 exit /b 1
+          mkdir "%RUNNER_TEMP%\t5c-no-sdl3"
+          copy /y "%RUNNER_TEMP%\t5c-sdl-window-test.exe" "%RUNNER_TEMP%\t5c-no-sdl3\t5c-sdl-window-test.exe"
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\t5c-no-sdl3\t5c-sdl-window-test.exe" --missing
           if errorlevel 1 exit /b 1
       - name: Compile the Win32 client
         shell: pwsh
@@ -235,6 +280,8 @@ jobs:
           }
           New-Item -ItemType Directory -Path 'package' | Out-Null
           Copy-Item -LiteralPath (Join-Path $release 'T4C.exe'), (Join-Path $release 'T4CLauncher.dll') -Destination 'package' -ErrorAction Stop
+          Copy-Item -LiteralPath $env:T5C_SDL3_DLL -Destination 'package/SDL3.dll'
+          Copy-Item -LiteralPath $env:T5C_SDL3_LICENSE -Destination 'package/SDL3-LICENSE.txt'
       - uses: actions/upload-artifact@v4
         with:
           name: T4C-Client-1.68-Windows-Win32
@@ -299,6 +346,7 @@ jobs:
         shell: bash
         run: |
           cp presenter/t5c_wgpu_presenter.dll package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-secours-Win32.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-fenetre.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md

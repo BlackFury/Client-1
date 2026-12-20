@@ -27,6 +27,7 @@
 #include "Icon3D.h"
 #include "IDirectXDraw.h"
 #include "RenderLaunch.h"
+#include "SdlWindowBridge.h"
 #include "RenderBackend.h"
 #include "IDirectXFont.h"
 #include "IDirectXImage.h"
@@ -732,11 +733,8 @@ static long FAR PASCAL WindowMessageInput(
 			  //int yPos = HIWORD(lParam); //BLBLBL 29 mars 2009 suppr. lignes inutilisée
 			  if(dwHitTestCode == HTCLIENT  )
 			  {
-				  if(Custom.gWindowedSizing)
-				  {
-					  SetCursor(m_hMouseTransCursor);
-					  Custom.gWindowedSizing = false;
-				  }
+				  if(m_hMouseTransCursor) SetCursor(m_hMouseTransCursor);
+				  Custom.gWindowedSizing = false;
 				  return TRUE;
 			  }
 			  else
@@ -1261,6 +1259,7 @@ int WINAPI WinMain
 	Path[len] = 0;
 	SetCurrentDirectory(Path); 
 	t5c::render::TraceStartupRenderer();
+	t5c::platform::WindowHostLifetime sdlWindowLifetime;
 	
 	DeleteFile( "Debug.log" );
 	DeleteFile( "Client.gp" );
@@ -1354,6 +1353,7 @@ int WINAPI WinMain
 	
 	while ( !g_boQuitApp ) 
 	{
+		t5c::platform::WindowHost().DrainEvents();
 		if ( PeekMessage( &msg, NULL, 0, 0, PM_NOREMOVE ) ) 
 		{
 			if ( !GetMessage( &msg, NULL, 0, 0 ) )

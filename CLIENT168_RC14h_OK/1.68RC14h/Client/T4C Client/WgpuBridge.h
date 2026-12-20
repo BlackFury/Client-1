@@ -5,6 +5,7 @@
 #include "SurfaceCompat.h"
 #include "RenderBackend.h"
 #include "RenderLaunch.h"
+#include "SdlWindowBridge.h"
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -152,19 +153,32 @@ public:
             Log("using native GDI fallback: window is not on initialization thread");
             return;
         }
-        RECT rect = {};
-        if (!GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0 || !Load()) {
-            Log("using native GDI fallback: DLL or window unavailable");
+        int drawableW = 0, drawableH = 0;
+        auto& host = t5c::platform::WindowHost();
+        const bool sdlSize = host.Attach(hwnd) && host.DrawableSize(hwnd, drawableW, drawableH);
+        if (!sdlSize) {
+            RECT rect = {};
+            if (!GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0) {
+                Log("using native GDI fallback: window unavailable");
+                return;
+            }
+            drawableW = rect.right;
+            drawableH = rect.bottom;
+        }
+        if (!Load()) {
+            Log("using native GDI fallback: presenter DLL unavailable");
             return;
         }
+        Log(sdlSize ? "initial wgpu drawable size supplied by SDL3" : "initial wgpu drawable size supplied by Win32");
         hwnd_ = hwnd;
         presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
-            static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom));
+            static_cast<unsigned>(drawableW), static_cast<unsigned>(drawableH));
         if (!presenter_) {
             Log("using native GDI fallback: wgpu initialization failed");
             return;
         }
         TryBorderless(hwnd, srcWidth, srcHeight, options.borderless);
+        host.DrainEvents(); // observe any initial borderless resize before the game loop
         InterlockedExchange(&active_, 1);
     }
 

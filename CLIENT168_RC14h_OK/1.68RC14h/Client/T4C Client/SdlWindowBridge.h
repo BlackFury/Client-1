@@ -1,0 +1,245 @@
+#ifndef T5C_SDL_WINDOW_BRIDGE_H
+#define T5C_SDL_WINDOW_BRIDGE_H
+
+#include <windows.h>
+#define SDL_MAIN_HANDLED
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <cstdio>
+#include <cwchar>
+#include "RenderLaunch.h"
+#include "../T5CBranding.h"
+
+namespace t5c { namespace platform {
+
+inline const char* GameWindowTitle() { return T5C_DISPLAY_TITLE; }
+
+// Transitional window host: SDL wraps (but does not own) the existing HWND.
+// WinMain remains the sole Win32 message pump. SDL calls are confined to its
+// owner thread, including detach; the game's rendering workers never call SDL.
+class SdlWindowBridge {
+public:
+    SdlWindowBridge() = default;
+    SdlWindowBridge(const SdlWindowBridge&) = delete;
+    SdlWindowBridge& operator=(const SdlWindowBridge&) = delete;
+
+    bool Attach(HWND hwnd) {
+        if (window_) return hwnd == hwnd_ && OnOwnerThread();
+        if (t5c::render::EnvEquals("T5C_SDL3", "0")) {
+            Log("disabled by T5C_SDL3=0; keeping Win32 window host");
+            return false;
+        }
+        if (!hwnd || GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
+            Log("window must be attached on its owner thread");
+            return false;
+        }
+        owner_ = GetCurrentThreadId();
+        if (!Load()) { Log("SDL3.dll unavailable; keeping Win32 window host"); return false; }
+        // SDL must not dispatch the client's Win32 queue, grab the cursor, or
+        // change its established keyboard handling before input is migrated.
+        if (!setHint_(SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP, "0", SDL_HINT_OVERRIDE) ||
+            !setHint_(SDL_HINT_MOUSE_AUTO_CAPTURE, "0", SDL_HINT_OVERRIDE) ||
+            !setHint_(SDL_HINT_WINDOWS_RAW_KEYBOARD, "0", SDL_HINT_OVERRIDE) ||
+            !setHint_(SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4, "0", SDL_HINT_OVERRIDE) ||
+            !setHint_(SDL_HINT_VIDEO_DRIVER, "windows", SDL_HINT_OVERRIDE)) {
+            LogError("hints rejected");
+            Stop();
+            return false;
+        }
+        mainReady_();
+        initialized_ = true; // SDL_Quit also cleans up a partial initialization.
+        if (!init_(SDL_INIT_VIDEO)) {
+            LogError("initialization failed");
+            Stop();
+            return false;
+        }
+        SDL_PropertiesID props = createProperties_();
+        if (!props) {
+            LogError("cannot allocate properties");
+            Stop();
+            return false;
+        }
+        const bool ok = setPointer_(props, SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER, hwnd);
+        window_ = ok ? createWindow_(props) : nullptr;
+        destroyProperties_(props);
+        if (!window_) {
+            LogError("cannot attach the existing HWND");
+            Stop();
+            return false;
+        }
+        hwnd_ = hwnd;
+        HWND returned = static_cast<HWND>(getPointer_(windowProperties_(window_),
+            SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+        if (returned != hwnd_) {
+            Log("SDL returned a different HWND; keeping Win32 window host");
+            Stop();
+            return false;
+        }
+        id_ = windowId_(window_);
+        if (!id_) { Stop(); return false; }
+        if (!setTitle_(window_, GameWindowTitle())) LogError("window title failed");
+        int w = 0, h = 0;
+        if (!DrawableSize(hwnd, w, h)) {
+            LogError("SDL window has no drawable size");
+            Stop();
+            return false;
+        }
+        char msg[200] = {};
+        sprintf_s(msg, sizeof(msg), "SDL3 %d attached to existing HWND; drawable %dx%d; Win32 dispatch retained",
+            version_(), w, h);
+        Log(msg);
+        return true;
+    }
+
+    bool DrawableSize(HWND hwnd, int& w, int& h) const {
+        return window_ && hwnd == hwnd_ && OnOwnerThread() &&
+            pixelSize_(window_, &w, &h) && w > 0 && h > 0;
+    }
+
+    void DrainEvents() {
+        if (!window_ || !OnOwnerThread()) return;
+        SDL_Event event = {};
+        // Nonblocking, bounded processing. SDL creates events by observing
+        // messages forwarded to its subclass; it never replaces GetMessage.
+        for (int i = 0; i < 256 && poll_(&event); ++i) {
+            if (event.type < SDL_EVENT_WINDOW_FIRST || event.type > SDL_EVENT_WINDOW_LAST ||
+                event.window.windowID != id_) continue;
+            switch (event.type) {
+            case SDL_EVENT_WINDOW_RESIZED:
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+                ++resizeEvents_;
+                int w = 0, h = 0;
+                if (DrawableSize(hwnd_, w, h) && (w != lastW_ || h != lastH_)) {
+                    lastW_ = w; lastH_ = h;
+                    char msg[96] = {};
+                    sprintf_s(msg, sizeof(msg), "SDL3 resize event: drawable %dx%d", w, h);
+                    Log(msg);
+                }
+                break;
+            }
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                ++focusEvents_; Log("SDL3 focus gained"); break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                ++focusEvents_; Log("SDL3 focus lost"); break;
+            case SDL_EVENT_WINDOW_MINIMIZED:
+                Log("SDL3 window minimized"); break;
+            case SDL_EVENT_WINDOW_RESTORED:
+                Log("SDL3 window restored"); break;
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                ++closeEvents_; Log("SDL3 close observed; legacy close handler retained"); break;
+            default: break;
+            }
+        }
+    }
+
+    unsigned ResizeEvents() const { return resizeEvents_; }
+    unsigned FocusEvents() const { return focusEvents_; }
+    unsigned CloseEvents() const { return closeEvents_; }
+
+    void Stop() {
+        if (!OnOwnerThread()) return;
+        // An external SDL window is detached, not destroyed. Never call this
+        // from the asynchronous legacy shutdown thread.
+        if (window_) destroyWindow_(window_);
+        window_ = nullptr;
+        hwnd_ = nullptr;
+        id_ = 0;
+        if (initialized_) quit_();
+        initialized_ = false;
+        if (dll_) {
+            FreeLibrary(dll_);
+            dll_ = nullptr;
+        }
+        owner_ = 0;
+    }
+
+private:
+    bool OnOwnerThread() const { return owner_ && owner_ == GetCurrentThreadId(); }
+    static void Log(const char* msg) { t5c::render::TraceRenderLaunch("sdl3", msg); }
+    void LogError(const char* stage) const {
+        char msg[320] = {};
+        sprintf_s(msg, sizeof(msg), "%s: %.240s; Win32 fallback", stage,
+            error_ ? error_() : "unknown SDL error");
+        Log(msg);
+    }
+    template<typename Fn> bool Resolve(Fn& out, const char* name) {
+        out = reinterpret_cast<Fn>(GetProcAddress(dll_, name));
+        return out != nullptr;
+    }
+    bool Load() {
+        if (dll_) return true;
+        wchar_t path[MAX_PATH] = {};
+        DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        if (!n || n >= MAX_PATH) return false;
+        wchar_t* slash = wcsrchr(path, L'\\');
+        if (!slash) return false;
+        const wchar_t name[] = L"SDL3.dll";
+        const size_t prefix = static_cast<size_t>(slash + 1 - path);
+        if (prefix + sizeof(name) / sizeof(wchar_t) > MAX_PATH) return false;
+        memcpy(path + prefix, name, sizeof(name));
+        // Use the packaged x86 DLL, never a search-path DLL.
+        dll_ = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!dll_) return false;
+        const bool ok = Resolve(mainReady_, "SDL_SetMainReady") &&
+            Resolve(setHint_, "SDL_SetHintWithPriority") &&
+            Resolve(init_, "SDL_Init") &&
+            Resolve(quit_, "SDL_Quit") &&
+            Resolve(createProperties_, "SDL_CreateProperties") &&
+            Resolve(setPointer_, "SDL_SetPointerProperty") &&
+            Resolve(createWindow_, "SDL_CreateWindowWithProperties") &&
+            Resolve(destroyProperties_, "SDL_DestroyProperties") &&
+            Resolve(windowProperties_, "SDL_GetWindowProperties") &&
+            Resolve(getPointer_, "SDL_GetPointerProperty") &&
+            Resolve(windowId_, "SDL_GetWindowID") &&
+            Resolve(setTitle_, "SDL_SetWindowTitle") &&
+            Resolve(pixelSize_, "SDL_GetWindowSizeInPixels") &&
+            Resolve(destroyWindow_, "SDL_DestroyWindow") &&
+            Resolve(poll_, "SDL_PollEvent") &&
+            Resolve(error_, "SDL_GetError") &&
+            Resolve(version_, "SDL_GetVersion");
+        if (!ok || version_() < SDL_VERSIONNUM(3, 2, 0) || version_() >= SDL_VERSIONNUM(4, 0, 0)) {
+            FreeLibrary(dll_);
+            dll_ = nullptr;
+            return false;
+        }
+        return true;
+    }
+
+    // Exact function-pointer types from the pinned SDL headers. There is no
+    // link-time SDL import, so the existing client can still boot without it.
+    decltype(&SDL_SetMainReady) mainReady_ = nullptr;
+    decltype(&SDL_SetHintWithPriority) setHint_ = nullptr;
+    decltype(&SDL_Init) init_ = nullptr;
+    decltype(&SDL_Quit) quit_ = nullptr;
+    decltype(&SDL_CreateProperties) createProperties_ = nullptr;
+    decltype(&SDL_SetPointerProperty) setPointer_ = nullptr;
+    decltype(&SDL_CreateWindowWithProperties) createWindow_ = nullptr;
+    decltype(&SDL_DestroyProperties) destroyProperties_ = nullptr;
+    decltype(&SDL_GetWindowProperties) windowProperties_ = nullptr;
+    decltype(&SDL_GetPointerProperty) getPointer_ = nullptr;
+    decltype(&SDL_GetWindowID) windowId_ = nullptr;
+    decltype(&SDL_SetWindowTitle) setTitle_ = nullptr;
+    decltype(&SDL_GetWindowSizeInPixels) pixelSize_ = nullptr;
+    decltype(&SDL_DestroyWindow) destroyWindow_ = nullptr;
+    decltype(&SDL_PollEvent) poll_ = nullptr;
+    decltype(&SDL_GetError) error_ = nullptr;
+    decltype(&SDL_GetVersion) version_ = nullptr;
+    HMODULE dll_ = nullptr;
+    SDL_Window* window_ = nullptr;
+    HWND hwnd_ = nullptr;
+    DWORD owner_ = 0;
+    SDL_WindowID id_ = 0;
+    bool initialized_ = false;
+    int lastW_ = 0, lastH_ = 0;
+    unsigned resizeEvents_ = 0, focusEvents_ = 0, closeEvents_ = 0;
+};
+
+inline SdlWindowBridge& WindowHost() { static SdlWindowBridge host; return host; }
+// WinMain owns teardown even on its early returns. The bridge's implicit
+// destructor never calls SDL on a worker thread during forced process exit.
+struct WindowHostLifetime {
+    ~WindowHostLifetime() { WindowHost().Stop(); }
+};
+
+} }
+#endif

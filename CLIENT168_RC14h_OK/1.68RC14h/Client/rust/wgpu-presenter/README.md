@@ -1,7 +1,8 @@
 # T5C experimental presentation bridge
 
 This Win32 DLL presents the completed native RGB565 CPU frame using Rust/wgpu
-(DX12 or Vulkan). It is **not** yet a GPU sprite renderer or SDL3 window/input port.
+(DX12 or Vulkan). It is **not** yet a GPU sprite renderer. SDL3 wraps the existing
+Win32 game window; the gameplay input path still uses the original Win32/DirectInput code.
 The legacy logical game frame and original window coordinate mapping remain intact.
 
 Build on Windows: `cargo test --release --target i686-pc-windows-msvc` and
@@ -35,10 +36,17 @@ both Sprite and CV2Sprite. Its first successful call is logged as
 "Rust RGB565 alpha blend active". The keyed lightening and edge-glow routines now also use Rust and record
 "Rust RGB16 sprite glow active". The NCK decoder and normal/mirrored packed
 NCK drawing also use Rust. The native surface path is logged as
-"native Rust RGB565 surfaces active; no DirectDraw backend". SDL3 and individual GPU sprite drawing remain future work. No network, world data, character, or server changes.
+"native Rust RGB565 surfaces active; no DirectDraw backend". Individual GPU sprite drawing and SDL3 gameplay input remain future work. No network, world data, character, or server changes.
 
-Next integration stage: SDL3 window, event/focus and mouse management, then
-native logical world dimensions and individual sprite drawing on wgpu.
+The packaged SDL3 3.2.28 x86 DLL is loaded from the executable directory.
+The host attaches to the existing HWND on its owner thread, provides the initial
+wgpu drawable size, and observes SDL3 resize/focus/close events. The original
+Win32 message loop, fullscreen policy, cursor/keyboard/macro handling and
+per-frame Win32 drawable-size check remain intact. If SDL3 cannot start,
+the client falls back to the same Win32 host; the rescue launcher
+Lancer-T5C-wgpu-secours-Win32.cmd disables only SDL3.
+The caption is now T5C - Le Jugement Ultime.
+Next: migrate gameplay input to SDL3, then the native layout and GPU sprite drawing.
 
 If the target logical height has no loading PCX or character-menu background,
 the client tries alternative installed variants (including 800). Backgrounds are
