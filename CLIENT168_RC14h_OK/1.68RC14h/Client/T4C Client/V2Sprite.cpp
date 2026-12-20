@@ -196,7 +196,7 @@ void CV2Sprite::LoadSpriteData(BYTE* pData, BYTE* pPal, int dwWidth, int dwHeigh
 DWORD CV2Sprite::CreateSprite(LPCTSTR lpszID,DWORD dwRelativeIndex,int iPalID)
 {
     DWORD dwIdxPos = 0;
-	if (lpszID != "") { //BLBL on essaye mÃªme pas de charger un sprite sans nom..
+	if (lpszID != "") { //BLBL on essaye même pas de charger un sprite sans nom..
 
 	   if (!m_pRefDataPal) 
 	   {
@@ -230,7 +230,7 @@ DWORD CV2Sprite::CreateSprite(LPCTSTR lpszID,DWORD dwRelativeIndex,int iPalID)
 			 OutputDebugString(strTmp);
 		  }
 	   }
-   }else{//BLBL pour les sprites vides on crÃ©e des black tile :
+   }else{//BLBL pour les sprites vides on crée des black tile :
 
 		if (CV2PalManager::GetInstance()->m_plRefPal.GetPalette() == nullptr) // DaP ajout
 			CV2PalManager::GetInstance()->m_plRefPal.LoadPalette("Bright1"); // DaP ajout
