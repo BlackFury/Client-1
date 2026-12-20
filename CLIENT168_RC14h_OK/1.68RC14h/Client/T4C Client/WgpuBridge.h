@@ -93,9 +93,16 @@ class WgpuBridge {
         // The current mouse mapping uses the whole client area. Only cover a
         // monitor with a matching aspect ratio until native layout/input is ported.
         if (!t5c::render::SameAspect(srcWidth, srcHeight, w, h)) {
-            Log("borderless skipped: choose launcher resolution matching monitor aspect ratio (1280x720 for 16:9)");
+            char message[128] = {};
+            sprintf_s(message, sizeof(message), "borderless skipped: logical frame %dx%d and monitor %dx%d have different aspect ratios",
+                srcWidth, srcHeight, w, h);
+            Log(message);
             return;
         }
+        char message[128] = {};
+        sprintf_s(message, sizeof(message), "entering borderless %dx%d at (%ld,%ld), logical frame %dx%d",
+            w, h, r.left, r.top, srcWidth, srcHeight);
+        Log(message);
         if (!GetWindowRect(hwnd, &oldRect_)) return;
         oldStyle_ = GetWindowLongPtrW(hwnd, GWL_STYLE);
         LONG_PTR style = (oldStyle_ & ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX)) | WS_POPUP;
@@ -137,7 +144,7 @@ public:
         Guard guard(lock_);
         Log("experimental renderer requested");
         if (!windowed) {
-            Log("using DirectDraw: tick Windowed in the launcher before testing wgpu");
+            Log("wgpu start rejected: unexpected exclusive DirectDraw surface mode");
             return;
         }
         // raw-window-handle requires a valid HWND on its owner thread during

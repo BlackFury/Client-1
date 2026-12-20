@@ -26,6 +26,7 @@
 #include "Icon3D.h"
 #include "IDirectXDraw.h"
 #include "RenderLaunch.h"
+#include "RenderBackend.h"
 #include "IDirectXFont.h"
 #include "IDirectXImage.h"
 #include "LocalString.h"
@@ -2152,7 +2153,27 @@ void InitializeTFCData(void)
 				// Dois recup les info de connection...
 				// et les config du jeux...
 				sprintf(ServerIP,"%s",pLauncher->GetIP());
-				g_Global.SetDisplaySize(pLauncher->GetWidth(),pLauncher->GetHeight());
+				const t5c::render::LaunchOptions renderOptions = t5c::render::ReadLaunchOptions();
+				t5c::render::FrameSize requested = {pLauncher->GetWidth(), pLauncher->GetHeight()};
+				t5c::render::FrameSize selected = requested;
+				if (renderOptions.wgpu && renderOptions.borderless) {
+					// The legacy CreateDirectX positions the game on the primary
+					// monitor. Use that monitor before creating logical surfaces.
+					POINT center = {GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2};
+					HMONITOR monitor = MonitorFromPoint(center, MONITOR_DEFAULTTOPRIMARY);
+					MONITORINFO info = {};
+					info.cbSize = sizeof(info);
+					if (monitor && GetMonitorInfoW(monitor, &info)) {
+						int monitorWidth = info.rcMonitor.right - info.rcMonitor.left;
+						int monitorHeight = info.rcMonitor.bottom - info.rcMonitor.top;
+						selected = t5c::render::BorderlessFrameSize(requested, monitorWidth, monitorHeight);
+						char message[160] = {};
+						sprintf_s(message, sizeof(message), "borderless logical frame %dx%d -> %dx%d for monitor %dx%d",
+							requested.width, requested.height, selected.width, selected.height, monitorWidth, monitorHeight);
+						t5c::render::TraceRenderLaunch("launcher", message);
+					}
+				}
+				g_Global.SetDisplaySize(selected.width, selected.height);
 				//g_Global.SetDisplaySize(640,480);
 				ServerPort = strtok(ServerIP, ":");
 				ServerPort = strtok(NULL, ":"); 
@@ -2188,7 +2209,11 @@ void InitializeTFCData(void)
 			}
 			else if(DlgState == 2 || DlgState == 3)
 			{
-				Windowed  = pLauncher->GetWindowed();
+				const bool launcherWindowed = pLauncher->GetWindowed() != FALSE;
+				const t5c::render::LaunchOptions renderOptions = t5c::render::ReadLaunchOptions();
+				Windowed = t5c::render::EffectiveWindowedMode(launcherWindowed, renderOptions.wgpu) ? TRUE : FALSE;
+				if (renderOptions.wgpu && !launcherWindowed)
+					t5c::render::TraceRenderLaunch("launcher", "wgpu ignores exclusive fullscreen checkbox; using windowed RGB565 surfaces");
 				sprintf(Player.Account  ,"%s",pLauncher->GetLogin());
 				sprintf(Player.Password ,"%s",pLauncher->GetPassword());
 				
@@ -2642,7 +2667,15 @@ void InitializeTFCData(void)
      
      lpDXDirectDraw = new IDirectXDraw; // Init DirectDraw ptr.
      // Init DirectX Draw
-     if (DXDCreate(siGethWnd(), 0) != DD_OK) {
+     char drawMode[128] = {};
+     sprintf_s(drawMode, sizeof(drawMode), "initializing %s surfaces, logical frame %dx%d",
+         Custom.gWindowed ? "windowed" : "exclusive", g_Global.GetDisplayW(), g_Global.GetDisplayH());
+     t5c::render::TraceRenderLaunch("surface", drawMode);
+     const HRESULT drawInit = DXDCreate(siGethWnd(), 0);
+     if (drawInit != DD_OK) {
+         char message[96] = {};
+         sprintf_s(message, sizeof(message), "DirectDraw initialization returned 0x%08lX", static_cast<unsigned long>(drawInit));
+         t5c::render::TraceRenderLaunch("surface", message);
 		 g_App.SetError(1, g_LocalString[154]);
 		 g_App.Close("Error in initialization");
 		 return;

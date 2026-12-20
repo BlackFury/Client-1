@@ -88,6 +88,22 @@ int main(int argc, char** argv) {
     assert(SameAspect(1280, 800, 1920, 1200));
     assert(!SameAspect(1280, 800, 2560, 1440));
     assert(!SameAspect(1280, 720, 0, 1440));
+    // The launcher checkbox is ignored only for the opt-in modern renderer.
+    assert(!EffectiveWindowedMode(false, false));
+    assert(EffectiveWindowedMode(true, false));
+    assert(EffectiveWindowedMode(false, true));
+    assert(EffectiveWindowedMode(true, true));
+    auto frame = BorderlessFrameSize({1280, 800}, 2560, 1440);
+    assert(frame.width == 1280 && frame.height == 720);
+    frame = BorderlessFrameSize({1280, 720}, 1920, 1200);
+    assert(frame.width == 1280 && frame.height == 800);
+    frame = BorderlessFrameSize({1280, 800}, 1600, 1200);
+    assert(frame.width == 1024 && frame.height == 768);
+    frame = BorderlessFrameSize({1280, 800}, 3440, 1440);
+    assert(frame.width == 1280 && frame.height == 800);
+    frame = BorderlessFrameSize({1024, 768}, 0, 0);
+    assert(frame.width == 1024 && frame.height == 768);
+    std::puts("Modern launch mode and borderless resolution contracts passed.");
     const auto compact = HudMath::CharacterSheet(576, 368);
     assert(!compact.extended && compact.width == 576 && compact.height == 368);
     assert(compact.titleX == 237 && compact.xpLabelY == 281 && compact.xpValueY == 301);

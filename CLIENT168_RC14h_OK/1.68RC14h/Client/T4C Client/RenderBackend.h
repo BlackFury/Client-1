@@ -79,6 +79,30 @@ inline bool SameAspect(int sourceWidth, int sourceHeight, int targetWidth, int t
         static_cast<std::int64_t>(targetHeight) * sourceWidth;
 }
 
+// The wgpu presenter always works over the windowed RGB565 rasterizer.
+// The launcher's old exclusive flag must not select a 16-bit desktop mode.
+inline bool EffectiveWindowedMode(bool launcherWindowed, bool useWgpu) {
+    return launcherWindowed || useWgpu;
+}
+
+struct FrameSize {
+    int width;
+    int height;
+};
+
+// Select only resolutions the legacy launcher already supports. The windowed
+// path and non-wgpu modes retain the selected resolution unchanged.
+inline FrameSize BorderlessFrameSize(FrameSize requested, int monitorWidth, int monitorHeight) {
+    if (SameAspect(requested.width, requested.height, monitorWidth, monitorHeight))
+        return requested;
+    const FrameSize supported[] = {{1280, 720}, {1280, 800}, {1024, 768}};
+    for (const auto& candidate : supported) {
+        if (SameAspect(candidate.width, candidate.height, monitorWidth, monitorHeight))
+            return candidate;
+    }
+    return requested; // bridge skips borderless rather than distorting unsupported ratios
+}
+
 class ImageTarget {
 public:
     virtual ~ImageTarget() = default;
