@@ -126,7 +126,7 @@ void CV2Sprite::LoadSpriteData(BYTE* pData, BYTE* pPal, int dwWidth, int dwHeigh
        Surface.ddsCaps.dwCaps  = DDSCAPS_SYSTEMMEMORY; 
        Surface.dwWidth         = wWidth; 
        Surface.dwHeight        = wHeight; 
-       DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Surface, &m_lpV2SpriteInfo->Data.lpDDSurface, NULL), "Cheap Ass"); 
+       DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Surface, &m_lpV2SpriteInfo->Data.lpDDSurface, NULL), "Cheap Ass"); 
     }
 
     DDSURFACEDESC Surface;
@@ -196,7 +196,7 @@ void CV2Sprite::LoadSpriteData(BYTE* pData, BYTE* pPal, int dwWidth, int dwHeigh
 DWORD CV2Sprite::CreateSprite(LPCTSTR lpszID,DWORD dwRelativeIndex,int iPalID)
 {
     DWORD dwIdxPos = 0;
-	if (lpszID != "") { //BLBL on essaye même pas de charger un sprite sans nom..
+	if (lpszID != "") { //BLBL on essaye mÃªme pas de charger un sprite sans nom..
 
 	   if (!m_pRefDataPal) 
 	   {
@@ -230,7 +230,7 @@ DWORD CV2Sprite::CreateSprite(LPCTSTR lpszID,DWORD dwRelativeIndex,int iPalID)
 			 OutputDebugString(strTmp);
 		  }
 	   }
-   }else{//BLBL pour les sprites vides on crée des black tile :
+   }else{//BLBL pour les sprites vides on crÃ©e des black tile :
 
 		if (CV2PalManager::GetInstance()->m_plRefPal.GetPalette() == nullptr) // DaP ajout
 			CV2PalManager::GetInstance()->m_plRefPal.LoadPalette("Bright1"); // DaP ajout
@@ -878,7 +878,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
          Sprite.dwHeight          = m_lpV2SpriteInfo->Header.dwHeight;
          Sprite.dwWidth           = m_lpV2SpriteInfo->Header.dwWidth;
          
-         DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite");
+         DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite");
          
          lpddColorKey = new DDCOLORKEY;
          lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, lpddColorKey); 
@@ -947,7 +947,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
          Sprite.dwHeight          = m_lpV2SpriteInfo->Header.dwHeight;
          Sprite.dwWidth           = m_lpV2SpriteInfo->Header.dwWidth;
          
-         DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+         DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
          
          lpddColorKey = new DDCOLORKEY;
          lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, lpddColorKey); 
@@ -992,7 +992,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
             if(Sprite.dwWidth >0 && Sprite.dwHeight>0)
             {
                
-               DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+               DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
                
                
                RECT destRectTmp;
@@ -1032,7 +1032,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
 
             if(Sprite2.dwWidth >0 && Sprite2.dwHeight>0)
             {
-               DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite2, &lpNewSurface2, NULL), "Draw Sprite 5");
+               DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite2, &lpNewSurface2, NULL), "Draw Sprite 5");
                RECT destRectTmp;
                destRectTmp.left   = 0;
                destRectTmp.top    = 0;
@@ -1212,7 +1212,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
 
                      if(Sprite.dwWidth >0 && Sprite.dwHeight>0)
                      {
-                        DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+                        DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
          
 
                         RECT destRectTmp;
@@ -1255,7 +1255,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                   if(Sprite.dwWidth >0 && Sprite.dwHeight>0)
                   {
                            
-                     DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+                     DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
          
 
                      RECT destRectTmp;
@@ -1297,7 +1297,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                   if(Sprite.dwWidth >0 && Sprite.dwHeight>0)
                   {
          
-                     DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+                     DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
          
 
                      RECT destRectTmp;
@@ -1335,7 +1335,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                   if(Sprite.dwWidth >0 && Sprite.dwHeight>0)
                   {
          
-                     DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+                     DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
          
 
                      RECT destRectTmp;
@@ -1373,7 +1373,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
 
                   if(Sprite.dwWidth >0 && Sprite.dwHeight>0)
                   {
-                     DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+                     DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
 
                      RECT destRectTmp;
                      destRectTmp.left   = 0;
@@ -1463,7 +1463,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
 
                   if(Sprite.dwWidth >0 && Sprite.dwHeight>0)
                   {
-                     DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+                     DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
 
                      RECT destRectTmp;
                      destRectTmp.left   = 0;

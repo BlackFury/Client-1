@@ -90,7 +90,7 @@ void Sprite::Create(int W, int H, BOOL f, int Color, int Xc, int Yc, int XFc, in
    //LOG << "INFO = " << (int)lpDXDirectDraw << ", " << (int)lpDXDirectDraw->lpdd << ", " << (int)lpSpriteSurface << "\r\n";
 
    try {
-   DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpSpriteSurface, NULL), "Create Sprite");
+   DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpSpriteSurface, NULL), "Create Sprite");
    } catch (...) {
       LOG << "* ILLEGAL CALL TO CREATE SURFACE, TRYING AGAIN\r\n";
 /*      Sleep(50);
@@ -100,7 +100,7 @@ void Sprite::Create(int W, int H, BOOL f, int Color, int Xc, int Yc, int XFc, in
 	   Sprite.ddsCaps.dwCaps    = DDSCAPS_SYSTEMMEMORY;
       Sprite.dwHeight          = Height;
 	   Sprite.dwWidth           = Width+13;
-      DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpSpriteSurface, NULL), "Create Sprite");
+      DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpSpriteSurface, NULL), "Create Sprite");
 */   
    exit(0);
    }
@@ -204,7 +204,7 @@ void Sprite::LoadSprite(char *ID)
    Sprite.dwHeight          = Height;
 	Sprite.dwWidth           = Width;
 
-	DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpSpriteSurface, NULL), "Load Sprite");
+	DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpSpriteSurface, NULL), "Load Sprite");
 
 	lpddColorKey = new DDCOLORKEY;
    lpddColorKey->dwColorSpaceHighValue = TransColor;
@@ -456,7 +456,7 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
 			Sprite.dwHeight          = Height;
 			Sprite.dwWidth           = Width;
 
-			DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite");
+			DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite");
 
 			lpddColorKey = new DDCOLORKEY;
 			memset(lpddColorKey, TransColor, sizeof(DDCOLORKEY));
@@ -516,7 +516,7 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
 			Sprite.dwHeight          = Height;
 			Sprite.dwWidth           = Width;
 	
-            DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+            DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
             
             lpddColorKey = new DDCOLORKEY;
             memset(lpddColorKey, TransColor, sizeof(DDCOLORKEY));
@@ -614,7 +614,7 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
                      Sprite.dwHeight          = destRect.bottom-destRect.top;
                      Sprite.dwWidth           = destRect.right -destRect.left;
                   
-                     DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
+                     DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Sprite, &lpNewSurface, NULL), "Draw Sprite 3");
                   
                   
                      RECT destRectTmp;

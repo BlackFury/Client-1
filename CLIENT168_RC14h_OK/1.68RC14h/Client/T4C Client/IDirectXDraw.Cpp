@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include "IDirectXDraw.h"
 #include "WgpuBridge.h"
+#include "LegacyRgb565Surface.h"
+#include <vector>
 #include "PowerDebug.h"
 #include "LocalString.h"
 #include "App.h"
@@ -61,11 +63,71 @@ private:
 };
 DirectDrawFrameBackend directDrawFrames;
 WgpuBridge wgpuPresentation;
+
+// DirectDraw is not guaranteed to convert RGB565 to a 32-bit primary surface.
+// If the modern presenter fails, this software path preserves the valid frame
+// using a top-down DIB, including surfaces whose source pitch differs.
+bool PresentRgb565WithGdi(HWND hwnd, LPDIRECTDRAWSURFACE surface) {
+    if (!hwnd || !surface) return false;
+    DDPIXELFORMAT format = {};
+    format.dwSize = sizeof(format);
+    if (FAILED(surface->GetPixelFormat(&format)) || !t5c::render::IsGameRgb565(format))
+        return false;
+    RECT rect = {};
+    if (!GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0) return false;
+    DDSURFACEDESC desc = {};
+    desc.dwSize = sizeof(desc);
+    if (FAILED(surface->Lock(NULL, &desc, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL)))
+        return false;
+    bool ok = false;
+    t5c::render::Rgb565DibLayout layout = {};
+    if (desc.lpSurface && desc.lPitch > 0 &&
+        t5c::render::DescribeRgb565Dib(desc.dwWidth, desc.dwHeight,
+            static_cast<size_t>(desc.lPitch), layout)) {
+        // Always copy when the last source row may lack DIB padding.
+        std::vector<unsigned char> packed;
+        try {
+            packed.resize(layout.byteCount, 0);
+            const unsigned char* pixels = static_cast<const unsigned char*>(desc.lpSurface);
+            for (size_t y = 0; y < desc.dwHeight; ++y)
+                memcpy(packed.data() + y * layout.pitch,
+                    pixels + y * static_cast<size_t>(desc.lPitch), layout.rowBytes);
+            struct {
+                BITMAPINFOHEADER header;
+                DWORD masks[3];
+            } info = {};
+            info.header.biSize = sizeof(info.header);
+            info.header.biWidth = static_cast<LONG>(desc.dwWidth);
+            info.header.biHeight = -static_cast<LONG>(desc.dwHeight);
+            info.header.biPlanes = 1;
+            info.header.biBitCount = 16;
+            info.header.biCompression = BI_BITFIELDS;
+            info.header.biSizeImage = static_cast<DWORD>(layout.byteCount);
+            info.masks[0] = format.dwRBitMask;
+            info.masks[1] = format.dwGBitMask;
+            info.masks[2] = format.dwBBitMask;
+            HDC dc = ::GetDC(hwnd);
+            if (dc) {
+                int rows = StretchDIBits(dc, 0, 0, rect.right, rect.bottom, 0, 0,
+                    desc.dwWidth, desc.dwHeight, packed.data(),
+                    reinterpret_cast<const BITMAPINFO*>(&info), DIB_RGB_COLORS, SRCCOPY);
+                ::ReleaseDC(hwnd, dc);
+                ok = rows != 0 && rows != GDI_ERROR;
+            }
+        } catch (...) {
+            ok = false;
+        }
+    }
+    const HRESULT unlocked = surface->Unlock(desc.lpSurface);
+    return ok && SUCCEEDED(unlocked);
+}
 }
 
 IDirectXDraw::IDirectXDraw(void) {
 /* Initialize the DirectX Environment.
    */                      
+   rgb565GameSurfaces_ = false;
+   gdiFallbackLogged_ = false;
    lpddpal = 0;
    lpdd = 0;
    lpFrontBuffer = 0;
@@ -83,12 +145,48 @@ IDirectXDraw::~IDirectXDraw(void) {
 
 LONG CALLBACK HookMessageCallback( int message, WPARAM wParam, LPARAM lParam );
 
+HRESULT IDirectXDraw::CreateGameSurface(LPDDSURFACEDESC desc,
+    LPDIRECTDRAWSURFACE* surface, IUnknown* outer) {
+    if (!rgb565GameSurfaces_) return lpdd->CreateSurface(desc, surface, outer);
+    if (!desc || !surface || !lpdd) return E_INVALIDARG;
+
+    // These are exclusively independently allocated offscreen work surfaces.
+    // Never force a format on the primary surface or exclusive flip chain.
+    if (desc->ddsCaps.dwCaps & (DDSCAPS_PRIMARYSURFACE | DDSCAPS_FLIP | DDSCAPS_COMPLEX))
+        return E_INVALIDARG;
+    DDSURFACEDESC requested = *desc;
+    t5c::render::SetGameRgb565(requested);
+    *surface = NULL;
+    HRESULT hr = lpdd->CreateSurface(&requested, surface, outer);
+    if (SUCCEEDED(hr)) {
+        DDPIXELFORMAT actual = {};
+        actual.dwSize = sizeof(actual);
+        if (!*surface || FAILED((*surface)->GetPixelFormat(&actual)) ||
+            !t5c::render::IsGameRgb565(actual)) {
+            if (*surface) (*surface)->Release();
+            *surface = NULL;
+            hr = DDERR_INVALIDPIXELFORMAT;
+        }
+    }
+    if (FAILED(hr)) {
+        char msg[160] = {};
+        sprintf_s(msg, sizeof(msg), "RGB565 offscreen allocation failed (%lux%lu, HRESULT=0x%08lX)",
+            static_cast<unsigned long>(requested.dwWidth),
+            static_cast<unsigned long>(requested.dwHeight), static_cast<unsigned long>(hr));
+        t5c::render::TraceRenderLaunch("surface", msg);
+    }
+    return hr;
+}
+
 HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int ScreenBPP, int forceVideoMode) 
 {
    HRESULT hresult;
 
    RestoreDisplayMode();
    Release();
+   DXCompleteInit = FALSE;
+   rgb565GameSurfaces_ = Custom.gWindowed && t5c::render::ReadLaunchOptions().wgpu;
+   gdiFallbackLogged_ = false;
    
 
    // Initialize the DirectX Draw Environment.
@@ -125,8 +223,13 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
       if ((hresult = lpdd->SetCooperativeLevel(hwnd, DDSCL_NORMAL )) != DD_OK) 
          return hresult;// Can't set the Cooperative Level.
       
-      if (OldScreenBPP != 16)
+      if (rgb565GameSurfaces_) {
+         char msg[128] = {};
+         sprintf_s(msg, sizeof(msg), "desktop %d bpp; requesting explicit RGB565 work surfaces", OldScreenBPP);
+         t5c::render::TraceRenderLaunch("surface", msg);
+      } else if (OldScreenBPP != 16) {
          lpdd->SetDisplayMode(NULL,NULL,16);
+      }
    }
    else 
    {
@@ -192,22 +295,45 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
 		ddsd.dwHeight = g_Global.GetDisplayH();
 
       LOG << "* DRW = 4- CreateSurface(backBuffer)\r\n";
-      if (hresult = lpdd->CreateSurface( &ddsd, &lpBackBuffer, NULL )!= DD_OK)
+      if ((hresult = CreateGameSurface(&ddsd, &lpBackBuffer, NULL)) != DD_OK)
       {
-         lpClipper-> Release();
+         lpClipper->Release();
          lpFrontBuffer->Release();
          lpdd->Release();
+         lpClipper = NULL;
+         lpFrontBuffer = lpDXPrimarySurface = NULL;
+         lpBackBuffer = lpDXComplexSurface = NULL;
+         lpdd = NULL;
          return hresult;
       }
       
       lpDXComplexSurface = lpBackBuffer;
-      
-      lpdd->GetDisplayMode(&ddsd);
+
+      if (rgb565GameSurfaces_) {
+         ZeroMemory(&ddsd, sizeof(ddsd));
+         ddsd.dwSize = sizeof(ddsd);
+         hresult = lpBackBuffer->GetSurfaceDesc(&ddsd);
+         if (FAILED(hresult) || !t5c::render::IsGameRgb565(ddsd.ddpfPixelFormat)) {
+             t5c::render::TraceRenderLaunch("surface", "RGB565 frame description rejected");
+             lpBackBuffer->Release();
+             lpClipper->Release();
+             lpFrontBuffer->Release();
+             lpdd->Release();
+             lpClipper = NULL;
+             lpBackBuffer = lpDXComplexSurface = NULL;
+             lpFrontBuffer = lpDXPrimarySurface = NULL;
+             lpdd = NULL;
+             return FAILED(hresult) ? hresult : DDERR_INVALIDPIXELFORMAT;
+         }
+         t5c::render::TraceRenderLaunch("surface", "verified RGB565 16-bit frame; all game surfaces use explicit RGB565");
+      } else {
+         lpdd->GetDisplayMode(&ddsd);
+      }
       wRMask = (WORD)ddsd.ddpfPixelFormat.dwRBitMask;
       wGMask = (WORD)ddsd.ddpfPixelFormat.dwGBitMask;
       wBMask = (WORD)ddsd.ddpfPixelFormat.dwBBitMask;
 
-      switch (forceVideoMode) 
+      if (!rgb565GameSurfaces_) switch (forceVideoMode)
       {
          case 5:
    			wRMask = 5;
@@ -277,7 +403,8 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
       ddbltfx.dwFillColor = 0;
       
       LOG << "* DRW = 4- lpDXPrimarySurface->Blt\r\n";
-      lpDXPrimarySurface->Blt(NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT,&ddbltfx);
+      if (!rgb565GameSurfaces_)
+         lpDXPrimarySurface->Blt(NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT,&ddbltfx);
       lpDXComplexSurface->Blt(NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT,&ddbltfx);
       LOG << "* DRW = 5- Fin Windowed...\r\n";
    }
@@ -451,6 +578,8 @@ void IDirectXDraw::Release(void) {
    // Do not call the presentation backend after its surfaces are released.
    directDrawFrames.Unbind(*this);
    wgpuPresentation.Stop();
+   rgb565GameSurfaces_ = false;
+   gdiFallbackLogged_ = false;
 /* Close the DirectX Draw Environment.
  */                      
 	if (lpBackBuffer/* && g_App.isFocus() */) { //BLBL Freeze test
@@ -1275,7 +1404,16 @@ void IDirectXDraw::Flip()
       OffsetRect(&rcRectDest, p.x, p.y);
 
       lpDXPrimarySurface->SetClipper( lpClipper );
-      lpDXPrimarySurface->Blt(&rcRectDest, lpDXComplexSurface, NULL, DDBLT_WAIT ,NULL);
+      HRESULT presented = lpDXPrimarySurface->Blt(&rcRectDest, lpDXComplexSurface, NULL, DDBLT_WAIT, NULL);
+      if (FAILED(presented) && rgb565GameSurfaces_) {
+         const bool ok = PresentRgb565WithGdi(siGethWnd(), lpDXComplexSurface);
+         if (!gdiFallbackLogged_) {
+            t5c::render::TraceRenderLaunch("surface", ok ?
+                "DirectDraw cross-format presentation failed; GDI RGB565 fallback active" :
+                "DirectDraw and GDI RGB565 presentation failed");
+            gdiFallbackLogged_ = true;
+         }
+      }
    }
    else if( /*g_App.isFocus() && */!Custom.gWindowed )//BLBL Freeze test
    {

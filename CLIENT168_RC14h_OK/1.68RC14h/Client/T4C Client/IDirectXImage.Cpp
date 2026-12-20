@@ -34,7 +34,7 @@ HRESULT IDirectXImage::Create(int dwWidth,int dwHeight) {
 	
 
 
-   if ((hresult = lpDXDirectDraw->lpdd->CreateSurface(&image, 
+   if ((hresult = lpDXDirectDraw->CreateGameSurface(&image, 
 		&lpImageSurface, NULL)) != DD_OK)																
    // Can't create the Image Surface.
       return hresult;

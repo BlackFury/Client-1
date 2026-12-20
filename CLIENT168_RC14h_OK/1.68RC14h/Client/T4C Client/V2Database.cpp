@@ -613,7 +613,7 @@ void CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii,
 		Surface.dwWidth = wWidth;
 		Surface.dwHeight = wHeight;
 		//		LOG << "NAME : " << IndexInfo[dwIdxPos].lpszID << ", " << wWidth << ", " << wHeight << "\r\n";
-		DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Surface, &(*lplpSpriteInfo)->Data.lpDDSurface, NULL), "Cheap Ass");
+		DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Surface, &(*lplpSpriteInfo)->Data.lpDDSurface, NULL), "Cheap Ass");
 
 		DDCOLORKEY ddColorKey;
 		memset(&ddColorKey, (*lplpSpriteInfo)->Header.ushTransColor, sizeof(DDCOLORKEY));
@@ -652,7 +652,7 @@ void CV2Database::LoadSpriteUnpack_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEAD
 	Surface.ddsCaps.dwCaps = DDSCAPS_SYSTEMMEMORY;
 	Surface.dwWidth = wWidth;
 	Surface.dwHeight = wHeight;
-	DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&Surface, &(*lplpSpriteInfo)->Data.lpDDSurface, NULL), "Cheap Ass");
+	DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&Surface, &(*lplpSpriteInfo)->Data.lpDDSurface, NULL), "Cheap Ass");
 
 	WORD wPal, wRed, wGreen, wBlue;
 //////////////////////////////////////////////////////////////////////////////////////////

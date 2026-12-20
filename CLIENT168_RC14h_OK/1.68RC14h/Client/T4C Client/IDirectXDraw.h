@@ -34,7 +34,10 @@ inline bool IsPrimaryDrawBufferOn(){
 
 // DirectDraw, DirectSurface and DirectPallette simplified class.
 class IDirectXDraw {
-	private:
+    private:
+        bool rgb565GameSurfaces_;
+        bool gdiFallbackLogged_;
+
 	public:
 	   LPDIRECTDRAWSURFACE lpFrontBuffer;	  // Pointer to the Primary Surface
 	   LPDIRECTDRAWSURFACE lpBackBuffer;	  // Pointer to the Back Surface
@@ -75,6 +78,11 @@ class IDirectXDraw {
 			            int ScreenBPP= 16, int forceVideoMode = 0);    // Class Initialisation 
 		void Release(void);                   // Class Closing
 		void RestoreDisplayMode(void);
+
+        // Allocate every historical offscreen surface through the same format
+        // policy. Primary/display surfaces are deliberately not routed here.
+        HRESULT CreateGameSurface(LPDDSURFACEDESC desc, LPDIRECTDRAWSURFACE* surface,
+                                  IUnknown* outer);
 
         //LPDIRECTDRAWSURFACE PicklockFrontBuffer( LPRECT lpRect, LPDDSURFACEDESC sur, DWORD flags, HANDLE hEvent );
         LPDIRECTDRAWSURFACE PicklockBackBuffer( LPRECT lpRect, LPDDSURFACEDESC sur, DWORD flags, HANDLE hEvent );

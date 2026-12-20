@@ -193,10 +193,10 @@ QWORD FileTime2QWord(FILETIME *);
 //++NMNMNM [NEW GUI CV2Sprite Sprite]
 //extern Sprite IntroP[NM_CONNECT_SCREEN_NBR_BACK_ANIM];
 extern CV2Sprite    Intro[NM_CONNECT_SCREEN_NBR_BACK_ANIM];
-//extern CV2Sprite    Connect_D_Anim[36]; // steph désactivation
+//extern CV2Sprite    Connect_D_Anim[36]; // steph dÃ©sactivation
 extern CV2Sprite    Connect_Title2;
 /* extern CV2Sprite    Connect_D;
-extern CV2Sprite    Connect_V; */ // steph désactivation
+extern CV2Sprite    Connect_V; */ // steph dÃ©sactivation
 extern CV2Sprite    Connect_Main_Back;
 extern CV2Sprite    Connect_Main_BtnN;
 extern CV2Sprite    Connect_Main_BtnD;
@@ -365,7 +365,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
    DWORD dwTextOnFullScreenCnt = 0;
 
    DWORD tLastTick = 0;
-   float FramePerSecond=0;//BLBLBL initialisation à 0
+   float FramePerSecond=0;//BLBLBL initialisation Ã  0
    
    while (!g_Var.inGame)
    {
@@ -379,11 +379,11 @@ UINT WINAPI DrawThread(LPVOID pParam)
 
 #if 0
    //sprintf(Buf2, "%s","Alpha"); 
-   //sprintf(Buf2, "%s","Bêta");     //1-3   (3)
+   //sprintf(Buf2, "%s","BÃªta");     //1-3   (3)
    //sprintf(Buf2, "%s","Gamma");  //2-4   (2)
    //sprintf(Buf2, "%s","Delta");  //1-4   (1)
    //sprintf(Buf2, "%s","Epsilon");    //1-2-3 (3)
-   //sprintf(Buf2, "%s","Zêta");  //3-4   (1)
+   //sprintf(Buf2, "%s","ZÃªta");  //3-4   (1)
 #endif
    int dwCode1 = 0; //0 to block code
    int dwCode2 = 0; //0 to block code
@@ -391,7 +391,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
    switch(dwCode1)
    {
       case 1: sprintf(strCode,"%s","Alpha"); break;
-      case 2: sprintf(strCode,"%s","Bêta"); break;
+      case 2: sprintf(strCode,"%s","BÃªta"); break;
       case 3: sprintf(strCode,"%s","Gamma"); break;
       case 4: sprintf(strCode,"%s","Delta"); break;
       case 5: sprintf(strCode,"%s","Epsilon"); break;
@@ -886,7 +886,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
       {
          if(g_Var.minimizeState)
          {
-            Sleep(5);//BLBLBL changé 100 à 5 pour que le jeu aille même vitesse quand réduit
+            Sleep(5);//BLBLBL changÃ© 100 Ã  5 pour que le jeu aille mÃªme vitesse quand rÃ©duit
          }
          else
          {
@@ -1003,9 +1003,9 @@ void TFCSocket::MainThread(void) {
         } 
         
         if ( WantPreGame && bSendPreGame ) {//BLBLBL 26 mars test de renvoi de demande de pregame si on recoit vraiment rien
-			Sleep (4000); //on attends au moins 4 secondes pour laisser le temps au serveur de répondre
+			Sleep (4000); //on attends au moins 4 secondes pour laisser le temps au serveur de rÃ©pondre
 
-            //on reprépare le paquet et on le renvoie :
+            //on reprÃ©pare le paquet et on le renvoie :
 			TFCPacket Send;
             Send << (short)13; //PutPlayerIngame
             Send << (char)strlen(MenuName);
@@ -1049,7 +1049,7 @@ void TFCSocket::MainThread(void) {
             g_GameMusic.Stop();
             DXDClear();
             DXDFlip();   
-            /*DXDClear();*/ //BLBLBL 23 mars 09 : viré ces trucs en doublon
+            /*DXDClear();*/ //BLBLBL 23 mars 09 : virÃ© ces trucs en doublon
 
             g_Pal.SetCurrentPal(GamaPal[g_SaveGame.GetOptionsParam()->dwBrightness-1].GetPalette());
             g_Pal.SetVisiblePal(GamaPal[g_SaveGame.GetOptionsParam()->dwBrightness-1].GetPalette());
@@ -1060,7 +1060,7 @@ void TFCSocket::MainThread(void) {
             {
                // Load.PCX for 800 and 1024
                char strLOADName[20];
-               sprintf(strLOADName,"%d.PCX", g_Global.GetScreenH()); // steph LOAD retiré // steph H ScreenH au lieu de ScreenW
+               sprintf(strLOADName,"%d.PCX", g_Global.GetScreenH()); // steph LOAD retirÃ© // steph H ScreenH au lieu de ScreenW
                if (diLoading.LoadImage(strLOADName,g_Global.GetScreenW(),g_Global.GetScreenH())) 
                {
                   DXDClear();
@@ -1072,7 +1072,7 @@ void TFCSocket::MainThread(void) {
             } 
             catch (...) 
             {
-               LOG << "* WRN = PCX\r\n"; // steph LOAD. retiré
+               LOG << "* WRN = PCX\r\n"; // steph LOAD. retirÃ©
             };
  
             /*
@@ -1245,7 +1245,7 @@ void TFCSocket::MainThread(void) {
 
 				
 				  CAutoLock lock( RootBoxUI::GetInstance()->GetLock() );
-				//ChatterUI *chatterUI = ChatterUI::GetInstance(); // steph désactivation
+				//ChatterUI *chatterUI = ChatterUI::GetInstance(); // steph dÃ©sactivation
 
 				BOOL boIsAnyInterfaceUIBlockingMove = FALSE;
 				{	
@@ -1253,7 +1253,7 @@ void TFCSocket::MainThread(void) {
 						  (chatterUI->IsShown() && chatterUI->IsMinimized() == FALSE)
 						  || (ChestUI::GetInstance()->IsShown())
 						  || (TradeUI::GetInstance()->IsShown())
-						) */ // steph désactivation
+						) */ // steph dÃ©sactivation
 
 
 					/////////////////////////
@@ -1719,7 +1719,7 @@ void TFCSocket::MenuThread(void)
    diLoading.LoadImage(strISPName,g_Global.GetScreenW(),g_Global.GetScreenH());
    //DXDClear();
    DXDBlt(diLoading);
-   DXDFlip();*///BLBLBL test de désactivation ISP.PCX
+   DXDFlip();*///BLBLBL test de dÃ©sactivation ISP.PCX
    
     
    unsigned short  Type;
@@ -1774,7 +1774,7 @@ void TFCSocket::MenuThread(void)
       ddSurfaceDesc.dwHeight          = 40;
       ddSurfaceDesc.dwWidth           = 47;
       
-      DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&ddSurfaceDesc, &lpSafe, NULL), "Add Mouse Cursor 543");
+      DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&ddSurfaceDesc, &lpSafe, NULL), "Add Mouse Cursor 543");
       
       MOUSEINUSE = true;
    }
@@ -1966,7 +1966,7 @@ void TFCSocket::MenuThread(void)
             
 
 
-            //Connect_Title2.DrawSpriteN((g_Global.GetScreenW()-Connect_Title2.GetWidth())/2, dwOffset, &vsffx2); // steph désactivation
+            //Connect_Title2.DrawSpriteN((g_Global.GetScreenW()-Connect_Title2.GetWidth())/2, dwOffset, &vsffx2); // steph dÃ©sactivation
             //Connect_D    .DrawSpriteN(10                           , g_Global.GetScreenH()-85, &vsffx2);
 
             /* Connect_D_Anim[dwDisplayIndexLA].DrawSpriteN(15 , g_Global.GetScreenH()-Connect_D_Anim[dwDisplayIndexLA].GetHeight()-15, &vsffx2);
@@ -1980,7 +1980,7 @@ void TFCSocket::MenuThread(void)
                {
                   dwDisplayIndexLA = 0;
                }
-            } */ // steph désactivation
+            } */ // steph dÃ©sactivation
          }
          
          
@@ -2211,7 +2211,7 @@ void TFCSocket::MenuThread(void)
                dwYBtn = dwYBox+67;
                
                int dwTPos = 0;
-               for(ib=0;ib<3;ib++) // DaP int retiré
+               for(ib=0;ib<3;ib++) // DaP int retirÃ©
                {
                   if(ib == 0)
                      dwTPos = 105;    //entrer
@@ -2708,13 +2708,13 @@ void TFCSocket::MenuThread(void)
                              Intro[i].Release();
 
                           /* for(int i=0;i<36;i++) // steph ajout de int
-                             Connect_D_Anim[i].Release(); */ // steph désactivation
+                             Connect_D_Anim[i].Release(); */ // steph dÃ©sactivation
 
 
                           //Connect_Title.Release();
 						  /* Connect_Title2.Release();
                           Connect_D.Release();
-                          Connect_V.Release(); */ // steph désactivation
+                          Connect_V.Release(); */ // steph dÃ©sactivation
                           Connect_Main_Back.Release();
                           Connect_Main_BtnN.Release();
                           Connect_Main_BtnD.Release();
@@ -3111,7 +3111,7 @@ void TFCSocket::MenuThread(void)
                dwYBtn = dwYBox+67;
                int dwBtnMouseClick = -1;
 			   int ib; // DaP ajout
-               for(ib=0;ib<3;ib++) // DaP int retiré
+               for(ib=0;ib<3;ib++) // DaP int retirÃ©
                {
                   if(ib == 1 && NbOfPlayer >= MaxCharactersPerAccount) 
                   {
@@ -3216,12 +3216,12 @@ void TFCSocket::MenuThread(void)
                               Intro[i].Release();
 
                            /* for(int i=0;i<36;i++) // steph ajout de int
-                                Connect_D_Anim[i].Release(); */ // steph désactivation
+                                Connect_D_Anim[i].Release(); */ // steph dÃ©sactivation
                         
                            //Connect_Title.Release();
 						   /* Connect_Title2.Release();
                            Connect_D.Release();
-                           Connect_V.Release(); */ // steph désactivation
+                           Connect_V.Release(); */ // steph dÃ©sactivation
                            Connect_Main_Back.Release();
                            Connect_Main_BtnN.Release();
                            Connect_Main_BtnD.Release();
@@ -3601,7 +3601,7 @@ void TFCSocket::MenuThread(void)
                int dwYBtn = dwYBox+74;
                int dwSelectedZone = -1;
 			   int ib; // DaP ajout
-               for(ib=0;ib<2;ib++) // DaP int retiré
+               for(ib=0;ib<2;ib++) // DaP int retirÃ©
                {
                   if(IsOnButton(Chose,x,y,&PS_Btn_N,dwXBtn,dwYBtn))
 				  {
@@ -3727,12 +3727,12 @@ void ManageAutoMove(char* strKeyInput)
       else if(strKeyInput[DIK_LEFT])
          NMAutoDir = 4;
 
-      if(NMAutoDir > 0) */ // steph désactivation
+      if(NMAutoDir > 0) */ // steph dÃ©sactivation
       {
          NMAutoMove = true;
          ChatterUI::GetInstance()->AddBackscrollItem("","AutoMove enabled.",RGB(255,255,255),true); // steph AutoMove enabled. au lieu de Starting AutoMove...
          
-      //} // steph désactivation
+      //} // steph dÃ©sactivation
    }
    else if(NMAutoMove)
    {
@@ -3740,7 +3740,7 @@ void ManageAutoMove(char* strKeyInput)
       /* if(/*strKeyInput[DIK_LCONTROL] ||*/ /*strKeyInput[DIK_NUMPAD5] ||
          strKeyInput[DIK_F1 ] || strKeyInput[DIK_F2 ] || strKeyInput[DIK_F3 ] || strKeyInput[DIK_F4 ] ||
          strKeyInput[DIK_F5 ] || strKeyInput[DIK_F6 ] || strKeyInput[DIK_F7 ] || strKeyInput[DIK_F8 ] ||
-         strKeyInput[DIK_F9 ] || strKeyInput[DIK_F10] || strKeyInput[DIK_F11] || strKeyInput[DIK_F12]    ) */ // steph désactivation
+         strKeyInput[DIK_F9 ] || strKeyInput[DIK_F10] || strKeyInput[DIK_F11] || strKeyInput[DIK_F12]    ) */ // steph dÃ©sactivation
 		  if (strKeyInput[DIK_DELETE]) // steph ajout
       {
          NMAutoMove = false;

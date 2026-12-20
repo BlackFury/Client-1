@@ -21,7 +21,14 @@ T5C_RENDERER=wgpu continues using DirectDraw. The supplied launchers pass an
 explicit command-line switch as well as environment selection; renderer intent
 is preserved on the historical client restart.
 If the DLL is absent, a GPU is unavailable or upload/present fails, the client
-uses its DirectDraw windowed path. T5C-render.log in the game directory records the launcher and startup
+uses its DirectDraw windowed path, with a GDI RGB565 fallback if a
+cross-format DirectDraw blit fails. In wgpu windowed mode the legacy frame,
+sprites, terrain, temporary surfaces and cursor are explicitly allocated as
+system-memory RGB565 surfaces, independently of the desktop pixel format.
+Disable XP compatibility and the reduced-color setting when testing the new
+path. If RGB565 allocation is rejected, the client logs the HRESULT instead
+of handing a 32-bit surface to the historical rasterizer. The classic launch
+mode still uses its original surface policy. T5C-render.log in the game directory records the launcher and startup
 selection, actual adapter backend, first presented frame, and any fallback.
 The C++ startup/bridge traces fall back to %TEMP%\T5C-render.log if the game
 directory is not writable.

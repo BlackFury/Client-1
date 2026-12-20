@@ -17,6 +17,38 @@ struct PixelFormat {
     std::uint32_t alphaMask;
 };
 
+// The historical rasterizer works on little-endian 16-bit words, not
+// desktop-native pixels. Keep this format stable when using a modern presenter.
+inline PixelFormat Rgb565Format() {
+    return {16, 0xf800, 0x07e0, 0x001f, 0};
+}
+inline bool IsRgb565(const PixelFormat& f) {
+    const PixelFormat expected = Rgb565Format();
+    return f.bitsPerPixel == expected.bitsPerPixel &&
+        f.redMask == expected.redMask && f.greenMask == expected.greenMask &&
+        f.blueMask == expected.blueMask && f.alphaMask == 0;
+}
+
+// A Windows DIB has DWORD-aligned scanlines; a locked game surface may
+// have a different pitch. Bound the calculation before using either.
+struct Rgb565DibLayout {
+    std::size_t rowBytes;
+    std::size_t pitch;
+    std::size_t byteCount;
+    std::size_t sourceBytes;
+};
+inline bool DescribeRgb565Dib(std::size_t width, std::size_t height,
+    std::size_t sourcePitch, Rgb565DibLayout& result) {
+    if (!width || !height || width > 8192 || height > 8192) return false;
+    const std::size_t rowBytes = width * 2;
+    if (sourcePitch < rowBytes ||
+        height - 1 > (static_cast<std::size_t>(-1) - rowBytes) / sourcePitch)
+        return false;
+    const std::size_t pitch = (rowBytes + 3) & ~static_cast<std::size_t>(3);
+    result = {rowBytes, pitch, pitch * height, sourcePitch * (height - 1) + rowBytes};
+    return true;
+}
+
 struct ImageView {
     const std::uint8_t* pixels;
     std::size_t byteCount;

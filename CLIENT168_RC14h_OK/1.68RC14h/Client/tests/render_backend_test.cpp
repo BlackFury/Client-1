@@ -70,6 +70,20 @@ extern "C" int T5C_RUST_CALL t5c_pcx_blit_rgb16(
 
 int main(int argc, char** argv) {
     assert(argc == 2);
+    const auto rgb565 = Rgb565Format();
+    assert(IsRgb565(rgb565));
+    assert(!IsRgb565({16, 0x7c00, 0x03e0, 0x001f, 0}));
+    assert(!IsRgb565({32, 0x00ff0000, 0x0000ff00, 0x000000ff, 0}));
+    assert(!IsRgb565({16, 0xf800, 0x07e0, 0x001f, 1}));
+    Rgb565DibLayout dib = {};
+    assert(DescribeRgb565Dib(3, 2, 10, dib));
+    assert(dib.rowBytes == 6 && dib.pitch == 8 && dib.byteCount == 16 && dib.sourceBytes == 16);
+    assert(DescribeRgb565Dib(1280, 720, 2560, dib));
+    assert(dib.rowBytes == 2560 && dib.pitch == 2560 && dib.byteCount == 1843200);
+    assert(!DescribeRgb565Dib(3, 2, 5, dib));
+    assert(!DescribeRgb565Dib(0, 2, 8, dib));
+    assert(!DescribeRgb565Dib(8193, 2, 20000, dib));
+    assert(!DescribeRgb565Dib(2, 3, static_cast<std::size_t>(-1), dib));
     assert(SameAspect(1280, 720, 2560, 1440));
     assert(SameAspect(1280, 800, 1920, 1200));
     assert(!SameAspect(1280, 800, 2560, 1440));

@@ -5061,12 +5061,12 @@ void TileSet::CreateView(void) {
 		LandType.dwWidth           = (ViewWidth+2)  * TileWidth;
 		LandType.dwHeight          = (ViewHeight+2) * TileHeight;
 
-      lpDXDirectDraw->lpdd->CreateSurface(&LandType, &lpSmoothSurface2, NULL);
-	   lpDXDirectDraw->lpdd->CreateSurface(&LandType, &lpFractalSurface, NULL);
+      DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&LandType, &lpSmoothSurface2, NULL), "Create terrain surface");
+	   DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&LandType, &lpFractalSurface, NULL), "Create terrain surface");
 
 		LandType.dwWidth           = g_Global.GetScreenW();
 		LandType.dwHeight          = g_Global.GetScreenH();
-      lpDXDirectDraw->lpdd->CreateSurface(&LandType, &lpPreLightSurface, NULL);
+      DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&LandType, &lpPreLightSurface, NULL), "Create terrain surface");
 
 		
 		// OBJECT QUI SONT LOADER ET QUI NE SERVENT PRESENTEMENT A RIEN
@@ -11989,7 +11989,7 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
          SpriteZoom.dwWidth           = g_Global.GetScreenW();
          SpriteZoom.dwHeight          = g_Global.GetScreenW();
          
-         DXDErrorHandle(lpDXDirectDraw->lpdd->CreateSurface(&SpriteZoom, &lpBackBuffer, NULL), "Surface Zoom");
+         DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&SpriteZoom, &lpBackBuffer, NULL), "Surface Zoom");
          lpBackBuffer->Lock(NULL, &Surface, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
       }
 
