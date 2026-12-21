@@ -56,7 +56,7 @@ void T3SoundBuffer::Create(T3Filter* filter, DWORD type, DWORD bufferTime) {
     scratch_.resize(target_);
     stream_ = Device().Create(format_);
     if (!stream_) {
-        SdlAudioDevice::LogError("SDL3 stream create failed");
+        Device().LogError("SDL3 stream create failed");
         ReleaseLocked();
         return;
     }
@@ -123,7 +123,7 @@ void T3SoundBuffer::Play(BOOL repeat) {
     bool ok = loop_ ? FillLocked() :
         (pcm_ && Device().Put(stream_, pcm_->data(), static_cast<int>(size_)) && Device().Flush(stream_));
     if (!ok || !Device().Start(stream_)) {
-        SdlAudioDevice::LogError("SDL3 playback start failed");
+        Device().LogError("SDL3 playback start failed");
         StopLocked();
         return;
     }
@@ -141,7 +141,7 @@ void T3SoundBuffer::TickLocked() {
     if (!playing_ || !stream_) return;
     if (loop_) {
         if (!FillLocked()) {
-            SdlAudioDevice::LogError("SDL3 audio refill failed");
+            Device().LogError("SDL3 audio refill failed");
             StopLocked();
         }
     } else {

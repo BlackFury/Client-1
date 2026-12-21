@@ -44,7 +44,7 @@ bool T3SoundManager::Create(HWND, DWORD, WORD, WORD, std::string& error) {
     ug_T3SoundManager = this;
     if (fFlag & TS_SOUNDDRIVER) return true;
     if (!Device().Open(error)) {
-        SdlAudioDevice::LogError("SDL3 audio unavailable; client can continue muted");
+        Device().LogError("SDL3 audio unavailable; client can continue muted");
         return false;
     }
     hEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
