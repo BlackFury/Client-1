@@ -78,7 +78,7 @@ CV2PalManager::CV2PalManager()
    delete[] pchData;
    delete[] pCompressed;
    delete[] pstrMD5;
-   if (!index.Valid() || !index.Count())
+   if (!index.Valid() || !index.Count() || !index.PrepareLookup())
    {
       t5c::render::TraceRenderLaunch("resource-index", "Rust palette index rejected");
       return;
@@ -101,9 +101,10 @@ CV2PalManager::CV2PalManager()
    }
    m_dwNbrPalette = static_cast<UINT>(index.Count());
    char trace[128] = {};
-   _snprintf_s(trace, sizeof(trace), _TRUNCATE, "Rust palette index parsed: %u records, %u skipped",
+   _snprintf_s(trace, sizeof(trace), _TRUNCATE, "Rust palette index parsed: %u records, %u skipped (Rust lookup active)",
        m_dwNbrPalette, static_cast<unsigned>(index.Skipped()));
    t5c::render::TraceRenderLaunch("resource-index", trace);
+   m_resourceIndex.Swap(index);
 
    //m_plRefPal.LoadPalette("Bright1"); // DaP désactivation (semble empêcher le lancement du jeu)
    
@@ -115,59 +116,13 @@ CV2PalManager::~CV2PalManager()
     delete []m_pV2Palette;
 }
 
-LPBYTE CV2PalManager::GetPal(const char *lpszID, int PalNb) 
+LPBYTE CV2PalManager::GetPal(const char *lpszID, int PalNb)
 {
-	UINT iLen = 0;//NM
-	LPBYTE lpbBestPal = m_plRefPal.lpSpritePal;
-   //if(m_plRefPal.lpSpritePal != NULL)
-   //   return lpbBestPal;
-
-	char Temp[100];
-	for (int i = m_dwNbrPalette-1; i >= 0; i--) 
-	{
-		if (PalNb == 1) 
-		{
-			if (!strnicmp(m_pV2Palette[i].lpszID, lpszID, strlen(m_pV2Palette[i].lpszID)) && iLen < strlen(m_pV2Palette[i].lpszID))  {
-				lpbBestPal = (LPBYTE)(m_pV2Palette[i]).lpSpritePal;
-				iLen = strlen(m_pV2Palette[i].lpszID);
-			}
-		} 
-		else 
-		{
-			if( PalNb < 10 ) 
-			{
-				if (m_pV2Palette[i].lpszID[strlen(m_pV2Palette[i].lpszID)-1] == PalNb + '0')  
-				{
-					strcpy(Temp, m_pV2Palette[i].lpszID);
-					Temp[strlen(Temp)-1] = 0;
-					if (!strnicmp(Temp, lpszID, strlen(Temp)) && iLen < strlen(Temp))  
-					{
-						LOG << "\r\nSelecting pallet for sprite (pallet under 10) " << m_pV2Palette[i].lpszID;
-						LOG << "\r\nSelected best pallet ("<< PalNb << ") : " << (unsigned char)(m_pV2Palette[i]).lpSpritePal;
-						lpbBestPal = (LPBYTE)(m_pV2Palette[i]).lpSpritePal;
-						iLen = strlen(Temp);
-					}
-				}
-			} 
-			else 
-			{
-				string strTemp(m_pV2Palette[i].lpszID);
-				if (strTemp.size() >= 2 && atoi(strTemp.substr(strTemp.size()-2, 2).c_str()) == PalNb)  
-				{
-					strcpy(Temp, m_pV2Palette[i].lpszID);
-					Temp[strlen(Temp)-2] = 0;
-					if (!strnicmp(Temp, lpszID, strlen(Temp)) && iLen < strlen(Temp))  
-					{
-						LOG << "\r\nSelecting pallet for sprite (pallet above 10) " << m_pV2Palette[i].lpszID;
-						LOG << "\r\nSelected best pallet ("<< PalNb << ") : " << (unsigned char)(m_pV2Palette[i]).lpSpritePal;
-						lpbBestPal = (LPBYTE)(m_pV2Palette[i]).lpSpritePal;
-						iLen = strlen(Temp);
-					}
-				}
-			}
-		}
-	}
-	return lpbBestPal;
+    // On a miss keep the original reference palette, not a different default.
+    const size_t ordinal = m_resourceIndex.FindPalette(lpszID, PalNb);
+    return m_pV2Palette && ordinal < m_dwNbrPalette
+        ? reinterpret_cast<LPBYTE>(m_pV2Palette[ordinal].lpSpritePal)
+        : m_plRefPal.lpSpritePal;
 }
 
 LPBYTE CV2PalManager::GetPalIndex(const char *lpszID, int PalNb) 

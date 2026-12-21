@@ -365,7 +365,7 @@ jobs:
           $map = Get-Content -Raw (Join-Path $release 'T4C.map')
           if ($map -notmatch 't5c_zlib_inflate' -or $map -match '(?im)\bzlib:.*\.obj\s*$') { throw 'T4C.exe must link Rust zlib and not the original zlib static objects.' }
           Write-Host 'T4C.exe linker map confirms Rust zlib, no legacy zlib objects.'
-          foreach ($symbol in @('t5c_index_parse','t5c_index_read_vsb','t5c_index_sprite_at','t5c_index_palette_at','t5c_index_sound_at')) {
+          foreach ($symbol in @('t5c_index_parse','t5c_index_read_vsb','t5c_index_sprite_at','t5c_index_palette_at','t5c_index_sound_at','t5c_index_prepare_lookup','t5c_index_find','t5c_index_palette_find','t5c_index_unique')) {
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing Rust resource index symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms Rust resource index integration.'

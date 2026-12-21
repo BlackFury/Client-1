@@ -157,9 +157,16 @@ empty palette ID) are skipped and counted; a truncated record layout is
 rejected. The VSB index is read directly through the encrypted Rust archive
 handle, validates the count and every payload range against the complete index
 and physical file size, and preserves duplicate IDs and entry order. The
-existing C++ map, case-insensitive comparison, last-wins DDA / first-wins VSB
-lookups, palette selection and reference-counted caches remain unchanged.
-Rust owns the temporary parsed indexes; C++ only copies validated entries.
+Rust index now retains a case-insensitive name lookup for the lifetime of the
+database. DDA duplicates resolve to their last original record ordinal; VSB
+duplicates resolve to their first (sound handles retain the original ordinal).
+A byte-folding table from the native CRT preserves legacy identifier comparison
+without Unicode conversion. Palette lookup preserves the reverse scan, strict
+longest prefix, and numbered suffix rules, with the original default palette.
+The duplicate C++ sprite name map is removed; native sprite and sound objects
+and reference counts remain in C++ cache slots, indexed by Rust ordinals.
+Native palette bytes are kept alive in the C++ palette cache. On lookup failure
+the existing missing-resource behavior is retained.
 
 T5C-render.log records "Rust DDA index parsed", "Rust palette index parsed",
 and "Rust VSB index parsed" with entry counts; check for skipped or rejected
@@ -167,3 +174,8 @@ records on installed resources. CI exercises synthetic legacy C++ record
 layouts and a VSB encoded with the original RandomTable over multiple 4KiB
 pages, including duplicate IDs, exact RGB bytes, malformed inputs and PCM
 reads. No format, resource files, server or network protocol changes.
+
+CI compares the Rust lookup against historical C++ stricmp/strnicmp and
+GetPal behavior, including duplicate names, reverse ties, numbered palettes,
+missing names, case folding, and long VSB names. All three index log lines
+now include "Rust lookup active". Native cache object ownership is unchanged.

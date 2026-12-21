@@ -76,7 +76,7 @@ void VSBDataBase::LoadIndex(void) {
         return;
     }
     T5cResourceIndex index(lpbDataBuffer.ReadVsbIndex());
-    if (!index.Valid() || !index.Count())
+    if (!index.Valid() || !index.Count() || !index.PrepareLookup())
     {
         t5c::render::TraceRenderLaunch("resource-index", "Rust VSB index rejected");
         lpbDataBuffer.Release();
@@ -112,9 +112,10 @@ void VSBDataBase::LoadIndex(void) {
     IndexInfo = entries;
     dwNbIndex = static_cast<DWORD>(index.Count());
     qwOffset = index.VsbEnd();
+    m_resourceIndex.Swap(index);
     char trace[128] = {};
-    _snprintf_s(trace, sizeof(trace), _TRUNCATE, "Rust VSB index parsed: %u records",
-        static_cast<unsigned>(dwNbIndex));
+    _snprintf_s(trace, sizeof(trace), _TRUNCATE, "Rust VSB index parsed: %u records, %u unique IDs (Rust lookup active)",
+        static_cast<unsigned>(dwNbIndex), static_cast<unsigned>(m_resourceIndex.Unique()));
     t5c::render::TraceRenderLaunch("resource-index", trace);
 }
 
@@ -131,18 +132,11 @@ DWORD VSBDataBase::LoadWave(
     }
     *lplpvsbInfo = NULL;
 	
-	DWORD Offset = 0xFFFFFFFF; // Offset of the ID.
-	DWORD      dwIdxPos = 0;				  // Index Position.
-	
-	for (DWORD Index = 0; Index < dwNbIndex; Index++) {
-	// Search the Offset of the Sprite
-      if (!stricmp(IndexInfo[Index].lpszID, lpszID)) {
-		// Sprite ID si found.
-			Offset = IndexInfo[Index].dwOffset;
-			dwIdxPos = Index;
-			Index= dwNbIndex;
-		}
-	}
+    // Rust retains the first matching record's original ordinal.
+    const size_t ordinal = m_resourceIndex.Find(lpszID);
+    const DWORD dwIdxPos = static_cast<DWORD>(ordinal);
+    const DWORD Offset = IndexInfo && ordinal < dwNbIndex
+        ? IndexInfo[ordinal].dwOffset : 0xFFFFFFFF;
 
    if (Offset == 0xFFFFFFFF) {
 	// Cannot find the Sprite ID

@@ -2,6 +2,7 @@
 #define __DATA2
 
 #include "MemMapFile.h"
+#include "RustResourceIndex.h"
 
 typedef struct _VSBINFO {
    WORD wHertz;
@@ -34,6 +35,8 @@ class VSBDataBase {
       DWORD LoadWave(LPTSTR, LPVSBINFO *);
       DWORD LoadChunck(DWORD, LPVSBINFO *, DWORD, DWORD, LPBYTE);
       void Release(int);
+   private:
+      T5cResourceIndex m_resourceIndex;
 };
 // Unique Global
 extern VSBDataBase ug_Database2_44444;

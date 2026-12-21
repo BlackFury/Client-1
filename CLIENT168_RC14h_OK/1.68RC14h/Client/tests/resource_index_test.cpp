@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <wchar.h>
 #include <vector>
 #include <string>
@@ -71,6 +72,12 @@ int wmain(int argc, wchar_t** argv)
     {
         T5cResourceIndex index(t5c_index_parse(dda.data(), dda.size(), 0));
         CHECK(index.Valid() && index.Count() == 2 && index.Skipped() == 2);
+        CHECK(index.Find("sample") == static_cast<size_t>(-1));
+        CHECK(index.PrepareLookup());
+        CHECK(index.Unique() == 1);
+        CHECK(index.Find("sAmPlE") == 1);
+        CHECK(index.Find("SAMPLE") == 1);
+        CHECK(index.Find("missing") == static_cast<size_t>(-1));
         T5cSpriteIndexEntry entry;
         for (size_t i = 0; i < 2; ++i)
         {
@@ -98,6 +105,10 @@ int wmain(int argc, wchar_t** argv)
     {
         T5cResourceIndex index(t5c_index_parse(dpd.data(), dpd.size(), 1));
         CHECK(index.Valid() && index.Count() == 2 && index.Skipped() == 1);
+        CHECK(index.PrepareLookup());
+        CHECK(index.FindPalette("BRIGHT1asset", 1) == 0);
+        CHECK(index.FindPalette("bright2Passet", 1) == 1);
+        CHECK(index.FindPalette("missing", 1) == static_cast<size_t>(-1));
         T5cPaletteIndexEntry entry;
         CHECK(index.Get(0, entry));
         CHECK(strcmp(reinterpret_cast<const char*>(entry.name), "Bright1") == 0);
@@ -107,6 +118,42 @@ int wmain(int argc, wchar_t** argv)
         CHECK(memcmp(entry.colors, palettes[1].colors, 768) == 0);
     }
     CHECK(!t5c_index_parse(dpd.data(), dpd.size() - 1, 1));
+
+    // Differential test against the previous GetPal reverse loop.
+    // Includes ties, a shorter prefix, numbered palettes and misses.
+    const std::vector<std::string> paletteNames = {"A", "Arm", "arm", "Arm2",
+        "Arm12", "A2", "12", "Other", "ArM2", "A0", "Other99"};
+    std::vector<LegacyPalette> paletteRecords(paletteNames.size());
+    for (size_t i = 0; i < paletteNames.size(); ++i)
+        strcpy_s(paletteRecords[i].name, paletteNames[i].c_str());
+    auto paletteData = Obfuscate(paletteRecords, 0x66);
+    {
+        T5cResourceIndex index(t5c_index_parse(paletteData.data(), paletteData.size(), 1));
+        CHECK(index.Valid() && index.PrepareLookup());
+        const char* queries[] = {"ARMour", "Ar", "A", "ARM2", "Other", "other99", "zzz", ""};
+        const int nums[] = {0, 1, 2, 9, 10, 12, 99, 100};
+        for (const char* q : queries) for (int num : nums)
+        {
+            size_t best = static_cast<size_t>(-1), bestLen = 0;
+            for (size_t i = paletteNames.size(); i-- > 0;)
+            {
+                std::string prefix = paletteNames[i];
+                if (num == 1) {}
+                else if (num < 10 && prefix.back() == num + '0')
+                    prefix.resize(prefix.size()-1);
+                else if (num >= 10 && prefix.size() >= 2 &&
+                         atoi(prefix.substr(prefix.size()-2).c_str()) == num)
+                    prefix.resize(prefix.size()-2);
+                else continue;
+                if (prefix.size() > bestLen && !_strnicmp(prefix.c_str(), q, prefix.size()))
+                {
+                    best = i;
+                    bestLen = prefix.size();
+                }
+            }
+            CHECK(index.FindPalette(q, num) == best);
+        }
+    }
 
     // Generate a genuine XOR-encrypted VSB index spanning multiple 4 KiB
     // pages. Variable name lengths, duplicate names, and a 255-byte name.
@@ -139,6 +186,19 @@ int wmain(int argc, wchar_t** argv)
     {
         T5cResourceIndex index(t5c_index_read_vsb(reader));
         CHECK(index.Valid() && index.Count() == names.size() && index.VsbEnd() == end);
+        CHECK(index.PrepareLookup());
+        CHECK(index.Unique() == names.size() - 1);
+        CHECK(index.Find("FIXTURE SOUND WITH PADDING 0") == 0);
+        CHECK(index.Find("missing") == static_cast<size_t>(-1));
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            std::string query = names[i];
+            for (char& ch : query) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+            size_t expected = 0;
+            while (expected < names.size() && _stricmp(names[expected].c_str(), query.c_str()))
+                ++expected;
+            CHECK(index.Find(query.c_str()) == expected);
+        }
         T5cSoundIndexEntry entry;
         unsigned char pcm[4];
         for (size_t i = 0; i < names.size(); ++i)
@@ -160,6 +220,6 @@ int wmain(int argc, wchar_t** argv)
     CHECK(reader && !t5c_index_read_vsb(reader));
     t5c_archive_close(reader);
     CHECK(DeleteFileW(path));
-    puts("Rust resource index ABI: DDA offsets/order; palette RGB/name; encrypted VSB multi-page metadata/payload; invalid ranges OK");
+    puts("Rust resource index ABI: DDA offsets/order; palette RGB/name; encrypted VSB multi-page metadata/payload; invalid ranges; Rust name and palette lookup parity OK");
     return 0;
 }

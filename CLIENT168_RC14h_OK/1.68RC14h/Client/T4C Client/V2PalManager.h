@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include "Sprite.h"
+#include "RustResourceIndex.h"
 
 
 
@@ -29,6 +30,9 @@ public:
    UINT     m_dwNbrPalette;
 
    
+
+private:
+   T5cResourceIndex m_resourceIndex;
 
 protected:
    unsigned char CalcChecksumComp2(unsigned char	*pData, unsigned long dwNbrData);

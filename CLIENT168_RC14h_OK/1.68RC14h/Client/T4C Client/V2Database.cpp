@@ -72,19 +72,7 @@ namespace
 			OutputDebugStringA("T5C: indexed sprite conversion failed.\n");
 	}
 
-	struct stricmppred : public std::binary_function<std::string, std::string, bool>
-	{
-		bool operator()(const std::string& x, const std::string& y) const
-		{
-			return(stricmp(x.c_str(), y.c_str()) < 0);
-		}
-	};
 
-	typedef std::map< std::string, LPDATAHEADER, stricmppred > IdMap;
-
-
-	IdMap    idInfo;
-	IdMap    palInfo;
 }
 
 
@@ -115,6 +103,7 @@ CV2Database::CV2Database()
 	m_dwLastFileindexLoaded = -1;
 
 	m_bIndexLoaded = FALSE;
+    m_cache = NULL;
 
 	InitializeCriticalSection(&csThreadLock);
 }
@@ -139,34 +128,24 @@ CV2Database::~CV2Database()
 
 void CV2Database::Release(void)
 {
-	IdMap::iterator itm;
-	for (itm = idInfo.begin(); itm != idInfo.end(); itm++)
-	{
-		LPDATAHEADER ii = (*itm).second;
-		if (ii->pstrNom)
-		{
-			delete[]ii->pstrNom;
-			ii->pstrNom = NULL;
-		}
-		if (ii->lpSpriteInfo)
-		{
-			if (ii->lpSpriteInfo->Data.lpbChunck)
-			{
-				delete[]ii->lpSpriteInfo->Data.lpbChunck;
-				ii->lpSpriteInfo->Data.lpbChunck = NULL;
-			}
-			else if (ii->lpSpriteInfo->Data.lpDDSurface && !g_boQuitApp)
-			{
-				ii->lpSpriteInfo->Data.lpDDSurface->Release();
-				ii->lpSpriteInfo->Data.lpDDSurface = NULL;
-			}
-			delete (ii->lpSpriteInfo);
-			ii->lpSpriteInfo = NULL;
-		}
-		delete ii;
-		ii = NULL;
-	}
-	idInfo.clear();
+    if (m_cache)
+    {
+        for (size_t i = 0; i < m_resourceIndex.Count(); ++i)
+        {
+            LPDATAHEADER ii = &m_cache[i];
+            if (ii->lpSpriteInfo)
+            {
+                if (ii->lpSpriteInfo->Data.lpbChunck)
+                    delete[] ii->lpSpriteInfo->Data.lpbChunck;
+                else if (ii->lpSpriteInfo->Data.lpDDSurface && !g_boQuitApp)
+                    ii->lpSpriteInfo->Data.lpDDSurface->Release();
+                delete ii->lpSpriteInfo;
+            }
+        }
+        delete[] m_cache;
+        m_cache = NULL;
+    }
+    m_resourceIndex.Reset();
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -177,14 +156,13 @@ void CV2Database::Release(LPCTSTR lpszID)
 {
 	EnterCriticalSection(&csThreadLock);
 
-	IdMap::iterator itm = idInfo.find(lpszID);
-	if (itm == idInfo.end())
-	{
-		LeaveCriticalSection(&csThreadLock);
-		return;
-	}
+    LPDATAHEADER ii = FindEntry(lpszID);
+    if (!ii)
+    {
+        LeaveCriticalSection(&csThreadLock);
+        return;
+    }
 
-	LPDATAHEADER ii = (*itm).second;
 	if (ii->dwCount)
 	{
 		ii->dwCount--;
@@ -194,7 +172,7 @@ void CV2Database::Release(LPCTSTR lpszID)
 	{
 		if (ii->lpSpriteInfo->Data.lpbChunck)
 		{
-			delete (ii->lpSpriteInfo->Data.lpbChunck);
+			delete[] ii->lpSpriteInfo->Data.lpbChunck;
 			ii->lpSpriteInfo->Data.lpbChunck = NULL;
 		}
 		else if (ii->lpSpriteInfo->Data.lpDDSurface && !g_boQuitApp)
@@ -215,6 +193,7 @@ void CV2Database::Release(LPCTSTR lpszID)
 //////////////////////////////////////////////////////////////////////////////////////////
 void  CV2Database::LoadIndex()
 {
+    if (m_bIndexLoaded || m_cache) return;
 	// load temporary index files...
 	char   strChksumMd5[33];
 	char   *pstrMD5Part2 = &strChksumMd5[16];
@@ -287,36 +266,38 @@ void  CV2Database::LoadIndex()
         return;
     }
 
+    if (!index.PrepareLookup())
+    {
+        t5c::render::TraceRenderLaunch("resource-index", "Rust DDA lookup unavailable");
+        return;
+    }
+
+    // One stable native slot per record ordinal, with no second string map.
+    // Rust returns the last matching ordinal for duplicate sprite IDs.
+    LPDATAHEADER cache = new (std::nothrow) DATAHEADER[index.Count()]();
+    if (!cache)
+        return;
     for (size_t i = 0; i < index.Count(); ++i)
     {
         T5cSpriteIndexEntry entry;
         if (!index.Get(i, entry))
-            continue;
-        LPDATAHEADER ii = new DATAHEADER();
-        ii->chNbrNom = static_cast<unsigned char>(strlen(reinterpret_cast<const char*>(entry.name)));
-        ii->pstrNom = new char[ii->chNbrNom + 1];
-        memcpy(ii->pstrNom, entry.name, ii->chNbrNom + 1);
-        ii->dwFileOffset = entry.offset;
-        ii->dwDataFileIndex = entry.file;
-
-        // Preserve the case-insensitive std::map and last-record-wins rule.
-        IdMap::iterator itm = idInfo.find(ii->pstrNom);
-        if (itm == idInfo.end())
-            idInfo[ii->pstrNom] = ii;
-        else
         {
-            delete[] (*itm).second->pstrNom;
-            delete (*itm).second;
-            (*itm).second = ii;
+            delete[] cache;
+            return;
         }
+        cache[i].dwFileOffset = entry.offset;
+        cache[i].dwDataFileIndex = entry.file;
     }
 
     char trace[160] = {};
     _snprintf_s(trace, sizeof(trace), _TRUNCATE,
-        "Rust DDA index parsed: %u records, %u skipped, %u unique IDs",
+        "Rust DDA index parsed: %u records, %u skipped, %u unique IDs (Rust lookup active)",
         static_cast<unsigned>(index.Count()), static_cast<unsigned>(index.Skipped()),
-        static_cast<unsigned>(idInfo.size()));
+        static_cast<unsigned>(index.Unique()));
     t5c::render::TraceRenderLaunch("resource-index", trace);
+    m_resourceIndex.Swap(index);
+    m_cache = cache;
+
 
 	//load data memory map file...
 	char strName[128];
@@ -360,7 +341,7 @@ bool CV2Database::HasSprite(LPCTSTR lpszID)
     if (!lpszID || !*lpszID) return false;
     EnterCriticalSection(&csThreadLock);
     if (!m_bIndexLoaded) LoadIndex();
-    const bool found = idInfo.find(lpszID) != idInfo.end();
+    const bool found = FindEntry(lpszID) != NULL;
     LeaveCriticalSection(&csThreadLock);
     return found;
 }
@@ -373,14 +354,12 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
 	if (!m_bIndexLoaded)
 		LoadIndex();
 
-	IdMap::iterator itm;
-	itm = idInfo.find(lpszID);
-	if (itm == idInfo.end())
-	{
-		LeaveCriticalSection(&csThreadLock);
-		return 0;
-	}
-	LPDATAHEADER ii = (*itm).second;
+    LPDATAHEADER ii = FindEntry(lpszID);
+    if (!ii || !lplpSpriteInfo)
+    {
+        LeaveCriticalSection(&csThreadLock);
+        return 0;
+    }
 
 	ii->dwCount++; // Increment Usage Count
 
@@ -747,21 +726,23 @@ void CV2Database::LoadSpriteUnpack_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEAD
 		pchUnpackData, unpackedSize, lpPal, wWidth, wHeight);
 }
 
+LPDATAHEADER CV2Database::FindEntry(LPCTSTR lpszID) const
+{
+    const size_t ordinal = m_resourceIndex.Find(lpszID);
+    return m_cache && ordinal < m_resourceIndex.Count() ? &m_cache[ordinal] : NULL;
+}
+
 void CV2Database::GetOffsetAndDB(LPSTR lpszID, long &dwOffset, char &bDB)
 {
-	if (!m_bIndexLoaded)
-		LoadIndex();
-
-	IdMap::iterator itd = idInfo.find(lpszID);
-	if (itd == idInfo.end())
-	{
-		dwOffset = 0;
-		bDB = 0;
-		return;
-	}
-	dwOffset = (*itd).second->dwFileOffset;
-	bDB = (*itd).second->dwDataFileIndex;
+    EnterCriticalSection(&csThreadLock);
+    if (!m_bIndexLoaded)
+        LoadIndex();
+    LPDATAHEADER ii = FindEntry(lpszID);
+    dwOffset = ii ? ii->dwFileOffset : 0;
+    bDB = ii ? static_cast<char>(ii->dwDataFileIndex) : 0;
+    LeaveCriticalSection(&csThreadLock);
 }
+
 
 
 
