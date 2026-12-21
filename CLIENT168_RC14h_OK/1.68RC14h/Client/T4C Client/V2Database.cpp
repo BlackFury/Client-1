@@ -11,7 +11,7 @@
 #include "V2PalManager.h"
 #include "MemMapFile.h"
 #include "TFCPlayer.h"
-#include "Zlib/zlib.h"
+#include "RustZlib.h"
 #include "MD5\MD5Checksum.h"
 #include "RustSpriteNck.h"
 #include "RenderLaunch.h"
@@ -224,17 +224,29 @@ void  CV2Database::LoadIndex()
 	FILE *pFile = fopen(V2DATABASE_INDEX, "rb");
 	if (!pFile)
 		return;
-	fread(strChksumMd5, 1, 16, pFile);
-	fread(&ulTailleUnpack, 4, 1, pFile);
-	fread(&ulTaillePack, 4, 1, pFile);
-	fread(pstrMD5Part2, 1, 17, pFile);
-
-	BYTE *pchData = new unsigned char[ulTailleUnpack];
-	BYTE *pCompressed = new unsigned char[ulTaillePack];
-
-	fread(pCompressed, 1, ulTaillePack, pFile);
-	fread(&uchChksum, 1, 1, pFile);
-	fclose(pFile);
+	if (fread(strChksumMd5, 1, 16, pFile) != 16 ||
+        fread(&ulTailleUnpack, 4, 1, pFile) != 1 ||
+        fread(&ulTaillePack, 4, 1, pFile) != 1 ||
+        fread(pstrMD5Part2, 1, 17, pFile) != 17 ||
+        !ulTailleUnpack || !ulTaillePack ||
+        ulTailleUnpack > static_cast<size_t>(-1) / 2 || ulTaillePack > static_cast<size_t>(-1) / 2)
+    {
+        fclose(pFile);
+        return;
+    }
+    strChksumMd5[32] = 0;
+    BYTE* pchData = new (std::nothrow) BYTE[ulTailleUnpack];
+    BYTE* pCompressed = new (std::nothrow) BYTE[ulTaillePack];
+    const bool read = pchData && pCompressed &&
+        fread(pCompressed, 1, ulTaillePack, pFile) == ulTaillePack &&
+        fread(&uchChksum, 1, 1, pFile) == 1;
+    fclose(pFile);
+    if (!read)
+    {
+        delete[] pchData;
+        delete[] pCompressed;
+        return;
+    }
 
 	BYTE uchVal = CalcChecksumComp2(pCompressed, ulTaillePack);
 	if (uchVal != uchChksum)
@@ -245,8 +257,12 @@ void  CV2Database::LoadIndex()
 	}
 
 
-	if (uncompress(pchData, &ulTailleUnpack, pCompressed, ulTaillePack) != S_OK)
-		OutputDebugString("*********** IMP ********  Probleme de load du fichier Index...\n");
+	if (t5c::resource::Inflate<t5c::resource::Kind::Index>(pchData, &ulTailleUnpack, pCompressed, ulTaillePack) != S_OK)
+	{
+		delete[] pchData;
+		delete[] pCompressed;
+		return;
+	}
 
 	char *pstrMD5 = CMD5Checksum::GetMD5(pchData, ulTailleUnpack);
 	if (strcmp(pstrMD5, strChksumMd5) != 0)
@@ -395,7 +411,14 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
 		switch ((*lplpSpriteInfo)->Header.dwCompType)
 		{
 		case COMP_DD:  // Raw Format.
-			LoadSprite_DD(lplpSpriteInfo, ii, dwOffsetData);
+			if (!LoadSprite_DD(lplpSpriteInfo, ii, dwOffsetData))
+			{
+				delete *lplpSpriteInfo;
+				*lplpSpriteInfo = NULL;
+				--ii->dwCount;
+				LeaveCriticalSection(&csThreadLock);
+				return 0;
+			}
 			break;
 		case COMP_NCK: // No Color Key Format.
 			if (!LoadSprite_NCK(lplpSpriteInfo, ii, lpszID, lpPal, iPalIndex, dwOffsetData))
@@ -408,7 +431,14 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
 			}
 			break;
 		case COMP_ZIP:
-			LoadSprite_ZIP(lplpSpriteInfo, ii, lpszID, lpPal, iPalIndex, dwOffsetData);
+			if (!LoadSprite_ZIP(lplpSpriteInfo, ii, lpszID, lpPal, iPalIndex, dwOffsetData))
+			{
+				delete *lplpSpriteInfo;
+				*lplpSpriteInfo = NULL;
+				--ii->dwCount;
+				LeaveCriticalSection(&csThreadLock);
+				return 0;
+			}
 			break;
 		case COMP_NULL:
 			ii->lpSpriteInfo = *lplpSpriteInfo;
@@ -461,8 +491,8 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 		if (ok)
 		{
 			ok = file.TryRead(packedData, packed, dwDataCompIndex) &&
-				uncompress(sprite.Data.lpbChunck, &sprite.Header.dwDataUnpack,
-				packedData, packed) == Z_OK;
+				t5c::resource::Inflate<t5c::resource::Kind::Sprite>(sprite.Data.lpbChunck, &sprite.Header.dwDataUnpack,
+				packedData, packed) == 0;
 			delete[] packedData;
 		}
 	}
@@ -516,38 +546,73 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 // LPBYTE     lpPal,
 // int        iPalIndex
 //////////////////////////////////////////////////////////////////////////////////////////
-VOID CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, LPCTSTR lpszID, LPBYTE lpPal, int iPalIndex, int dwDataCompIndex)
+namespace
 {
-	if ((*lplpSpriteInfo)->Header.dwWidth > 180 || (*lplpSpriteInfo)->Header.dwHeight > 180)//:CR_NMNMNM Valid
-	{
-		BYTE *pDdata = new BYTE[(*lplpSpriteInfo)->Header.dwDataPack];
-		// copy the compressed data...
-		m_pDataBuffer[ii->dwDataFileIndex].CpyMemory(pDdata, (*lplpSpriteInfo)->Header.dwDataPack, dwDataCompIndex);
+    bool ReadOuterSprite(MemMapFile& file, V2SPRITEINFO& sprite, int offset)
+    {
+        const DWORD packed = sprite.Header.dwDataPack;
+        const DWORD capacity = sprite.Header.dwDataUnpack;
+        const bool compressed = sprite.Header.dwWidth > 180 || sprite.Header.dwHeight > 180;
+        sprite.Data.lpbChunck = NULL;
+        sprite.Data.lpDDSurface = NULL;
+        if (offset < 0 || !packed || !capacity ||
+            packed > static_cast<size_t>(-1) / 2 || capacity > static_cast<size_t>(-1) / 2 ||
+            (!compressed && packed > capacity) || !file.Contains(offset, packed))
+            return false;
 
-		//Unpack Data
-		(*lplpSpriteInfo)->Data.lpbChunck = new BYTE[(*lplpSpriteInfo)->Header.dwDataUnpack];
-		uncompress((*lplpSpriteInfo)->Data.lpbChunck, &(*lplpSpriteInfo)->Header.dwDataUnpack, pDdata, (*lplpSpriteInfo)->Header.dwDataPack);
-		delete[]pDdata;
-		pDdata = NULL;
-	}
-	else
-	{
-		(*lplpSpriteInfo)->Data.lpbChunck = new BYTE[(*lplpSpriteInfo)->Header.dwDataUnpack];
-		m_pDataBuffer[ii->dwDataFileIndex].CpyMemory((*lplpSpriteInfo)->Data.lpbChunck, (*lplpSpriteInfo)->Header.dwDataPack, dwDataCompIndex);
-	}
+        BYTE* output = new (std::nothrow) BYTE[capacity]();
+        if (!output)
+            return false;
+        bool ok = false;
+        if (compressed)
+        {
+            BYTE* input = new (std::nothrow) BYTE[packed]();
+            ok = input && file.TryRead(input, packed, offset) &&
+                t5c::resource::Inflate<t5c::resource::Kind::Sprite>(
+                    output, &sprite.Header.dwDataUnpack, input, packed) == 0;
+            delete[] input;
+        }
+        else
+        {
+            ok = file.TryRead(output, packed, offset);
+            sprite.Header.dwDataUnpack = packed;
+        }
+        if (!ok)
+        {
+            delete[] output;
+            return false;
+        }
+        sprite.Data.lpbChunck = output;
+        return true;
+    }
+}
 
+bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, LPCTSTR lpszID, LPBYTE lpPal, int iPalIndex, int dwDataCompIndex)
+{
+	V2SPRITEINFO& sprite = **lplpSpriteInfo;
+	if (!ReadOuterSprite(m_pDataBuffer[ii->dwDataFileIndex], sprite, dwDataCompIndex))
+		return false;
 
 	// now data will be like old format...
 
 	if (iPalIndex != 0 || (*lplpSpriteInfo)->Header.ushTransparency == 6)
 	{
-		unsigned long dwTailleUnc = *(unsigned int *)&(*lplpSpriteInfo)->Data.lpbChunck[0];
-		BYTE *pData = (*lplpSpriteInfo)->Data.lpbChunck + 4;
-		BYTE *pchUnpack = new BYTE[dwTailleUnc];
-
-		uncompress(pchUnpack, &dwTailleUnc, pData, (*lplpSpriteInfo)->Header.dwDataUnpack - 4);
-
-
+        unsigned long dwTailleUnc = 0;
+        if (sprite.Header.dwDataUnpack >= 4)
+            memcpy(&dwTailleUnc, sprite.Data.lpbChunck, 4);
+        BYTE* pchUnpack = dwTailleUnc && dwTailleUnc <= static_cast<size_t>(-1) / 2
+            ? new (std::nothrow) BYTE[dwTailleUnc] : NULL;
+        const size_t stride = (static_cast<size_t>(sprite.Header.dwWidth) + 3) & ~static_cast<size_t>(3);
+        if (!pchUnpack || sprite.Header.dwDataUnpack <= 4 ||
+            t5c::resource::Inflate<t5c::resource::Kind::Sprite>(pchUnpack, &dwTailleUnc,
+                sprite.Data.lpbChunck + 4, sprite.Header.dwDataUnpack - 4) != 0 ||
+            static_cast<unsigned long long>(stride) * sprite.Header.dwHeight > dwTailleUnc)
+        {
+            delete[] pchUnpack;
+            delete[] sprite.Data.lpbChunck;
+            sprite.Data.lpbChunck = NULL;
+            return false;
+        }
 
 		// on dois construire la surface directX et changer le type
 		// pour dire que maintenant il est non compresser...
@@ -567,31 +632,23 @@ VOID CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 	}
 
 	ii->lpSpriteInfo = *lplpSpriteInfo;
+	return true;
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
 // Load a Sprite RAW.
 // 
 //////////////////////////////////////////////////////////////////////////////////////////
-void CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, int dwDataCompIndex)
+bool CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, int dwDataCompIndex)
 {
-
-	if ((*lplpSpriteInfo)->Header.dwWidth > 180 || (*lplpSpriteInfo)->Header.dwHeight > 180)//:CR_NMNMNM Valid
+	V2SPRITEINFO& sprite = **lplpSpriteInfo;
+	if (!ReadOuterSprite(m_pDataBuffer[ii->dwDataFileIndex], sprite, dwDataCompIndex))
+		return false;
+	if (static_cast<unsigned long long>(sprite.Header.dwWidth) * sprite.Header.dwHeight > sprite.Header.dwDataUnpack)
 	{
-		BYTE *pDdata = new BYTE[(*lplpSpriteInfo)->Header.dwDataPack];
-		// copy the compressed data...
-		m_pDataBuffer[ii->dwDataFileIndex].CpyMemory(pDdata, (*lplpSpriteInfo)->Header.dwDataPack, dwDataCompIndex);
-
-		//Unpack Data
-		(*lplpSpriteInfo)->Data.lpbChunck = new BYTE[(*lplpSpriteInfo)->Header.dwDataUnpack];
-		uncompress((*lplpSpriteInfo)->Data.lpbChunck, &(*lplpSpriteInfo)->Header.dwDataUnpack, pDdata, (*lplpSpriteInfo)->Header.dwDataPack);
-		delete[]pDdata;
-		pDdata = NULL;
-	}
-	else
-	{
-		(*lplpSpriteInfo)->Data.lpbChunck = new BYTE[(*lplpSpriteInfo)->Header.dwDataUnpack];
-		m_pDataBuffer[ii->dwDataFileIndex].CpyMemory((*lplpSpriteInfo)->Data.lpbChunck, (*lplpSpriteInfo)->Header.dwDataPack, dwDataCompIndex);
+		delete[] sprite.Data.lpbChunck;
+		sprite.Data.lpbChunck = NULL;
+		return false;
 	}
 
 	WORD wWidth = (*lplpSpriteInfo)->Header.dwWidth;
@@ -627,6 +684,7 @@ void CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii,
 	(*lplpSpriteInfo)->Data.lpbChunck = NULL;
 
 	ii->lpSpriteInfo = *lplpSpriteInfo;
+	return true;
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////

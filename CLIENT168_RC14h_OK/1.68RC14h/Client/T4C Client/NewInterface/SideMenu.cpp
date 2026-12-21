@@ -5,7 +5,7 @@
 
 #include "CharacterUI.h"
 #include "ChatterUI.h"
-#include "..\Zlib/zlib.h"
+#include "../RustZlib.h"
 
 #include "..\Bitmap.h"
 #include "..\SaveGame.h"
@@ -104,9 +104,9 @@ void SideMenu::LoadTmiWorld(int iWorld,int dwX,int dwY)
    else
    {
 
-      ULONG dwTailleOri;
-      ULONG dwTailleComp[NBR_TMI_MAP];
-      ULONG dwFilePos[NBR_TMI_MAP];
+      ULONG dwTailleOri = 0;
+      ULONG dwTailleComp[NBR_TMI_MAP] = {};
+      ULONG dwFilePos[NBR_TMI_MAP] = {};
 
       fread(&dwTailleOri,4,1,pf1);
       fread(&dwTailleComp[0],4,1,pf1);
@@ -129,14 +129,14 @@ void SideMenu::LoadTmiWorld(int iWorld,int dwX,int dwY)
       fseek( pf1, dwFilePos[iWorld], SEEK_SET);
 
       BYTE *pFileDataTmpC = NULL;
-      pFileDataTmpC= new BYTE[dwTailleComp[iWorld]];
+      pFileDataTmpC= new BYTE[dwTailleComp[iWorld]]();
       fread(pFileDataTmpC,1,dwTailleComp[iWorld],pf1);
       fclose(pf1);
 
       BYTE *pFileDataTmp = NULL;
       pFileDataTmp = new BYTE[dwTailleOri];
 
-      if(uncompress((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[iWorld]) != Z_OK)
+      if(t5c::resource::Inflate<t5c::resource::Kind::GPS>((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[iWorld]) != 0 || dwTailleOri < GPS_MAP_X*GPS_MAP_Y+256*3)
       {
          memset(m_pTMIMap,0x00,GPS_MAP_X*GPS_MAP_Y);
          memset(m_pTMIPal,0x00,256*3);
@@ -162,7 +162,7 @@ void SideMenu::LoadTmiWorld(int iWorld,int dwX,int dwY)
 
       BYTE *pRTMap = new BYTE[GPS_MAP_X*GPS_MAP_Y];
       
-      if(uncompress((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[iWorld]) != Z_OK)
+      if(t5c::resource::Inflate<t5c::resource::Kind::GPS>((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[iWorld]) != 0)
       {
          memset(pRTMap,0x00,GPS_MAP_X*GPS_MAP_Y);
          memset(m_pTMIPal,0x00,256*3);

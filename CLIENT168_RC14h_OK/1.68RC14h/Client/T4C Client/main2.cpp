@@ -70,7 +70,8 @@
 #include "SaveGame.h"
 #include "VideoCapture.h"
 #include "NMVideoCapture.h"
-#include "Zlib/zlib.h"
+#include "RustZlib.h"
+#include <new>
 
 
 #include "NewInterface/RootBoxUI.h"
@@ -1988,6 +1989,37 @@ UINT WINAPI SocketFunction(LPVOID pParam)
    return 1;
 }
 
+// Preserve the launcher DLL's compressed config file format. An absent or
+// rejected config follows the original default macro/language path.
+static BYTE* ReadCompressedLauncherConfig(FILE* file, ULONG& decodedLen)
+{
+    decodedLen = 0;
+    if (!file)
+        return NULL;
+    ULONG capacity = 0, packed = 0;
+    const ULONG maxConfig = 16u * 1024u * 1024u;
+    if (fread(&capacity, 4, 1, file) != 1 || fread(&packed, 4, 1, file) != 1 ||
+        !capacity || !packed || capacity > maxConfig || packed > maxConfig)
+    {
+        fclose(file);
+        return NULL;
+    }
+    BYTE* input = new (std::nothrow) BYTE[packed];
+    BYTE* output = new (std::nothrow) BYTE[capacity];
+    const bool read = input && output && fread(input, 1, packed, file) == packed;
+    fclose(file);
+    const bool ok = read && t5c::resource::Inflate<t5c::resource::Kind::Config>(
+        output, &capacity, input, packed) == 0;
+    delete[] input;
+    if (!ok)
+    {
+        delete[] output;
+        return NULL;
+    }
+    decodedLen = capacity;
+    return output;
+}
+
 void InitializeTFCData(void) 
 {
 	
@@ -2512,8 +2544,18 @@ void InitializeTFCData(void)
      char strConfig[512];
      sprintf(strConfig,"%s\\V2Launcher.dat",pConfig->strSavePath);
      
-     FILE *pf1 = fopen(strConfig,"rb");
-     if(!pf1)
+     ULONG configLen = 0;
+     BYTE* configData = ReadCompressedLauncherConfig(fopen(strConfig, "rb"), configLen);
+     const ULONG macroHeader = 42 + 48 + 12 + 4;
+     ULONG colors = 0;
+     if (configData && configLen >= macroHeader)
+         memcpy(&colors, configData + macroHeader - 4, 4);
+     if (configData && (configLen < macroHeader || colors > (configLen - macroHeader) / 4))
+     {
+         delete[] configData;
+         configData = NULL;
+     }
+     if (!configData)
      {
 		 Custom.gMacro.AddNewMacro( VKey( 'I', true ), InventoryUI::Display, NULL );
 		 Custom.gMacro.AddNewMacro( VKey( 'S', true ), CharacterUI::Display, NULL );
@@ -2544,21 +2586,7 @@ void InitializeTFCData(void)
      else
      {
 		 
-		 ULONG dwTailleOri;
-		 ULONG dwTailleComp;
-		 BYTE *pFileDataTmp = NULL;
-		 BYTE *pFileDataTmpC = NULL;
-		 
-		 fread(&dwTailleOri,4,1,pf1);
-		 fread(&dwTailleComp,4,1,pf1);
-		 pFileDataTmp = new BYTE[dwTailleOri];
-		 pFileDataTmpC= new BYTE[dwTailleComp];
-		 fread(pFileDataTmpC,1,dwTailleComp,pf1);
-		 fclose(pf1);
-		 
-		 if(uncompress((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp) != Z_OK)
-			 MessageBox(NULL,"Erreur UnCompress Connection","",MB_OK);
-		 
+		 BYTE* pFileDataTmp = configData;
 		 unsigned char *pchBuff = pFileDataTmp;
 		 
 		 BOOL bMacro[12];
@@ -2581,7 +2609,7 @@ void InitializeTFCData(void)
 		 
 		 
 		 delete []pFileDataTmp;
-		 delete []pFileDataTmpC;
+
 		 
 		 if(bMacro[0])
 			 Custom.gMacro.AddNewMacro( VKey( chMacroKey[0], true ), InventoryUI::Display, NULL );
@@ -3907,45 +3935,15 @@ void FirstInitObject(LPVOID pParam)
 
 int ReadConfigLanguage(char *strPath)
 {
-	char strConfigFile[512];
-	sprintf(strConfigFile,"%s\\V2Launcher.dat",strPath);
-	
-	FILE *pf1 = fopen(strConfigFile,"rb");
-	if(!pf1)
-	{
-		return 0; // english by default
-	}
-	else
-	{
-		ULONG dwTailleOri;
-		ULONG dwTailleComp;
-		BYTE *pFileDataTmp = NULL;
-		BYTE *pFileDataTmpC = NULL;
-		
-		fread(&dwTailleOri,4,1,pf1);
-		fread(&dwTailleComp,4,1,pf1);
-		pFileDataTmp = new BYTE[dwTailleOri];
-		pFileDataTmpC= new BYTE[dwTailleComp];
-		fread(pFileDataTmpC,1,dwTailleComp,pf1);
-		fclose(pf1);
-		
-		if(uncompress((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp) != Z_OK)
-			OutputDebugString("Erreur UnCompress Connection");
-		
-		unsigned char *pchBuff = pFileDataTmp;
-		
-		int dwBid = 0;
-		int dwLanguage;
-		pchBuff+=22;//header
-		memcpy(&dwBid,pchBuff,4); pchBuff+=4;
-		memcpy(&dwBid,pchBuff,4); pchBuff+=4;
-		memcpy(&dwBid,pchBuff,4); pchBuff+=4;
-		memcpy(&dwLanguage,pchBuff,4); pchBuff+=4;
-		delete []pFileDataTmp;
-		delete []pFileDataTmpC;
-		
-		return dwLanguage;
-	}
+    char strConfigFile[512];
+    sprintf(strConfigFile,"%s\\V2Launcher.dat",strPath);
+    ULONG size = 0;
+    BYTE* config = ReadCompressedLauncherConfig(fopen(strConfigFile, "rb"), size);
+    int language = 0;
+    if (config && size >= 22 + 4 * 4)
+        memcpy(&language, config + 22 + 3 * 4, 4);
+    delete[] config;
+    return language;
 }
 
 void ExitThreadGame(LPVOID pParam)

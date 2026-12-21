@@ -2,6 +2,7 @@ use std::slice;
 
 mod vorbis;
 mod archive;
+mod zlib;
 mod indexed;
 mod nck;
 mod nck_draw;

@@ -12,7 +12,7 @@
 #include "V2PalManager.h"
 #include "MemMapFile.h"
 #include "SaveGame.h"
-#include "Zlib/zlib.h"
+#include "RustZlib.h"
 extern CSaveGame g_SaveGame;
 
 int MEMORY1 = 0;
@@ -220,23 +220,33 @@ void Sprite::LoadSprite(char *ID)
 
    
 
-   unsigned char *Temp2 = new unsigned char [Junk.dwDataUnpack];
+   unsigned char *Temp2 = new unsigned char [Junk.dwDataUnpack]();
    unsigned char *Temp = Temp2;
+   bool decoded = true;
 
    if(Width >180 || Height >180)//:CR_NMNMNM Valid
    {
-      byte *pchpack = new BYTE[Junk.dwDataPack];
-      g_V2Database.m_pDataBuffer[database].CpyMemory(pchpack,Junk.dwDataPack,dwOffsetData);
-      //Unpack Data
-      uncompress(Temp,&Junk.dwDataUnpack,pchpack,Junk.dwDataPack);
+      byte *pchpack = new BYTE[Junk.dwDataPack]();
+      decoded = g_V2Database.m_pDataBuffer[database].TryRead(pchpack,Junk.dwDataPack,dwOffsetData) &&
+         t5c::resource::Inflate<t5c::resource::Kind::Sprite>(Temp,&Junk.dwDataUnpack,pchpack,Junk.dwDataPack) == 0;
       delete []pchpack;
       pchpack = NULL;
    }
    else
    {
-      g_V2Database.m_pDataBuffer[database].CpyMemory(Temp,Junk.dwDataPack,dwOffsetData);
+      decoded = Junk.dwDataPack <= Junk.dwDataUnpack &&
+         g_V2Database.m_pDataBuffer[database].TryRead(Temp,Junk.dwDataPack,dwOffsetData);
+      Junk.dwDataUnpack = Junk.dwDataPack;
    }
   
+
+   if (!decoded || static_cast<unsigned long long>(Width) * Height > Junk.dwDataUnpack)
+   {
+      delete[] Temp2;
+      lpSpriteSurface->Unlock(Sprite.lpSurface);
+      delete lpddColorKey;
+      return;
+   }
 
 	char *p = (char *)Sprite.lpSurface;
    long lPitch = Sprite.lPitch;
@@ -256,7 +266,7 @@ void Sprite::LoadSprite(char *ID)
       p += lPitch;
       Temp += Width;
    }
-	delete Temp2;
+	delete[] Temp2;
 	
 	lpSpriteSurface->Unlock(Sprite.lpSurface);
 

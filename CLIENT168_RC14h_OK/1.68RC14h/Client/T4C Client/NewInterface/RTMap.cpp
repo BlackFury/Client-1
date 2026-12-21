@@ -6,7 +6,7 @@
 #include "CharacterUI.h"
 #include "ChatterUI.h"
 #include "..\SaveGame.h"
-#include "..\Zlib/zlib.h"
+#include "../RustZlib.h"
 
 extern CSaveGame g_SaveGame;
 
@@ -133,9 +133,9 @@ void RTMap::LoadRTWorld(int iWorld,int dwX,int dwY)
    else
    {
 
-      ULONG dwTailleOri;
-      ULONG dwTailleComp[NBR_RT_MAP];
-      ULONG dwFilePos[NBR_RT_MAP];
+      ULONG dwTailleOri = 0;
+      ULONG dwTailleComp[NBR_RT_MAP] = {};
+      ULONG dwFilePos[NBR_RT_MAP] = {};
 
       fread(&dwTailleOri,4,1,pf1);
       fread(&dwTailleComp[0],4,1,pf1);
@@ -158,7 +158,7 @@ void RTMap::LoadRTWorld(int iWorld,int dwX,int dwY)
       fseek( pf1, dwFilePos[iWorld], SEEK_SET);
 
       BYTE *pFileDataTmpC = NULL;
-      pFileDataTmpC= new BYTE[dwTailleComp[iWorld]];
+      pFileDataTmpC= new BYTE[dwTailleComp[iWorld]]();
       fread(pFileDataTmpC,1,dwTailleComp[iWorld],pf1);
       fclose(pf1);
 
@@ -166,7 +166,7 @@ void RTMap::LoadRTWorld(int iWorld,int dwX,int dwY)
       pFileDataTmp = new BYTE[dwTailleOri];
 
 
-	  if(uncompress((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[iWorld]) != Z_OK)
+	  if(t5c::resource::Inflate<t5c::resource::Kind::Radar>((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[iWorld]) != 0 || dwTailleOri < RTMAP_X*RTMAP_Y+256*3)
 	  {
 		 memset(m_pRTMapS ,0x00,RTMAP_X*RTMAP_Y);
 		 memset(m_pRTPal,0x00,256*3);
@@ -193,7 +193,7 @@ void RTMap::LoadRTWorld(int iWorld,int dwX,int dwY)
       /*
       BYTE *pRTMap = new BYTE[RTMAP_X*RTMAP_Y];
       
-      if(uncompress((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[iWorld]) != Z_OK)
+      if(t5c::resource::Inflate<t5c::resource::Kind::Radar>((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[iWorld]) != 0)
       {
          memset(pRTMap ,0x00,RTMAP_X*RTMAP_Y);
          memset(m_pRTPal,0x00,256*3);

@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <shlobj.h>
 #include "TileSet.h"
-#include "..\Zlib/zlib.h"
+#include "RustZlib.h"
 
 #include "SaveGame.h"
 extern CSaveGame g_SaveGame; 
@@ -228,9 +228,9 @@ void Global::LoadZoneMapWorld(int dwWorld, int dwX, int dwY)
    else
    {
 
-      ULONG dwTailleOri;
-      ULONG dwTailleComp[NBR_ZONE_MAP];
-      ULONG dwFilePos[NBR_ZONE_MAP];
+      ULONG dwTailleOri = 0;
+      ULONG dwTailleComp[NBR_ZONE_MAP] = {};
+      ULONG dwFilePos[NBR_ZONE_MAP] = {};
 
       fread(&dwTailleOri,4,1,pf1);
       fread(&dwTailleComp[0],4,1,pf1);
@@ -253,7 +253,7 @@ void Global::LoadZoneMapWorld(int dwWorld, int dwX, int dwY)
       fseek( pf1, dwFilePos[dwWorld], SEEK_SET);
 
       BYTE *pFileDataTmpC = NULL;
-      pFileDataTmpC= new BYTE[dwTailleComp[dwWorld]];
+      pFileDataTmpC= new BYTE[dwTailleComp[dwWorld]]();
       fread(pFileDataTmpC,1,dwTailleComp[dwWorld],pf1);
       fclose(pf1);
 
@@ -261,7 +261,7 @@ void Global::LoadZoneMapWorld(int dwWorld, int dwX, int dwY)
       pFileDataTmp = new BYTE[dwTailleOri];
 
       //BYTE *pTMIPal = new BYTE[256*3];
-      if(uncompress((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[dwWorld]) != Z_OK)
+      if(t5c::resource::Inflate<t5c::resource::Kind::Zone>((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[dwWorld]) != 0 || dwTailleOri < ZONE_MAP_X*ZONE_MAP_Y)
       {
          memset(m_pchZoneMaps,0xFF,ZONE_MAP_X*ZONE_MAP_Y);
       }
@@ -290,7 +290,7 @@ void Global::LoadZoneMapWorld(int dwWorld, int dwX, int dwY)
 
       BYTE *pRTMap = new BYTE[ZONE_MAP_X*ZONE_MAP_Y];
       
-      if(uncompress((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[dwWorld]) != Z_OK)
+      if(t5c::resource::Inflate<t5c::resource::Kind::Zone>((BYTE*)pFileDataTmp,&dwTailleOri,(BYTE*)pFileDataTmpC,dwTailleComp[dwWorld]) != 0)
       {
          memset(pRTMap,0x00,ZONE_MAP_X*ZONE_MAP_Y);
       }

@@ -1,7 +1,8 @@
 #include "pch.h"
 #include "V2PalManager.h"
 #include <string>
-#include "Zlib/zlib.h"
+#include "RustZlib.h"
+#include <new>
 #include "MD5\MD5Checksum.h"
 
 using namespace std;
@@ -11,6 +12,8 @@ using namespace std;
 
 CV2PalManager::CV2PalManager()
 {
+   m_pV2Palette = NULL;
+   m_dwNbrPalette = 0;
    char   strChksumMd5[33];
    char   *pstrMD5Part2 = &strChksumMd5[16];
    ULONG  ulTailleUnpack;
@@ -20,17 +23,29 @@ CV2PalManager::CV2PalManager()
    FILE *pFilePal = fopen(V2DATABASE_PALETTE,"rb");
    if(!pFilePal)
       return ;
-   fread(strChksumMd5    ,1,16,pFilePal);
-   fread(&ulTailleUnpack ,4,1,pFilePal);
-   fread(&ulTaillePack   ,4,1,pFilePal);
-   fread(pstrMD5Part2    ,1,17,pFilePal);
-
-   BYTE *pchData    = new unsigned char[ulTailleUnpack];
-   BYTE *pCompressed= new unsigned char[ulTaillePack];
-   
-   fread(pCompressed,1,ulTaillePack,pFilePal);
-   fread(&uchChksum ,1,1,pFilePal);
-   fclose(pFilePal);
+   if (fread(strChksumMd5, 1, 16, pFilePal) != 16 ||
+        fread(&ulTailleUnpack, 4, 1, pFilePal) != 1 ||
+        fread(&ulTaillePack, 4, 1, pFilePal) != 1 ||
+        fread(pstrMD5Part2, 1, 17, pFilePal) != 17 ||
+        !ulTailleUnpack || !ulTaillePack ||
+        ulTailleUnpack > static_cast<size_t>(-1) / 2 || ulTaillePack > static_cast<size_t>(-1) / 2)
+    {
+        fclose(pFilePal);
+        return;
+    }
+    strChksumMd5[32] = 0;
+    BYTE* pchData = new (std::nothrow) BYTE[ulTailleUnpack];
+    BYTE* pCompressed = new (std::nothrow) BYTE[ulTaillePack];
+    const bool read = pchData && pCompressed &&
+        fread(pCompressed, 1, ulTaillePack, pFilePal) == ulTaillePack &&
+        fread(&uchChksum, 1, 1, pFilePal) == 1;
+    fclose(pFilePal);
+    if (!read)
+    {
+        delete[] pchData;
+        delete[] pCompressed;
+        return;
+    }
 
    BYTE uchVal = CalcChecksumComp2(pCompressed,ulTaillePack);
    if(uchVal != uchChksum)
@@ -41,8 +56,12 @@ CV2PalManager::CV2PalManager()
    }
 
 
-   if(uncompress(pchData,&ulTailleUnpack,pCompressed,ulTaillePack) != S_OK)
-      OutputDebugString("*********** IMP ********  Probleme de load du fichier de palette...\n");
+   if(t5c::resource::Inflate<t5c::resource::Kind::Palette>(pchData,&ulTailleUnpack,pCompressed,ulTaillePack) != S_OK)
+   {
+      delete[] pchData;
+      delete[] pCompressed;
+      return;
+   }
 
    char *pstrMD5 = CMD5Checksum::GetMD5(pchData,ulTailleUnpack);
    if(strcmp(pstrMD5,strChksumMd5)!= 0)

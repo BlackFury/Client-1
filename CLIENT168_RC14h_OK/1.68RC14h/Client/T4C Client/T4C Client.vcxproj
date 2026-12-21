@@ -89,7 +89,7 @@
       <CompileAs>Default</CompileAs>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>zlib.lib;odbc32.lib;odbccp32.lib;TFCCrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>odbc32.lib;odbccp32.lib;TFCCrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <OutputFile>..\Release\T4C.EXE</OutputFile>
       <GenerateMapFile>true</GenerateMapFile>
       <MapFileName>..\Release\T4C.map</MapFileName>
@@ -137,7 +137,7 @@
       <CompileAs>Default</CompileAs>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>vfw32.lib;zlib.lib;odbc32.lib;odbccp32.lib;sxl.lib;TFCCrypt.Lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vfw32.lib;odbc32.lib;odbccp32.lib;sxl.lib;TFCCrypt.Lib;%(AdditionalDependencies)</AdditionalDependencies>
       <OutputFile>..\Debug/T4C M.exe</OutputFile>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <AdditionalLibraryDirectories>..\..\SXL\lib;..\..\TFCCryptC\Lib;Zlib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -185,7 +185,7 @@
       <IgnoreStandardIncludePath>false</IgnoreStandardIncludePath>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>vfw32.lib;zlib.lib;odbc32.lib;odbccp32.lib;TFCCrypt.Lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vfw32.lib;odbc32.lib;odbccp32.lib;TFCCrypt.Lib;%(AdditionalDependencies)</AdditionalDependencies>
       <OutputFile>..\Debug\T4C.EXE</OutputFile>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <AdditionalLibraryDirectories>..\..\TFCCryptC\Lib;Zlib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>

@@ -83,6 +83,18 @@ jobs:
           mkdir "%RUNNER_TEMP%\t5c-archive-fixture"
           "%RUNNER_TEMP%\t5c-archive-reader-test.exe" "%RUNNER_TEMP%\t5c-archive-fixture"
           if errorlevel 1 exit /b 1
+      - name: Compare Rust zlib decoder with original native library
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
+          if errorlevel 1 exit /b 1
+          cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\zlib_rust_test.cpp /Fe:"%RUNNER_TEMP%\t5c-zlib-rust-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" "T4C Client\Zlib\zlib.lib" gdi32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\t5c-zlib-rust-test.exe"
+          if errorlevel 1 exit /b 1
       - name: Test Win32 RGB565 surfaces and Rust sprite ABI
         shell: cmd
         run: |
@@ -337,6 +349,10 @@ jobs:
           & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $release = Join-Path $solutionDirectory 'Release'
+          $map = Get-Content -Raw (Join-Path $release 'T4C.map')
+          if ($map -notmatch 't5c_zlib_inflate' -or $map -match '(?im)\bzlib:.*\.obj\s*$') { throw 'T4C.exe must link Rust zlib and not the original zlib static objects.' }
+          Write-Host 'T4C.exe linker map confirms Rust zlib, no legacy zlib objects.'
+
           # Fail the build if either binary imports an obsolete graphics/input/audio DLL.
           $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $dumpbin = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC/*/bin/Hostx64/x86/dumpbin.exe') | Select-Object -First 1 -ExpandProperty FullName
@@ -354,8 +370,9 @@ jobs:
           # Include license texts from the pinned statically linked crates.
           $metadata = cargo metadata --format-version 1 --locked --manifest-path 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/pcx/Cargo.toml' | ConvertFrom-Json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($crate in $metadata.packages | Where-Object { $_.name -in @('lewton','ogg','byteorder','tinyvec','tinyvec_macros') }) {
-            $destination = Join-Path 'package/Rust-audio-licenses' "$($crate.name)-$($crate.version)"
+          foreach ($crate in $metadata.packages | Where-Object { $_.name -in @('lewton','ogg','byteorder','tinyvec','tinyvec_macros','miniz_oxide','adler2') }) {
+            $licenseFolder = if ($crate.name -in @('miniz_oxide','adler2')) { 'package/Rust-resource-licenses' } else { 'package/Rust-audio-licenses' }
+            $destination = Join-Path $licenseFolder "$($crate.name)-$($crate.version)"
             New-Item -ItemType Directory -Force -Path $destination | Out-Null
             $licenses = Get-ChildItem -LiteralPath (Split-Path $crate.manifest_path) -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|UNLICENSE|NOTICE)' }
             if (!$licenses) { throw "No license found for $($crate.name)" }

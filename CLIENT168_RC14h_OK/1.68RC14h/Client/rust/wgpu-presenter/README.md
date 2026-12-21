@@ -116,8 +116,30 @@ XOR key table at absolute offsets with a 16 MiB period. There is no C++ fallback
 The first successful nonempty read of each mode appears in T5C-render.log as
 "Rust DDA archive reader active (4-byte header skipped)" or
 "Rust VSB archive reader active (XOR)". Existing C++ ownership and game-resource
-indexes, zlib decompression and VSB creation remain unchanged. The next step
-is to migrate decompression separately; do not convert the DDA archives yet.
+indexes and VSB creation remain unchanged. The original DDA archives remain
+compatible; their decompression is now handled by the Rust module below.
 The Win32 CI test compares every XOR page to the native C++ RandomTable and
 checks DDA offsets, random/sequential reads, EOF rejection and file integrity.
 No server or protocol change.
+
+
+## Resource decompression (Rust)
+
+All active zlib uncompress call sites in T4C.exe (launcher configuration reads,
+zone/radar/GPS maps, DDA index, palettes, sprite outer/inner streams) now use
+the pure Rust miniz_oxide 0.8.9 decoder. It verifies the RFC1950 Adler-32,
+bounds output to the supplied capacity and preserves the exact decoded size,
+including acceptance of trailing padding. No legacy zlib static objects are
+linked into T4C.exe; CI checks its linker map. The original library remains
+linked solely in the comparison test and the independently built legacy
+T4CLauncher.dll. No resource format or protocol changes. Rust-resource-licenses/
+contains the new dependency licenses.
+
+Failed decoding is rejected before map/sprite copies; malformed launcher
+configuration falls back to default settings (16 MiB per config buffer limit).
+The first successful decode of each category is traced as
+"Rust zlib decompression active: ..." in T5C-render.log. The Win32 test compares
+against the original native library on generated data with all tested levels,
+exact and larger output buffers, trailing padding, truncated/checksum-damaged
+streams and insufficient capacity. Test in-game login, character selection,
+maps/minimap, transitions, sprites/palettes and gameplay as usual.
