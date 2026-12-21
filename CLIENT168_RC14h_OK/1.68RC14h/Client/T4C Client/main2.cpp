@@ -28,6 +28,7 @@
 #include "IDirectXDraw.h"
 #include "RenderLaunch.h"
 #include "SdlWindowBridge.h"
+#include "ShutdownLifecycle.h"
 #include "RenderBackend.h"
 #include "IDirectXFont.h"
 #include "IDirectXImage.h"
@@ -209,7 +210,6 @@ extern int            g_ListSize;
 
 /// TEMP
 extern bool g_DisplayLetter;
-extern bool g_boWaitForShutdown;
 // END TEMP
 
 //New loading One Shoot Thread...
@@ -567,6 +567,12 @@ static long FAR PASCAL WindowMessageInput(
 	//LOG << "\r\nMainPump received message " << message << ", wParam=" << wParam << ", lParam="<<lParam << ".!";
 	//LOG.Unlock();
 	
+	// Keep the HWND alive until the asynchronous game/renderer cleanup has
+	// completed. Do not route input to UI objects being destroyed.
+	if (t5c::platform::Shutdown().Requested()) {
+		if (t5c::platform::RetainWindowWhileClosing(message, wParam)) return 0;
+		return DefWindowProc(hWnd, message, wParam, lParam);
+	}
 	ThreadITimeStamp = timeGetTime();
 	
 	switch ( message ) 
@@ -1218,10 +1224,11 @@ static long FAR PASCAL WindowMessageInput(
 				else
 				{
 					g_App.Close(g_LocalString[403]);
-					Sleep(1000);
-					
 				}
-			} break;
+				// Returning to DefWindowProc(WM_CLOSE) would destroy the HWND
+				// under SDL and the still-live wgpu presenter.
+				return 0;
+			}
 			
 			//      case WM_KILLFOCUS:
 			//         exit(1);
@@ -1344,7 +1351,7 @@ int WINAPI WinMain
 	
 	if (!g_boQuitApp)
 		InitializeTFCData();
-	if(g_boQuitApp)
+	if(g_boQuitApp && !t5c::platform::Shutdown().Requested())
 		return true;
 	
 	// - Correction of small bug on LoadCursor Parameters...
@@ -1358,7 +1365,8 @@ int WINAPI WinMain
 		{
 			if ( !GetMessage( &msg, NULL, 0, 0 ) )
 			{
-				return msg.wParam;
+				g_App.Close("WM_QUIT");
+				break;
 			} 
 			
 			if( msg.message == WM_ACTIVATEAPP )
@@ -1385,7 +1393,8 @@ int WINAPI WinMain
 		} 
 		else 
 		{
-			WaitMessage();
+			// Also wake if a worker requests shutdown without a posted message.
+			MsgWaitForMultipleObjectsEx(0, NULL, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 		}
 	}
 	
@@ -1395,27 +1404,34 @@ int WINAPI WinMain
 	
 	LOG << "\r\nQuit App!";   
 	OutputDebugString( "\r\nWaiting for shutdown.\n\n" );
-	int dwQuitCnt = 0;
-	while( g_boWaitForShutdown && dwQuitCnt <50)
-	{
-		Sleep( 600 );
-		dwQuitCnt++;
+	// A worker may use synchronous Win32 messages during cleanup. Keep the
+	// owner pump available, but the WndProc above no longer runs game handlers.
+	HWND closingWindow = siGethWnd();
+	ShowWindow(closingWindow, SW_HIDE);
+	const DWORD shutdownStart = GetTickCount();
+	while (!t5c::platform::Shutdown().Finished() && GetTickCount() - shutdownStart < 30000) {
+		MSG pending = {};
+		for (int n = 0; n < 128 && PeekMessage(&pending, NULL, 0, 0, PM_REMOVE); ++n) {
+			if (pending.message != WM_QUIT) DispatchMessage(&pending);
+		}
+		MsgWaitForMultipleObjectsEx(0, NULL, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 	}
-	if(dwQuitCnt>=50)
-	{
-		OutputDebugString( "\r\n***********Pas eu le temps de fermer.....\n\n\n" );
-		RemoveFontResource("t4cbeaulieuxv2.ttf"); // steph Fonts\\ retiré
-		exit(5678);
-		
+	if (!t5c::platform::Shutdown().Succeeded() || !t5c::platform::Shutdown().JoinWorker(3000)) {
+		t5c::render::TraceRenderLaunch("shutdown", "cleanup worker failed or timed out; terminating without racing destructors");
+		RemoveFontResource("t4cbeaulieuxv2.ttf");
+		TerminateProcess(GetCurrentProcess(), 5678);
+		return 5678;
 	}
-	g_boWaitForShutdown = 0;
-	OutputDebugString( "\r\nClosing app.\n\n\n" );
-	RemoveFontResource("t4cbeaulieuxv2.ttf"); // steph Fonts\\ retiré
-	Sleep(500);
+	// The cleanup worker has released the GPU and all game surfaces.
+	// SDL must detach on its owner thread while the original HWND still exists.
+	t5c::render::TraceRenderLaunch("shutdown", "owner detaching SDL before destroying HWND");
+	t5c::platform::WindowHost().Stop();
+	if (IsWindow(closingWindow)) DestroyWindow(closingWindow);
+	RemoveFontResource("t4cbeaulieuxv2.ttf");
 	siRelease();
-	Sleep(500);
-	//exit(0);
-	return true;
+	ug_siApp_22486 = NULL;
+	t5c::render::TraceRenderLaunch("shutdown", "owner cleanup complete; returning from WinMain");
+	return 0;
 }
 
 // ******************************************************************************************* //

@@ -5,6 +5,7 @@
 #include "COMM.h"
 #include "IDirectXDraw.h"
 #include "ZoneDiagnostics.h"
+#include "ShutdownLifecycle.h"
 #include "PowerDebug.h"
 #include "Fading.h"
 #include "GameMusic.h"
@@ -91,7 +92,13 @@ AppManagement::~AppManagement( void )
    
 }
 
-#define CLOSELOG( str ) if( Custom.Debug ){ FILE *f = fopen( "exit.log", "ab" ); fprintf( f, "\r\n%s", str ); fclose( f ); OutputDebugString( str ); };
+static void TraceCloseStage(const char* stage) {
+    char message[192] = {};
+    sprintf_s(message, sizeof(message), "tid=%lu %s",
+        static_cast<unsigned long>(GetCurrentThreadId()), stage ? stage : "(none)");
+    t5c::diagnostics::Trace("shutdown", message);
+}
+#define CLOSELOG(str) do { TraceCloseStage(str); if (Custom.Debug) { FILE* f = fopen("exit.log", "ab"); if (f) { fprintf(f, "\r\n%s", (str) ? (str) : "(none)"); fclose(f); } if (str) OutputDebugString(str); } } while (0);
 
 //////////////////////////////////////////////////////////////////////////////////////////
 UINT AppManagement::AsyncClose
@@ -108,6 +115,7 @@ UINT AppManagement::AsyncClose
     CLOSELOG( "OUT-1" );
     // Are we in quitting mode ? No then...
     int i; // Loop value
+    bool cleanupOk = true;
   
   
     // Set the flag that we are currenlty closing the application.    
@@ -144,82 +152,30 @@ UINT AppManagement::AsyncClose
       // Close the COMM Center
       COMM.Close();
 
-      // Delete all Fonts.
-      FontManager::GetInstance()->Release();
-
       CLOSELOG( "OUT4" );
   
-      // Closing Thread Stuff.
-      if ( 1/*app->boFocus*/ ) {
-         // Are we in focus ?
-         // Sound Manager Thread. Set the Event to make the loop exit.
-         for (i = 0; i < 200; i++) {
-            if (app->SMT_Exit)
-               i = 200;
-            Sleep(15);
-         }
-     
-         CLOSELOG( "OUT4.1" );
-		 // Sound Control Thread.
-         for (i = 0; i < 200; i++) {
-            if (app->SCT_Exit)
-               i = 200;
-            Sleep(15);
-         }
-     
-         CLOSELOG( "OUT4.2" );
-		 // Drawing Thread.
-         for (i = 0; i < 200; i++) {
-            if (app->DT_Exit)
-               i = 200;
-			
-            Sleep(15);
-         }
-		if( WaitForSingleObject( hDrawThread, 0 ) == WAIT_TIMEOUT ){
-            CLOSELOG( "\r\nSuspending draw thread." );
-            SuspendThread( hDrawThread );
-		}
-
-     
-         CLOSELOG( "OUT4.3" );
-		 // Maintenance Thread.
-         for (i = 0; i < 200; i++) {
-            if (app->MT_Exit)
-               i = 200;
-			Sleep(15);
-         }
-
-		 CLOSELOG( "OUT4.4" );
-		 if( WaitForSingleObject( hMaintenanceThread, 0 ) == WAIT_TIMEOUT ){
-			 CLOSELOG( "\r\nSuspending maintenance thread." );
-             Sleep( 5000 );
-			 //SuspendThread( hMaintenanceThread );
-		 }
-     
-         CLOSELOG( "OUT4.5" );
-		 // Mouse Thread.
-         for (i = 0; i < 200; i++) {
-            if (app->MS_Exit)
-               i = 200;
-			Sleep(15);
-         }
-
-		 if( WaitForSingleObject( hMouseActionThread, 0 ) == WAIT_TIMEOUT ){
-			 CLOSELOG( "\r\nSuspending mouse thread." );
-			 SuspendThread( hMouseActionThread );
-		 }
-
-     
-         CLOSELOG( "OUT4.6" );
-		 // CD Thread.
-         for (i = 0; i < 200; i++) {
-            if (app->CD_Exit)
-               i = 200;
-			Sleep(15);
-         }
+      // Never suspend a worker and then free a font, surface or mutex it
+      // might still own. Wait for the real thread handles to be signaled.
+      CLOSELOG("waiting for drawing, maintenance and mouse workers");
+      if (!t5c::platform::WaitForGameWorker(hDrawThread, 5000) ||
+          !t5c::platform::WaitForGameWorker(hMaintenanceThread, 5000) ||
+          !t5c::platform::WaitForGameWorker(hMouseActionThread, 5000)) {
+          CLOSELOG("game worker failed to exit; skipping destructive cleanup");
+          t5c::platform::Shutdown().Complete(false);
+          return 1;
       }
+      CLOSELOG("drawing, maintenance and mouse workers exited");
+      // Keep the historical bounded wait for the other worker exit flags.
+      for (i = 0; i < 200 && !(app->SMT_Exit && app->SCT_Exit && app->CD_Exit); ++i)
+          Sleep(15);
+      if (!(app->SMT_Exit && app->SCT_Exit && app->CD_Exit)) {
+          CLOSELOG("sound/CD worker failed to exit; skipping destructive cleanup");
+          t5c::platform::Shutdown().Complete(false);
+          return 1;
+      }
+      CLOSELOG("release FontManager after worker exit");
+      FontManager::GetInstance()->Release();
 
- 
       CLOSELOG( "OUT6" );
   
       try{
@@ -326,6 +282,7 @@ UINT AppManagement::AsyncClose
       if (MsgDay)
          delete MsgDay;
     }catch( ... ){
+        cleanupOk = false;
         CLOSELOG( "ERROR QUITTING APP." );
     }
 
@@ -356,22 +313,18 @@ UINT AppManagement::AsyncClose
     g_ListData = NULL;
     
 
-    // Close every unclose file handle.
-    fcloseall();
+    // Do not fcloseall() while the window thread is still alive. The CRT
+    // closes remaining streams when WinMain returns.
    
     CLOSELOG( "OUT12" );
 
 	// New delete
     g_V2Database.Release();
 
-    g_boWaitForShutdown = false;	
-	Sleep( 5000 );
-
-	CLOSELOG( "OUTFAILED" );
-
-    exit( -1236 );
-
-    return 0;
+    g_boWaitForShutdown = false;
+    CLOSELOG("worker cleanup complete");
+    t5c::platform::Shutdown().Complete(cleanupOk);
+    return cleanupOk ? 0 : 1;
 }
 
 //*********************************************************************************
@@ -384,7 +337,7 @@ void AppManagement::Close( char *szReason )
  */
 {
     // Close Application       
-    if (!g_boQuitApp) {
+    if (!g_boQuitApp && t5c::platform::Shutdown().Begin()) {
         t5c::diagnostics::StopWatchdog();
         t5c::diagnostics::Trace("shutdown", szReason ? szReason : "close requested");
 		CLOSELOG( "-----" );
@@ -393,12 +346,17 @@ void AppManagement::Close( char *szReason )
 		LOG << "* CLS = " << szReason << "\r\n";
         g_boQuitApp = true;
         unsigned int nil;
-        HANDLE hCloseThread = (HANDLE)_beginthreadex( NULL, 0, AsyncClose, this, 0, &nil );
+        HANDLE hCloseThread = (HANDLE)_beginthreadex( NULL, 0, AsyncClose, this, CREATE_SUSPENDED, &nil );
 
 		if( hCloseThread == NULL ){
-			exit( -1234 );
+            CLOSELOG("cannot create cleanup worker");
+            t5c::platform::Shutdown().Complete(false);
 		}else{
-			//SetThreadPriority( hCloseThread, THREAD_PRIORITY_TIME_CRITICAL );
+            t5c::platform::Shutdown().SetWorker(hCloseThread);
+            if (ResumeThread(hCloseThread) == static_cast<DWORD>(-1)) {
+                CLOSELOG("cannot start cleanup worker");
+                t5c::platform::Shutdown().Complete(false);
+            }
 		}
 		// Wait 30 seconds for the object to close.
 		/*if( WaitForSingleObject( hCloseThread, 30000 ) == WAIT_TIMEOUT ){

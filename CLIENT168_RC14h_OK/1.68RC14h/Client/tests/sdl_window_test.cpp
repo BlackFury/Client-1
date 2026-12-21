@@ -1,11 +1,20 @@
 #include "SdlWindowBridge.h"
+#include "ShutdownLifecycle.h"
+#include <process.h>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 
 namespace {
 unsigned closeMessages = 0, charMessages = 0, keyMessages = 0, appMessages = 0;
+t5c::platform::ShutdownLifecycle lifecycle;
+unsigned __stdcall CleanupWorker(void*) {
+    // Cleanup completes on a worker; no process exit and no SDL calls here.
+    lifecycle.Complete(true);
+    return 0;
+}
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if (lifecycle.Requested() && t5c::platform::RetainWindowWhileClosing(msg, w)) return 0;
     switch (msg) {
     case WM_CLOSE: ++closeMessages; return 0;
     case WM_CHAR: ++charMessages; return 0;
@@ -80,11 +89,25 @@ int main(int argc, char** argv) {
     assert(w == rect.right && h == rect.bottom);
     assert(host.ResizeEvents() > resizeBefore);
 
+    // Regression: repeated WM_CLOSE/SC_CLOSE cannot destroy the HWND
+    // while the renderer/game cleanup worker is still running.
+    assert(lifecycle.Begin() && !lifecycle.Begin());
+    assert(lifecycle.Requested() && !lifecycle.Finished());
+    SendMessageW(hwnd, WM_CLOSE, 0, 0);
+    SendMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
+    assert(IsWindow(hwnd) && closeMessages == 1);
+    unsigned workerId = 0;
+    HANDLE worker = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, CleanupWorker, nullptr, CREATE_SUSPENDED, &workerId));
+    assert(worker && !t5c::platform::WaitForGameWorker(worker, 0));
+    lifecycle.SetWorker(worker);
+    assert(ResumeThread(worker) != static_cast<DWORD>(-1));
+    assert(lifecycle.JoinWorker(5000) && lifecycle.Succeeded());
+    assert(IsWindow(hwnd));
     // Detaching SDL must leave the external HWND and original WndProc intact.
     host.Stop();
     assert(IsWindow(hwnd));
     assert(GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
     DestroyWindow(hwnd);
-    std::puts("SDL3 x86 external HWND, sizing, resize/close observation, Win32 message forwarding and opt-out passed.");
+    std::puts("SDL3 x86 external HWND, sizing, resize/close observation, Win32 message forwarding, opt-out and ordered shutdown passed.");
     return 0;
 }
