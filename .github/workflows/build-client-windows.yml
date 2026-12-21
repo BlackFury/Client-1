@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           $client = Join-Path $PWD 'CLIENT168_RC14h_OK/1.68RC14h/Client/T4C Client'
-          $hits = Get-ChildItem -LiteralPath $client -Recurse -File | Where-Object { $_.Extension -in @('.h','.hpp','.c','.cpp','.vcxproj','.filters') } | Select-String -Pattern '(?i)^\s*#\s*include\s*["<][^">]*(?:dinput|directxinput)\.h[">]|(?:Include|AdditionalDependencies)="[^"]*dinput(?:8)?\.lib' 
+          $hits = Get-ChildItem -LiteralPath $client -Recurse -File | Where-Object { $_.Extension -in @('.h','.hpp','.c','.cpp','.vcxproj','.filters') } | Select-String -Pattern '(?i)^\s*#\s*include\s*["<](?:[^">]*[/\\])?(?:dinput|directxinput)\.h[">]|(?:Include|AdditionalDependencies)="[^"]*dinput(?:8)?\.lib'
           if ($hits) { $hits | ForEach-Object { Write-Host $_ }; throw 'Obsolete input SDK reference remains.' }
       - name: Acquire pinned Win32 SDL3 SDK
         shell: pwsh
