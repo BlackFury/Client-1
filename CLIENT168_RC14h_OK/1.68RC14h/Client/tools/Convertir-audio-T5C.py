@@ -18,6 +18,73 @@ MAX_COMPRESSED = 32 * 1024 * 1024
 MAX_PCM = 512 * 1024 * 1024
 
 
+# Identical to the historical client's RandomTable<4096> created with
+# CreateRandom(0, 255, 666666), used by both MemMapFile and DecriptVSB.
+# In C++ Seed is an unsigned 32-bit integer, so multiplication wraps;
+# MaxValue is exclusive (modulo 255, not 256). Each 4096-byte file page
+# uses one XOR value, and the 4096-entry table repeats every 16 MiB.
+VSB_PAGE = 4096
+VSB_PAGES = 4096
+
+
+def vsb_xor_keys():
+    seed = 666666
+    keys = []
+    for _ in range(VSB_PAGES):
+        seed = (seed * 7563921 + 1) & 0xFFFFFFFF
+        keys.append(seed % 255)
+    return bytes(keys)
+
+
+VSB_KEYS = vsb_xor_keys()
+XOR_TRANSLATIONS = tuple(bytes(v ^ k for v in range(256)) for k in range(255))
+
+
+class VsbReader:
+    """Read-only byte view of the existing VSB; never creates a decoded
+    temporary archive. Use absolute file positions, including in the index.
+    """
+    def __init__(self, file, encrypted=True):
+        self.file = file
+        self.encrypted = encrypted
+
+    def seek(self, offset, whence=0):
+        return self.file.seek(offset, whence)
+
+    def tell(self):
+        return self.file.tell()
+
+    def read(self, length):
+        offset = self.file.tell()
+        data = self.file.read(length)
+        if not self.encrypted or not data:
+            return data
+        result = bytearray()
+        pos = 0
+        while pos < len(data):
+            absolute = offset + pos
+            n = min(len(data) - pos, VSB_PAGE - absolute % VSB_PAGE)
+            key = VSB_KEYS[(absolute // VSB_PAGE) % VSB_PAGES]
+            result.extend(data[pos:pos+n].translate(XOR_TRANSLATIONS[key]))
+            pos += n
+        return bytes(result)
+
+
+def detect_index(raw):
+    """Try the actual installed format first, then plain development VSB.
+    Both candidates undergo complete index and file-range validation.
+    """
+    errors = []
+    for encrypted, label in ((True, "XOR T4C"), (False, "non chiffré")):
+        view = VsbReader(raw, encrypted)
+        try:
+            entries = read_index(view)
+            return view, entries, label
+        except ValueError as exc:
+            errors.append(f"{label} : {exc}")
+    raise ValueError("Format VSB non reconnu (" + " ; ".join(errors) + ")")
+
+
 def take(f, n):
     b = f.read(n)
     if len(b) != n:
@@ -40,7 +107,7 @@ def read_index(f):
     size = f.tell()
     f.seek(0)
     count, = struct.unpack("<I", take(f, 4))
-    if not 0 < count <= 100000:
+    if not 0 < count <= min(100000, (size - 4) // 12):
         raise ValueError("Nombre d'entrées VSB invalide")
     entries = {}
     for _ in range(count):
@@ -69,7 +136,7 @@ def verify_ogg(path, rate, channels, frames):
             laces = take(f, h[26])
             payload = take(f, sum(laces))
             if first:
-                if payload[:7] != b"\x01vorbis" or payload[11] != channels or struct.unpack_from("<I", payload, 12)[0] != rate:
+                if len(payload) < 30 or payload[:7] != b"\x01vorbis" or payload[11] != channels or struct.unpack_from("<I", payload, 12)[0] != rate:
                     raise ValueError("Format Vorbis inattendu")
                 first = False
             if h[5] & 4:
@@ -129,8 +196,9 @@ def main():
     parser.add_argument("--channels", type=int, choices=(1, 2), help="Obligatoire pour un identifiant qui n'est pas une musique connue")
     parser.add_argument("--ffmpeg", default="ffmpeg", help="Chemin de ffmpeg.exe si absent du PATH")
     args = parser.parse_args()
-    with args.vsb.open("rb") as f:
-        entries = read_index(f)
+    with args.vsb.open("rb") as raw:
+        f, entries, label = detect_index(raw)
+        print(f"VSB reconnu : {label} — {len(entries)} entrées")
         if args.list:
             for raw, offset, length, rate, bits in entries.values():
                 print(f"{raw.decode('cp1252', errors='replace')} | {rate} Hz | {bits} bits | {length} octets")

@@ -80,7 +80,9 @@ PCM delivery (`Rust Ogg Vorbis source selected`, `Rust Ogg Vorbis PCM supplied`)
 
 Optional conversion (Python 3.8+ and FFmpeg with libvorbis on PATH):
 - Double-click `Convertir-musiques-T5C.cmd` from the client directory to convert
-  the known stereo music tracks from the installed decompressed VSB.
+  the known stereo music tracks from the installed decompressed VSB. The converter
+  handles the historical 4 KiB page XOR still applied by DecriptVSB,
+  and recognizes unencrypted development archives as a fallback.
 - Or run `py -3 Convertir-audio-T5C.py --id "Sadness Music"` for only that track.
 - `--list` lists IDs; for other effects give the known channel count explicitly
   (`--id "..." --channels 1`). The VSB index lacks channel metadata.
