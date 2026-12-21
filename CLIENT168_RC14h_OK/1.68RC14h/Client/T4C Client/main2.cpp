@@ -257,7 +257,6 @@ int NbLine = 0;
 extern DWORD SpellID;
 
 //NightMare Add 2005-02-15
-HCURSOR m_hMouseTransCursor; //Contain Window Empty (transparent) Mouse Cursor
 
 static BOOL    g_bExitComplete = FALSE;
 void    ExitThreadGame(LPVOID pParam);
@@ -718,39 +717,26 @@ static long FAR PASCAL WindowMessageInput(
 		 // END NightMare
 		 //////////////////////////////
 		 
-		 // NightMare Add 2005-02-15
-		 // Verify windows Mouse change message and if Message 
-		 // not on Client we Set Transparent Cursor and return TRUE;
-		 // return TRUE not apply cursor modification...
-		 // NightMare Update 2005-02-17
-		 // remove variable bWindowedCursorStatus and add Custom.WindowedSizing
-		 // to keep sizing status to block player when resizing
       case WM_SETCURSOR:
-		  // Only on Windowed Mode...
-		  if(Windowed)
-		  {
-			  // keep the last stat of cursor 
-			  // do not change cursor if already transparent...
-			  int dwHitTestCode = LOWORD(lParam); 
-			  if(g_SaveGame.GetOptionsParam()->bLockResize && (dwHitTestCode >=10 && dwHitTestCode <=17))
-				  return FALSE;
-			  //int yPos = HIWORD(lParam); //BLBLBL 29 mars 2009 suppr. lignes inutilisée
-			  if(dwHitTestCode == HTCLIENT  )
-			  {
-				  if(m_hMouseTransCursor) SetCursor(m_hMouseTransCursor);
-				  Custom.gWindowedSizing = false;
-				  return TRUE;
-			  }
-			  else
-			  {
-				  // Here Cursor can change... suppose to be on title bar or Border
-				  Custom.gWindowedSizing = true;
-			  }
-		  }
-		  break;
-		  // END NightMare
-		  //////////////////////////
-		  
+      {
+          const int hit = LOWORD(lParam);
+          // Keep the legacy resize-input suppression; cursor ownership is
+          // now independent of the windowed/fullscreen renderer setting.
+          if (Windowed)
+          {
+              if (g_SaveGame.GetOptionsParam()->bLockResize && hit >= 10 && hit <= 17)
+              {
+                  t5c::platform::WindowHost().ReleaseSoftwareCursor();
+                  return FALSE;
+              }
+              Custom.gWindowedSizing = hit != HTCLIENT;
+          }
+          if (t5c::platform::WindowHost().HandleSetCursor(
+                  hWnd, reinterpret_cast<HWND>(wParam), hit))
+              return TRUE;
+          break;
+      }
+
       case WM_DESTROY:
       case WM_QUIT:
 		  {
@@ -777,6 +763,7 @@ static long FAR PASCAL WindowMessageInput(
 	  case WM_KILLFOCUS: 
 		  {
 			  LOG << "\r\nWM_KILLFOCUS";
+              t5c::platform::WindowHost().ReleaseSoftwareCursor();
               t5c::platform::KeyboardInput().FocusLost();
               CTRL_State = 0;
               SHIFT_State = false;
@@ -818,10 +805,11 @@ static long FAR PASCAL WindowMessageInput(
 	  case WM_ACTIVATE:
 		  {
 			  LOG << "\r\nWM_ACTIVATE";
+              if (LOWORD(wParam) == WA_INACTIVE)
+                  t5c::platform::WindowHost().ReleaseSoftwareCursor();
 			  
 			  if (inGameTab)
 			  {
-				  SetCursor(m_hMouseTransCursor);
 				  Custom.gWindowedSizing = false;
 				  if (bGetID) 
 				  {
@@ -1339,10 +1327,10 @@ int WINAPI WinMain
 	if(g_boQuitApp && !t5c::platform::Shutdown().Requested())
 		return true;
 	
-	// - Correction of small bug on LoadCursor Parameters...
-	m_hMouseTransCursor = LoadCursor(siGethInstance(), MAKEINTRESOURCE(IDC_EMPTY_CURSOR)); 
-	SetCursor(m_hMouseTransCursor);
-	
+    // The launcher and initialization retain their native cursor. Only the
+    // initialized game client takes ownership of the software cursor.
+    t5c::platform::WindowHost().SetSoftwareCursorEnabled(!g_boQuitApp);
+
 	while ( !g_boQuitApp ) 
 	{
 		t5c::platform::WindowHost().DrainEvents();
@@ -1354,10 +1342,6 @@ int WINAPI WinMain
 				break;
 			} 
 			
-			if( msg.message == WM_ACTIVATEAPP )
-			{
-				SetCursor(m_hMouseTransCursor);
-			}
 			
 			//if(msg.hwnd)//XPSTAT :
 			//{
@@ -1392,6 +1376,7 @@ int WINAPI WinMain
 	// A worker may use synchronous Win32 messages during cleanup. Keep the
 	// owner pump available, but the WndProc above no longer runs game handlers.
 	HWND closingWindow = siGethWnd();
+    t5c::platform::WindowHost().SetSoftwareCursorEnabled(false);
 	ShowWindow(closingWindow, SW_HIDE);
 	const DWORD shutdownStart = GetTickCount();
 	while (!t5c::platform::Shutdown().Finished() && GetTickCount() - shutdownStart < 30000) {
@@ -2680,19 +2665,6 @@ void InitializeTFCData(void)
      
      
      //	IDirectXWave  Wave;
-     
-     // NightMare Add 2005-02-15
-     // Make validation, if not on Windowed Mode, Hide Mouse Cursor
-     // and If on Windowed Mode, hot Hide cursor, a transparent Cursor
-     // is use now...
-     if(!Custom.gWindowed)
-     {
-		 int h = ShowCursor(false);
-		 while (h > 0)
-			 h = ShowCursor(false);
-     }
-     // END NightMare
-     //////////////////////////////
      
      lpDXDirectDraw = new IDirectXDraw; // Init DirectDraw ptr.
      // Init DirectX Draw

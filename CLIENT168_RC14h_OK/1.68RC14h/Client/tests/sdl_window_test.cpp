@@ -27,6 +27,51 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 }
 
 int main(int argc, char** argv) {
+    // Deterministic hit tests do not depend on the CI desktop's focus or
+    // monitor placement. Right/bottom are exclusive, just like Win32.
+    HWND game = reinterpret_cast<HWND>(1), other = reinterpret_cast<HWND>(2);
+    RECT client = {0, 0, 640, 480};
+    const auto owns = [&](HWND foreground, HWND pointed, bool enabled,
+            bool visible, bool minimized, POINT p) {
+        return t5c::platform::OwnsSoftwareCursor(game, foreground, pointed,
+            enabled, visible, minimized, client, p);
+    };
+    assert(owns(game, game, true, true, false, POINT{0, 0}));
+    assert(owns(game, game, true, true, false, POINT{639, 479}));
+    assert(!owns(game, game, true, true, false, POINT{640, 479}));
+    assert(!owns(game, game, true, true, false, POINT{1, -1}));
+    assert(!owns(game, game, true, true, false, POINT{-1, 1}));
+    assert(!owns(game, other, true, true, false, POINT{1, 1}));
+    assert(!owns(other, game, true, true, false, POINT{1, 1}));
+    assert(!owns(game, game, false, true, false, POINT{1, 1}));
+    assert(!owns(game, game, true, false, false, POINT{1, 1}));
+    assert(!owns(game, game, true, true, true, POINT{1, 1}));
+
+    // Exactly one restoration on exit; an unexpected SDL/native cursor
+    // reappearance inside the client is cleared on the next sample.
+    t5c::platform::SoftwareCursorState state;
+    bool nativeVisible = true, sdlVisible = true, allowShow = true;
+    unsigned hides = 0, shows = 0, clears = 0;
+    const auto sample = [&](bool want) {
+        state.Update(want, sdlVisible,
+            [&] { ++hides; sdlVisible = false; },
+            [&] { ++shows; if (!allowShow) return false;
+                  sdlVisible = nativeVisible = true; return true; },
+            [&] { ++clears; nativeVisible = false; });
+    };
+    sample(false);
+    assert(!state.Owned() && hides == 0 && shows == 0);
+    sample(true); sample(true);
+    assert(state.Owned() && !nativeVisible && !sdlVisible && hides == 1 && clears == 2);
+    nativeVisible = sdlVisible = true; // focus/SDL reintroduces the OS cursor
+    sample(true);
+    assert(!nativeVisible && !sdlVisible && hides == 2);
+    allowShow = false; sample(false);
+    assert(state.Owned() && shows == 1); // retry if restore fails
+    allowShow = true; sample(false); sample(false);
+    assert(!state.Owned() && nativeVisible && sdlVisible && shows == 2);
+    std::puts("Software cursor policy: client edges, focus, overlap, disabled/minimized, cursor reappearance and restoration passed.");
+
     // Exercise the same producer/consumer path that the game mouse worker uses.
     t5c::platform::SdlMouseInput mouse;
     t5c::platform::MouseSnapshot snapshot;
@@ -153,6 +198,39 @@ int main(int argc, char** argv) {
     assert(host.Attach(hwnd) && host.Attach(hwnd));
     assert(t5c::platform::MouseInput().Active());
     assert(t5c::platform::KeyboardInput().Active());
+    // Real SDL3 state on the actual attached external HWND, exercised
+    // independently of whether the CI window can be made foreground.
+    HMODULE sdl = GetModuleHandleW(L"SDL3.dll");
+    assert(sdl);
+    const auto hide = reinterpret_cast<decltype(&SDL_HideCursor)>(GetProcAddress(sdl, "SDL_HideCursor"));
+    const auto show = reinterpret_cast<decltype(&SDL_ShowCursor)>(GetProcAddress(sdl, "SDL_ShowCursor"));
+    const auto visible = reinterpret_cast<decltype(&SDL_CursorVisible)>(GetProcAddress(sdl, "SDL_CursorVisible"));
+    assert(hide && show && visible);
+    assert(show() && visible());
+    t5c::platform::SoftwareCursorState realCursor;
+    unsigned realClears = 0;
+    const auto update = [&](bool owns) {
+        realCursor.Update(owns, visible(),
+            [&] { assert(hide()); }, [&] { return show(); }, [&] { ++realClears; });
+    };
+    update(true);
+    assert(realCursor.Owned() && !visible());
+    assert(show() && visible()); // simulate SDL restoring its cursor
+    update(true);
+    assert(!visible() && realClears == 2);
+    update(false);
+    assert(!realCursor.Owned() && visible());
+    // Native launcher/default mode and non-client hit tests never claim it.
+    assert(!host.HandleSetCursor(hwnd, hwnd, HTCLIENT));
+    host.SetSoftwareCursorEnabled(true);
+    assert(!host.HandleSetCursor(hwnd, hwnd, HTCAPTION));
+    assert(visible());
+    assert(!host.HandleSetCursor(hwnd, hwnd, HTRIGHT));
+    assert(visible());
+    host.SetSoftwareCursorEnabled(false);
+    assert(visible());
+    std::puts("SDL3 real cursor visibility: hide, unexpected show, re-hide and restore passed.");
+
     assert(SetEnvironmentVariableA("T5C_SDL3", nullptr));
     assert(SetEnvironmentVariableA("T5C_SDL3_MOUSE", nullptr));
     assert(SetEnvironmentVariableA("T5C_SDL3_KEYBOARD", nullptr));

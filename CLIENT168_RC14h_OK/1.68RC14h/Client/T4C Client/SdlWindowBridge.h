@@ -16,6 +16,36 @@ namespace t5c { namespace platform {
 
 inline const char* GameWindowTitle() { return T5C_DISPLAY_TITLE; }
 
+// Hide only over the visible, foreground game client itself. In particular,
+// a title bar, a native dialog/child, another monitor and alt-tab must not
+// steal the desktop cursor. Points and client rectangles share client space.
+inline bool OwnsSoftwareCursor(HWND game, HWND foreground, HWND pointed,
+    bool enabled, bool visible, bool minimized, const RECT& client, POINT point) {
+    return enabled && game && foreground == game && pointed == game &&
+        visible && !minimized && PtInRect(&client, point) != FALSE;
+}
+
+// Visibility belongs to the owner thread. Reconcile SDL's state on every
+// sample (SDL may process cursor/focus messages between samples), and clear
+// a native cursor that Windows or another handler reintroduced. Show only
+// after we owned it; never manipulate the legacy Win32 display-count API.
+class SoftwareCursorState {
+public:
+    bool Owned() const { return owned_; }
+    template<class Hide, class Show, class Clear>
+    void Update(bool want, bool sdlVisible, Hide hide, Show show, Clear clear) {
+        if (want) {
+            if (sdlVisible) hide();
+            clear();
+            owned_ = true;
+        } else if (owned_) {
+            if (show()) owned_ = false;
+        }
+    }
+private:
+    bool owned_ = false;
+};
+
 // Transitional window host: SDL wraps (but does not own) the existing HWND.
 // WinMain remains the sole Win32 message pump. SDL calls are confined to its
 // owner thread, including detach; the game's rendering workers never call SDL.
@@ -118,6 +148,30 @@ public:
             pixelSize_(window_, &w, &h) && w > 0 && h > 0;
     }
 
+    // Called after the game resources (including its software cursor) are
+    // initialized, and disabled before the game HWND is hidden on shutdown.
+    void SetSoftwareCursorEnabled(bool enabled) {
+        if (!window_ || !OnOwnerThread()) return;
+        cursorEnabled_ = enabled;
+        RefreshCursor();
+    }
+
+    void ReleaseSoftwareCursor() {
+        if (!window_ || !OnOwnerThread()) return;
+        ApplyCursorOwnership(false);
+    }
+
+    bool HandleSetCursor(HWND hwnd, HWND target, int hit) {
+        if (!window_ || hwnd_ != hwnd || !OnOwnerThread()) return false;
+        if (target != hwnd_ || hit != HTCLIENT) {
+            ReleaseSoftwareCursor();
+            return false; // DefWindowProc selects title bar / resize cursor.
+        }
+        const bool owns = CursorOverGameClient();
+        ApplyCursorOwnership(owns);
+        return owns;
+    }
+
     void DrainEvents() {
         if (!window_ || !OnOwnerThread()) return;
         SDL_Event event = {};
@@ -191,6 +245,7 @@ public:
             KeyboardInput().Publish(focused, state, numkeys, (mods_() & SDL_KMOD_NUM) != 0);
             ++keyboardSamples_;
         }
+        RefreshCursor();
     }
 
     unsigned KeyboardSamples() const { return keyboardSamples_; }
@@ -203,10 +258,14 @@ public:
         if (!OnOwnerThread()) return;
         MouseInput().Stop();
         KeyboardInput().Stop();
+        SetSoftwareCursorEnabled(false);
         // An external SDL window is detached, not destroyed. Never call this
         // from the asynchronous legacy shutdown thread.
         if (window_) destroyWindow_(window_);
         window_ = nullptr;
+        cursorEnabled_ = false;
+        cursorState_ = SoftwareCursorState();
+        cursorHideFailed_ = cursorShowFailed_ = false;
         hwnd_ = nullptr;
         id_ = 0;
         if (initialized_) {
@@ -222,6 +281,53 @@ public:
     }
 
 private:
+    bool CursorOverGameClient() const {
+        POINT screen = {}, clientPoint = {};
+        RECT client = {};
+        if (!hwnd_ || !GetCursorPos(&screen) || !GetClientRect(hwnd_, &client)) return false;
+        clientPoint = screen;
+        if (!ScreenToClient(hwnd_, &clientPoint)) return false;
+        return OwnsSoftwareCursor(hwnd_, GetForegroundWindow(), WindowFromPoint(screen),
+            cursorEnabled_, IsWindowVisible(hwnd_) != FALSE, IsIconic(hwnd_) != FALSE,
+            client, clientPoint);
+    }
+
+    void RefreshCursor() {
+        if (!window_ || !OnOwnerThread()) return;
+        ApplyCursorOwnership(CursorOverGameClient());
+    }
+
+    void ApplyCursorOwnership(bool owns) {
+        const bool before = cursorState_.Owned();
+        cursorState_.Update(owns, cursorVisible_(),
+            [this] {
+                if (!hideCursor_() && !cursorHideFailed_) {
+                    cursorHideFailed_ = true;
+                    LogError("SDL hide cursor failed; using Win32 client cursor fallback");
+                }
+            },
+            [this] {
+                if (!showCursor_()) {
+                    if (!cursorShowFailed_) {
+                        cursorShowFailed_ = true;
+                        LogError("SDL restore cursor failed");
+                    }
+                    return false;
+                }
+                // Restore an arrow immediately if we are still the foreground
+                // game window and the native cursor was cleared (e.g. exit).
+                // Non-client hit testing will choose the correct shape.
+                if (GetForegroundWindow() == hwnd_ && !GetCursor())
+                    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                return true;
+            },
+            [] {
+                if (GetCursor()) SetCursor(nullptr);
+            });
+        if (before != cursorState_.Owned())
+            Log(cursorState_.Owned() ? "software cursor owns game client" : "native cursor restored");
+    }
+
     static unsigned LegacyMouseMask(SDL_MouseButtonFlags flags) {
         return ((flags & SDL_BUTTON_LMASK) ? 1u : 0u) |
             ((flags & SDL_BUTTON_RMASK) ? 2u : 0u) |
@@ -275,7 +381,10 @@ private:
             Resolve(version_, "SDL_GetVersion") &&
             Resolve(globalMouse_, "SDL_GetGlobalMouseState") &&
             Resolve(keyboard_, "SDL_GetKeyboardState") &&
-            Resolve(mods_, "SDL_GetModState");
+            Resolve(mods_, "SDL_GetModState") &&
+            Resolve(hideCursor_, "SDL_HideCursor") &&
+            Resolve(showCursor_, "SDL_ShowCursor") &&
+            Resolve(cursorVisible_, "SDL_CursorVisible");
         if (!ok || version_() < SDL_VERSIONNUM(3, 2, 0) || version_() >= SDL_VERSIONNUM(4, 0, 0)) {
             FreeLibrary(dll_);
             dll_ = nullptr;
@@ -308,6 +417,12 @@ private:
     decltype(&SDL_GetGlobalMouseState) globalMouse_ = nullptr;
     decltype(&SDL_GetKeyboardState) keyboard_ = nullptr;
     decltype(&SDL_GetModState) mods_ = nullptr;
+    decltype(&SDL_HideCursor) hideCursor_ = nullptr;
+    decltype(&SDL_ShowCursor) showCursor_ = nullptr;
+    decltype(&SDL_CursorVisible) cursorVisible_ = nullptr;
+    SoftwareCursorState cursorState_;
+    bool cursorEnabled_ = false;
+    bool cursorHideFailed_ = false, cursorShowFailed_ = false;
     unsigned keyboardSamples_ = 0;
     HMODULE dll_ = nullptr;
     SDL_Window* window_ = nullptr;

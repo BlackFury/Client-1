@@ -179,3 +179,17 @@ CI compares the Rust lookup against historical C++ stricmp/strnicmp and
 GetPal behavior, including duplicate names, reverse ties, numbered palettes,
 missing names, case folding, and long VSB names. All three index log lines
 now include "Rust lookup active". Native cache object ownership is unchanged.
+
+
+## Software cursor ownership (SDL3 / Win32)
+
+Once the game software cursor is initialized, SDL3 hides its native cursor
+only while the pointer is over the visible foreground HWND client itself,
+not the title bar, a native dialog/child, a covered window or another
+monitor. The HWND owner handles HTCLIENT in either window mode and
+reconciles SDL/native cursor visibility after polling events; no game
+worker changes the Win32 cursor display counter. Focus loss and shutdown
+restore the native cursor. T5C-render.log records "software cursor owns
+game client" and "native cursor restored" when ownership changes. CI
+exercises focus/edge/overlap policy, unexpected native-cursor restoration,
+and real SDL3 hide/show state on the external Win32 HWND.

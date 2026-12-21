@@ -211,12 +211,8 @@ UINT AppManagement::AsyncClose
       // Delete Mouse Cursor
       delete [] lplpCursor;
   
-      // Restore Mouse Cursor
-      int h = ShowCursor(true);
-      while (!h) {
-         h = ShowCursor(true);
-      }
-
+      // Cursor visibility is restored by the HWND owner, not the cleanup worker.
+  
       CLOSELOG( "OUT7" );
   
       // Delete InterpretPacket Event.
