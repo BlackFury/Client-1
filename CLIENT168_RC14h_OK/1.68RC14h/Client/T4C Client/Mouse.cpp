@@ -4,6 +4,7 @@
 #include <windows.h>
 #include "PowerDebug.h"
 #include "Mouse.h"
+#include "Bitmap.h"
 #include "IDirectXDraw.h"
 #include "mmsystem.h"
 #include "SystemInfo.h"
