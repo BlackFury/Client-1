@@ -1394,7 +1394,7 @@ int WINAPI WinMain
 		else 
 		{
 			// Also wake if a worker requests shutdown without a posted message.
-			MsgWaitForMultipleObjectsEx(0, NULL, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+			MsgWaitForMultipleObjectsEx(0, NULL, t5c::platform::MouseInput().Active() ? 5 : 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 		}
 	}
 	

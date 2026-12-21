@@ -18,7 +18,7 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam);
 class MouseDevice{
 	private:
 		static UINT QueryMouseEventID;
-		static int DeviceCount;
+		static volatile LONG DeviceCount;
       static LPVOID LockCustomPtr[4];
       static UINT (* LockEventCallBack[4])(LPVOID);
       int Check;

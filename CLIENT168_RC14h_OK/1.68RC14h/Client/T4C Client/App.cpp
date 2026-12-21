@@ -44,6 +44,7 @@ extern char *MsgDay;
 extern HANDLE hMaintenanceThread;
 extern HANDLE hDrawThread;
 extern HANDLE hMouseActionThread;
+extern HANDLE hMouseThread;
 extern CSaveGame g_SaveGame;
 
 // Global Var.
@@ -159,6 +160,7 @@ UINT AppManagement::AsyncClose
       CLOSELOG("waiting for drawing, maintenance and mouse workers");
       if (!t5c::platform::WaitForGameWorker(hDrawThread, 5000) ||
           !t5c::platform::WaitForGameWorker(hMaintenanceThread, 5000) ||
+          !t5c::platform::WaitForGameWorker(hMouseThread, 5000) ||
           !t5c::platform::WaitForGameWorker(hMouseActionThread, 5000)) {
           CLOSELOG("game worker failed to exit; skipping destructive cleanup");
           t5c::platform::Shutdown().Complete(false);

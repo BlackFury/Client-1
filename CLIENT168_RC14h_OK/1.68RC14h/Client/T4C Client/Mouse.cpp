@@ -19,6 +19,8 @@
 #include "Global.h"
 #include "NewInterface/RootBoxUI.h"
 #include "UIMouseEvent.h"
+#include "SdlMouseInput.h"
+#include "RenderLaunch.h"
 
 extern Global g_Global;
 
@@ -39,7 +41,7 @@ DWORD ThreadCTimeStamp = 0;
 HANDLE hMouseThread = NULL;
 
 UINT MouseDevice::QueryMouseEventID = NULL;
-int MouseDevice::DeviceCount = 0;
+volatile LONG MouseDevice::DeviceCount = 0;
 int MouseDevice::xPos = 0;
 int MouseDevice::yPos = 0;
 UINT MouseDevice::Buttons[4];
@@ -59,10 +61,17 @@ MouseDevice::MouseDevice( void )
 // Default Constructor
 // 
 {
-   if (!DeviceCount) {
-      hMouseThread = (HANDLE) _beginthreadex(NULL, 0, QueryMouseEventThread, NULL, NULL, &QueryMouseEventID);
+   // Draw, menu and action threads can instantiate MouseDevice concurrently.
+   // Only one query worker may consume the SDL input queue.
+   if (InterlockedCompareExchange(&DeviceCount, 1, 0) == 0) {
+      hMouseThread = (HANDLE)_beginthreadex(NULL, 0, QueryMouseEventThread, NULL,
+          CREATE_SUSPENDED, &QueryMouseEventID);
+      if (!hMouseThread || ResumeThread(hMouseThread) == static_cast<DWORD>(-1)) {
+          if (hMouseThread) { CloseHandle(hMouseThread); hMouseThread = NULL; }
+          InterlockedExchange(&DeviceCount, 0);
+          g_App.Close("Could not start mouse input worker");
+      }
    }
-	DeviceCount=1;
 }
 
 //*** Destructor ***********************************************************************//
@@ -172,112 +181,49 @@ extern BOOL inAttack;
 UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 	g_App.StartThread(APP_MOUSE_THREAD);
 	
-	HRESULT hresult; // Result
-   LPDIRECTINPUT lpdi;				  // Direct Input Interface
+   const bool sdlMouse = t5c::platform::MouseInput().Active();
+   const bool inverseMouse = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+   LPDIRECTINPUT lpdi = NULL;
+   DIMOUSESTATE Status = {};
+   BYTE buttonStatus[4] = {0,0,0,0};
+   long lastZButton = 0;
 
-   bool inverseMouse = false; 
-   if (GetSystemMetrics(SM_SWAPBUTTON)) {
-       inverseMouse = true;
+   // TFCSocket continues to initialize the historical keyboard separately.
+   // The SDL path never creates or polls a DirectInput mouse.
+   if (!sdlMouse) {
+       if (!KeyBoard.IsCreated()) KeyBoard.Create();
+       HRESULT hr = E_FAIL;
+       lpdi = KeyBoard.lpdi;
+       if (lpdi) {
+           // The keyboard owns its interface reference. Retain our own before
+           // creating the optional legacy mouse so teardown cannot free it.
+           lpdi->AddRef();
+           hr = lpdi->CreateDevice(GUID_SysMouse, &lpDIMouseDevice, NULL);
+           if (SUCCEEDED(hr)) hr = lpdi->GetDeviceStatus(GUID_SysMouse);
+           if (SUCCEEDED(hr)) hr = lpDIMouseDevice->SetDataFormat(&c_dfDIMouse);
+           if (SUCCEEDED(hr)) hr = lpDIMouseDevice->SetCooperativeLevel(siGethWnd(),
+               DISCL_BACKGROUND | DISCL_NONEXCLUSIVE);
+           if (SUCCEEDED(hr)) {
+               lpDIMouseDevice->Acquire(); // focus can be acquired on demand
+               lpDIMouseDevice->GetDeviceState(sizeof(Status), &Status);
+               lastZButton = Status.lZ;
+           }
+       }
+       if (FAILED(hr)) {
+           if (lpDIMouseDevice) { lpDIMouseDevice->Release(); lpDIMouseDevice = NULL; }
+           if (lpdi) lpdi->Release();
+           char Temp[100] = {};
+           sprintf(Temp, g_LocalString[155], 2, hr);
+           g_App.SetError(1, Temp);
+           g_App.Close(Temp);
+           g_App.ExitThread(APP_MOUSE_THREAD);
+           return 1;
+       }
+       t5c::render::TraceRenderLaunch("mouse-input", "legacy DirectInput mouse active");
+   } else {
+       t5c::render::TraceRenderLaunch("mouse-input", "SDL3 mouse worker active; no DirectInput mouse device");
    }
-
-	// Create Direct Input Interface.
-   if (!KeyBoard.IsCreated()) {
-      LOG << "* DBG = Keyboard Create 1\r\n";
-      KeyBoard.Create();
-	}
-   lpdi = KeyBoard.lpdi;
-
-   // Create a Device
-	hresult = lpdi->CreateDevice(GUID_SysMouse, &lpDIMouseDevice, NULL);
-	if (hresult != DI_OK) {
-		char Temp[100];
-      sprintf(Temp, g_LocalString[155], 2, hresult);
-		g_App.SetError(1, Temp);
-		g_App.Close(Temp);
-	}
-   Sleep(15);
-
-	// Get the Device Status
-	hresult = lpdi->GetDeviceStatus(GUID_SysMouse);
-	if (hresult != DI_OK) {
-		char Temp[100];
-      sprintf(Temp, g_LocalString[155], 3, hresult);
-		g_App.SetError(1, Temp);
-		g_App.Close(Temp);
-	}
-   Sleep(15);
-
-	hresult = lpDIMouseDevice->SetDataFormat(&c_dfDIMouse);
-	if (hresult != DI_OK) {
-		char Temp[100];
-      sprintf(Temp, g_LocalString[155], 5, hresult);
-		g_App.SetError(1, Temp);
-		g_App.Close(Temp);
-	}
-   Sleep(15);
-
-   // Set Cooperative Level, will work with both Win95 an WinNT
-	hresult = lpDIMouseDevice->SetCooperativeLevel(siGethWnd(), DISCL_BACKGROUND | DISCL_NONEXCLUSIVE); // FOREGROUND
-	if (hresult != DI_OK) {
-		char Temp[100];
-      sprintf(Temp, g_LocalString[155], 4, hresult);
-		g_App.SetError(1, Temp);
-		g_App.Close(Temp);
-	}
-//	LOG << "Mouse Info " 
-//		 << -2147467263 
-//	    << ", " << DIERR_ACQUIRED
-//	    << ", " << DIERR_ALREADYINITIALIZED  
-//	    << ", " << DIERR_BADDRIVERVER  
-//	    << ", " << DIERR_BETADIRECTINPUTVERSION  
-//		 << ", " << DIERR_DEVICEFULL  
-//	    << ", " << DIERR_DEVICENOTREG  
-//	    << ", " << DIERR_EFFECTPLAYING 
-//	    << ", " << DIERR_HASEFFECTS 
-//	    << ", " << DIERR_GENERIC  
-//	    << ", " << DIERR_HANDLEEXISTS  
-//	    << ", " << DIERR_INCOMPLETEEFFECT 
-//	    << ", " << DIERR_INPUTLOST  
-//	    << ", " << DIERR_INVALIDPARAM  
-//	    << ", " << DIERR_MOREDATA 
-//	    << ", " << DIERR_NOAGGREGATION  
-//	    << ", " << DIERR_NOINTERFACE  
-//	    << ", " << DIERR_NOTACQUIRED  
-//	    << ", " << DIERR_NOTBUFFERED 
-//	    << ", " << DIERR_NOTDOWNLOADED 
-//	    << ", " << DIERR_NOTEXCLUSIVEACQUIRED  
-//	    << ", " << DIERR_NOTFOUND  
-//	    << ", " << DIERR_NOTINITIALIZED  
-//	    << ", " << DIERR_OBJECTNOTFOUND  
-//	    << ", " << DIERR_OLDDIRECTINPUTVERSION  
-//	    << ", " << DIERR_OTHERAPPHASPRIO  
-//	    << ", " << DIERR_OUTOFMEMORY  
-//	    << ", " << DIERR_READONLY  
-//	    << ", " << DIERR_REPORTFULL  
-//	    << ", " << DIERR_UNPLUGGED 
-//	    << ", " << DIERR_UNSUPPORTED  
-//	    << "\r\n";
-
-   Sleep(15);
-	
-	// Acquire the Input Device.
-
-	DIMOUSESTATE Status;
-   ZeroMemory(&Status, sizeof(DIMOUSESTATE));
-	
-	hresult = lpDIMouseDevice->Acquire();
-	hresult = DI_OK;
-	if (hresult != DI_OK) {
-		char Temp[100];
-      sprintf(Temp, g_LocalString[155], 6, hresult);
-		g_App.SetError(1, Temp);
-		g_App.Close(Temp);
-	}
-   Sleep(15);
-
- 	 BYTE buttonStatus[ 4 ] = { 0, 0, 0, 0 };
-    lpDIMouseDevice->GetDeviceState(sizeof(Status), &Status);
-    long lastZButton = Status.lZ;
+   bool tracedSdlSample = false;
 
     DWORD lastDragTime = 0;
 
@@ -287,12 +233,27 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
       Sleep(5);
         	
       ThreadCTimeStamp = timeGetTime();
-	  POINT pos;
-	  RECT poswin;
-	  GetWindowRect(siGethWnd(),&poswin);
-	  GetCursorPos(&pos);
-
+	  if (g_boQuitApp) break;
+	  POINT pos = {};
+	  RECT poswin = {};
+	  if (!GetWindowRect(siGethWnd(), &poswin)) continue;
 	  bool InScreen = true;
+	  if (sdlMouse) {
+	      t5c::platform::MouseSnapshot snapshot;
+	      if (!t5c::platform::MouseInput().Read(snapshot)) continue;
+	      if (!tracedSdlSample) {
+	          tracedSdlSample = true;
+	          t5c::render::TraceRenderLaunch("mouse-input", "SDL3 snapshot consumed by legacy movement/UI worker");
+	      }
+	      pos.x = snapshot.x;
+	      pos.y = snapshot.y;
+	      InScreen = snapshot.focused;
+	      for (int i = 0; i < 4; ++i)
+	          Status.rgbButtons[i] = (snapshot.buttons & (1u << i)) ? 0x80 : 0;
+	      Status.lZ = snapshot.wheel * 120;
+	  } else if (!GetCursorPos(&pos)) {
+	      continue;
+	  }
 
 	  if (Custom.gWindowed)
 	  {
@@ -304,11 +265,8 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 		  }
 		  else
 		  {
-		     if( pos.x > poswin.left && pos.x < poswin.right &&
-			     pos.y > poswin.top && pos.y < poswin.bottom     )
-			    InScreen=true;
-		     else 
-			    InScreen=false;
+		     InScreen = InScreen && pos.x > poswin.left && pos.x < poswin.right &&
+			     pos.y > poswin.top && pos.y < poswin.bottom;
 		  }
 		  // END NightMare
 		  ///////////////////////////
@@ -319,13 +277,16 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 
 		if (InScreen) {
 		    // DIMOUSESTATE
-            lpDIMouseDevice->GetDeviceState(sizeof(Status), &Status);        
+            if (!sdlMouse) {
+                if (FAILED(lpDIMouseDevice->GetDeviceState(sizeof(Status), &Status))) continue;
+            }
                                
             int i;
 			POINT p={0,0};
-			ClientToScreen(siGethWnd(), &p);
-			RECT clientRect;
-			GetClientRect(siGethWnd(),&clientRect);
+			if (!ClientToScreen(siGethWnd(), &p)) continue;
+			RECT clientRect = {};
+			if (!GetClientRect(siGethWnd(), &clientRect) ||
+			    clientRect.right <= 0 || clientRect.bottom <= 0) continue;
 			
 
 			MouseDevice::xPos=(int)((float)(pos.x-p.x) * (float)((float)g_Global.GetScreenW()/(float)clientRect.right));//att jreflechi sur le calcule a faire
@@ -403,7 +364,7 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
             }else
 
             // If the state of the Z axis changed (Wheel change).
-            if( lastZButton != Status.lZ ){
+            if( sdlMouse ? Status.lZ != 0 : lastZButton != Status.lZ ){
 
                 LOG.Lock();
                 LOG << "\r\nMouse wheel movement, pos: " << (int)Status.lZ << " prior pos: " << (int)lastZButton;
@@ -483,9 +444,13 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 		}
    } while (!g_boQuitApp);
 
-   lpDIMouseDevice->Unacquire();
-   lpDIMouseDevice->Release();
-   lpdi->Release();
+   if (lpDIMouseDevice) {
+       LPDIRECTINPUTDEVICE device = lpDIMouseDevice;
+       lpDIMouseDevice = NULL;
+       device->Unacquire();
+       device->Release();
+   }
+   if (lpdi) lpdi->Release();
 
 	g_App.ExitThread(APP_MOUSE_THREAD);
 	_endthreadex(1);

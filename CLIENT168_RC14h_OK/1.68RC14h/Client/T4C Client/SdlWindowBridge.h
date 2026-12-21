@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cwchar>
 #include "RenderLaunch.h"
+#include "SdlMouseInput.h"
 #include "../T5CBranding.h"
 
 namespace t5c { namespace platform {
@@ -88,6 +89,13 @@ public:
         sprintf_s(msg, sizeof(msg), "SDL3 %d attached to existing HWND; drawable %dx%d; Win32 dispatch retained",
             version_(), w, h);
         Log(msg);
+        if (!t5c::render::EnvEquals("T5C_SDL3_MOUSE", "0") &&
+            Resolve(globalMouse_, "SDL_GetGlobalMouseState")) {
+            MouseInput().Start(GetSystemMetrics(SM_SWAPBUTTON) != 0);
+            Log("SDL3 mouse input available; owner-thread event and global-state sampling");
+        } else {
+            Log("SDL3 mouse disabled or unavailable; retaining legacy DirectInput mouse");
+        }
         return true;
     }
 
@@ -99,9 +107,33 @@ public:
     void DrainEvents() {
         if (!window_ || !OnOwnerThread()) return;
         SDL_Event event = {};
+        const bool samplingMouse = MouseInput().Active();
+        float mouseX = 0, mouseY = 0;
+        unsigned mouseButtons = 0;
+        if (samplingMouse) {
+            mouseButtons = LegacyMouseMask(globalMouse_(&mouseX, &mouseY));
+            MouseInput().Focus(GetForegroundWindow() == hwnd_, mouseButtons,
+                static_cast<LONG>(mouseX), static_cast<LONG>(mouseY));
+        }
         // Nonblocking, bounded processing. SDL creates events by observing
         // messages forwarded to its subclass; it never replaces GetMessage.
         for (int i = 0; i < 256 && poll_(&event); ++i) {
+            if (samplingMouse && (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                event.type == SDL_EVENT_MOUSE_BUTTON_UP) && event.button.windowID == id_) {
+                const unsigned bit = event.button.button > 0 && event.button.button <= SDL_BUTTON_X2
+                    ? LegacyMouseMask(SDL_BUTTON_MASK(event.button.button)) : 0;
+                POINT p = {static_cast<LONG>(event.button.x), static_cast<LONG>(event.button.y)};
+                if (bit && ClientToScreen(hwnd_, &p))
+                    MouseInput().Button(bit, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN, p.x, p.y);
+                continue;
+            }
+            if (samplingMouse && event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.windowID == id_) {
+                // Wheel sign matches native platform deltas; the existing
+                // game-specific direction convention remains in Mouse.cpp.
+                const float y = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y;
+                MouseInput().Wheel(y, static_cast<LONG>(mouseX), static_cast<LONG>(mouseY));
+                continue;
+            }
             if (event.type < SDL_EVENT_WINDOW_FIRST || event.type > SDL_EVENT_WINDOW_LAST ||
                 event.window.windowID != id_) continue;
             switch (event.type) {
@@ -130,14 +162,24 @@ public:
             default: break;
             }
         }
+        if (samplingMouse) {
+            // Recover releases outside the client window, and update desktop
+            // cursor position even when no SDL mouse motion event was queued.
+            mouseButtons = LegacyMouseMask(globalMouse_(&mouseX, &mouseY));
+            MouseInput().Focus(GetForegroundWindow() == hwnd_, mouseButtons,
+                static_cast<LONG>(mouseX), static_cast<LONG>(mouseY));
+            MouseInput().Global(mouseButtons, static_cast<LONG>(mouseX), static_cast<LONG>(mouseY));
+        }
     }
 
+    SDL_WindowID WindowId() const { return id_; }
     unsigned ResizeEvents() const { return resizeEvents_; }
     unsigned FocusEvents() const { return focusEvents_; }
     unsigned CloseEvents() const { return closeEvents_; }
 
     void Stop() {
         if (!OnOwnerThread()) return;
+        MouseInput().Stop();
         // An external SDL window is detached, not destroyed. Never call this
         // from the asynchronous legacy shutdown thread.
         if (window_) destroyWindow_(window_);
@@ -154,6 +196,12 @@ public:
     }
 
 private:
+    static unsigned LegacyMouseMask(SDL_MouseButtonFlags flags) {
+        return ((flags & SDL_BUTTON_LMASK) ? 1u : 0u) |
+            ((flags & SDL_BUTTON_RMASK) ? 2u : 0u) |
+            ((flags & SDL_BUTTON_MMASK) ? 4u : 0u) |
+            ((flags & SDL_BUTTON_X1MASK) ? 8u : 0u);
+    }
     bool OnOwnerThread() const { return owner_ && owner_ == GetCurrentThreadId(); }
     static void Log(const char* msg) { t5c::render::TraceRenderLaunch("sdl3", msg); }
     void LogError(const char* stage) const {
@@ -224,6 +272,7 @@ private:
     decltype(&SDL_PollEvent) poll_ = nullptr;
     decltype(&SDL_GetError) error_ = nullptr;
     decltype(&SDL_GetVersion) version_ = nullptr;
+    decltype(&SDL_GetGlobalMouseState) globalMouse_ = nullptr;
     HMODULE dll_ = nullptr;
     SDL_Window* window_ = nullptr;
     HWND hwnd_ = nullptr;

@@ -1,6 +1,7 @@
 #include "SdlWindowBridge.h"
 #include "ShutdownLifecycle.h"
 #include <process.h>
+#include <thread>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +27,50 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 }
 
 int main(int argc, char** argv) {
+    // Exercise the same producer/consumer path that the game mouse worker uses.
+    t5c::platform::SdlMouseInput mouse;
+    t5c::platform::MouseSnapshot snapshot;
+    assert(!mouse.Active() && !mouse.Read(snapshot));
+    mouse.Start(false);
+    mouse.Focus(true, 0, -20, 40);
+    mouse.Button(1, true, -20, 40);
+    mouse.Button(1, false, -19, 41);
+    mouse.Wheel(0.5f, -19, 41);
+    mouse.Wheel(0.5f, -19, 41);
+    mouse.Wheel(1.0f, -18, 42);
+    mouse.Wheel(-2.0f, -18, 42);
+    bool consumed = false;
+    std::thread consumer([&] {
+        assert(mouse.Read(snapshot) && snapshot.buttons == 1 && snapshot.x == -20 && snapshot.y == 40);
+        assert(mouse.Read(snapshot) && snapshot.buttons == 0 && snapshot.x == -19);
+        assert(mouse.Read(snapshot) && snapshot.wheel == 1);
+        assert(mouse.Read(snapshot) && snapshot.wheel == 1);
+        assert(mouse.Read(snapshot) && snapshot.wheel == -2);
+        assert(mouse.Read(snapshot) && snapshot.wheel == 0);
+        consumed = true;
+    });
+    consumer.join();
+    assert(consumed);
+    mouse.Button(2, true, 10, 10);
+    mouse.Focus(false, 2, 10, 10);
+    assert(mouse.Read(snapshot) && !snapshot.focused && !snapshot.buttons);
+    mouse.Focus(true, 2, 10, 10);
+    mouse.Global(2, 10, 10);
+    assert(mouse.Read(snapshot) && snapshot.focused && !snapshot.buttons);
+    mouse.Global(0, 10, 10);
+    mouse.Button(2, true, 10, 10);
+    assert(mouse.Read(snapshot) && snapshot.buttons == 2);
+    mouse.Stop();
+    mouse.Start(true);
+    mouse.Focus(true, 0, 2, 3);
+    mouse.Button(1, true, 2, 3);
+    assert(mouse.Read(snapshot) && snapshot.buttons == 2);
+    mouse.Global(0, 2, 3);
+    assert(mouse.Read(snapshot) && snapshot.buttons == 0);
+    mouse.Stop();
+    assert(!mouse.Read(snapshot));
+    std::puts("SDL mouse queue: fast clicks, wheel fractions and repeats, focus suppression, swapped buttons and cross-thread consumption passed.");
+
     HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW cls = {};
     cls.hInstance = instance;
@@ -52,7 +97,14 @@ int main(int argc, char** argv) {
     assert(!host.Attach(hwnd));
     assert(GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
     assert(SetEnvironmentVariableA("T5C_SDL3", nullptr));
+    // Mouse fallback can be selected independently of the SDL window host.
+    assert(SetEnvironmentVariableA("T5C_SDL3_MOUSE", "0"));
+    assert(host.Attach(hwnd) && !t5c::platform::MouseInput().Active());
+    host.Stop();
+    assert(IsWindow(hwnd) && GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
+    assert(SetEnvironmentVariableA("T5C_SDL3_MOUSE", nullptr));
     assert(host.Attach(hwnd));
+    assert(t5c::platform::MouseInput().Active());
     int w = 0, h = 0;
     RECT rect = {};
     assert(GetClientRect(hwnd, &rect));
@@ -62,6 +114,9 @@ int main(int argc, char** argv) {
     assert(GetWindowTextA(hwnd, title, sizeof(title)) > 0);
     assert(std::strcmp(title, t5c::platform::GameWindowTitle()) == 0);
     host.DrainEvents();
+    // Read one real SDL global-state sample as published by DrainEvents.
+    assert(t5c::platform::MouseInput().Read(snapshot));
+    assert(snapshot.focused == (GetForegroundWindow() == hwnd));
 
     // SDL observes the same real HWND but cannot take ownership of the
     // Win32 pump. Messages posted to it must still be there after polling.
@@ -105,6 +160,7 @@ int main(int argc, char** argv) {
     assert(IsWindow(hwnd));
     // Detaching SDL must leave the external HWND and original WndProc intact.
     host.Stop();
+    assert(!t5c::platform::MouseInput().Active());
     assert(IsWindow(hwnd));
     assert(GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
     DestroyWindow(hwnd);
