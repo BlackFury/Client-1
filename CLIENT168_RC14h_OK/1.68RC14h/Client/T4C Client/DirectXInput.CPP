@@ -10,6 +10,8 @@
 #include "MacroHandler.h"
 #include "LocalString.h"
 #include "App.h"
+#include "SdlKeyboardInput.h"
+#include "RenderLaunch.h"
 
 extern int NBCURSOR;
 extern Global g_Global;
@@ -55,6 +57,9 @@ DirectXInput::DirectXInput(void) {
 	Height            = 0;
 	ZeroMemory(&g_Status, sizeof(g_Status));
    DeviceWasRelease = FALSE;
+   SdlKeyboard = false;
+   LastKey = 0;
+   memset(Status, 0, sizeof(Status));
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -75,7 +80,7 @@ void DirectXInput::GetRelease(int *b) {
 }
 
 BOOL DirectXInput::IsCreated(void) {
-   return (lpdi != NULL);
+   return (lpdi != NULL || SdlKeyboard);
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -162,6 +167,24 @@ void DirectXInput::CreateDevice(REFGUID GUID_Device) {
 		Device = KEYBOARD;
 	else 
 		Device = UNKNOWN;
+}
+
+void DirectXInput::CreateKeyboard() {
+    // The game menu initializes this device on the maintenance thread.
+    // SDL is already attached by the window owner; only use its snapshot here.
+    if (t5c::platform::KeyboardInput().Active()) {
+        SdlKeyboard = true;
+        Device = KEYBOARD;
+        LastKey = 0;
+        t5c::render::TraceRenderLaunch("keyboard-input", "SDL3 keyboard active; no DirectInput keyboard device");
+        return;
+    }
+    SdlKeyboard = false;
+    if (!lpdi) Create();
+    if (!lpdi) return;
+    if (!lpDIDevice) CreateDevice(GUID_SysKeyboard);
+    Acquire();
+    t5c::render::TraceRenderLaunch("keyboard-input", "legacy DirectInput keyboard active");
 }
 
 void DirectXInput::Unacquire(void) {
@@ -544,19 +567,37 @@ BOOL DirectXInput::WasRelease(void) {
    return DeviceWasRelease;
 }
 
-void DirectXInput::KeyBuffer(char *C) {
-	if (Device == KEYBOARD) {
-	// Device is a Keyboard
-		memset(C, 0, 256);
-		lpDIDevice->GetDeviceState(256, C);
-	}
+void DirectXInput::KeyBuffer(char *C, bool* numLock) {
+    memset(C, 0, 256);
+    if (numLock) *numLock = false;
+    if (SdlKeyboard) {
+        t5c::platform::KeyboardInput().Read(C, numLock);
+        static std::atomic<bool> traced(false);
+        if (!traced.exchange(true))
+            t5c::render::TraceRenderLaunch("keyboard-input", "SDL3 snapshot consumed by legacy gameplay keyboard polling");
+        // Confirm later that a real pressed key reached the gameplay reader,
+        // without logging key codes, chat input or credentials.
+        static std::atomic<bool> tracedPress(false);
+        if (!tracedPress.load()) {
+            for (int i = 0; i < 256; ++i) {
+                if (C[i] && !tracedPress.exchange(true)) {
+                    t5c::render::TraceRenderLaunch("keyboard-input", "SDL3 pressed key state consumed by gameplay polling");
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    if (numLock) *numLock = (GetKeyState(VK_NUMLOCK) & 1) != 0;
+    if (Device == KEYBOARD && lpDIDevice) {
+        if (FAILED(lpDIDevice->GetDeviceState(256, C))) memset(C, 0, 256);
+    }
 }
 
 char DirectXInput::KeyHit(void) {
 	if (Device == KEYBOARD) {
 	// Device is a Keyboard
-		memset(Status, 0, 256);
-		lpDIDevice->GetDeviceState(256, Status);
+        KeyBuffer(Status);
 
 		if (LastKey) {
 			if (LastKey == 'q' && !Status[DIK_Q]) { LastKey = 0; return 'q'; }

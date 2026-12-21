@@ -9,6 +9,7 @@
 #include <cwchar>
 #include "RenderLaunch.h"
 #include "SdlMouseInput.h"
+#include "SdlKeyboardInput.h"
 #include "../T5CBranding.h"
 
 namespace t5c { namespace platform {
@@ -37,7 +38,7 @@ public:
         owner_ = GetCurrentThreadId();
         if (!Load()) { Log("SDL3.dll unavailable; keeping Win32 window host"); return false; }
         // SDL must not dispatch the client's Win32 queue, grab the cursor, or
-        // change its established keyboard handling before input is migrated.
+        // interfere with the established Win32 character and shortcut handling.
         if (!setHint_(SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP, "0", SDL_HINT_OVERRIDE) ||
             !setHint_(SDL_HINT_MOUSE_AUTO_CAPTURE, "0", SDL_HINT_OVERRIDE) ||
             !setHint_(SDL_HINT_WINDOWS_RAW_KEYBOARD, "0", SDL_HINT_OVERRIDE) ||
@@ -95,6 +96,16 @@ public:
             Log("SDL3 mouse input available; owner-thread event and global-state sampling");
         } else {
             Log("SDL3 mouse disabled or unavailable; retaining legacy DirectInput mouse");
+        }
+        // Resolve optional keyboard entry points independently of the mouse.
+        int keyCount = 0;
+        if (!t5c::render::EnvEquals("T5C_SDL3_KEYBOARD", "0") &&
+            Resolve(keyboard_, "SDL_GetKeyboardState") && Resolve(mods_, "SDL_GetModState") &&
+            keyboard_(&keyCount) && keyCount >= SDL_SCANCODE_COUNT) {
+            KeyboardInput().Start();
+            Log("SDL3 keyboard polling available; Win32 text and virtual-key shortcuts retained");
+        } else {
+            Log("SDL3 keyboard disabled or unavailable; retaining legacy DirectInput keyboard");
         }
         return true;
     }
@@ -170,8 +181,16 @@ public:
                 static_cast<LONG>(mouseX), static_cast<LONG>(mouseY));
             MouseInput().Global(mouseButtons, static_cast<LONG>(mouseX), static_cast<LONG>(mouseY));
         }
+        if (KeyboardInput().Active()) {
+            int numkeys = 0;
+            const bool* state = keyboard_(&numkeys);
+            const bool focused = GetForegroundWindow() == hwnd_ && GetFocus() == hwnd_;
+            KeyboardInput().Publish(focused, state, numkeys, (mods_() & SDL_KMOD_NUM) != 0);
+            ++keyboardSamples_;
+        }
     }
 
+    unsigned KeyboardSamples() const { return keyboardSamples_; }
     SDL_WindowID WindowId() const { return id_; }
     unsigned ResizeEvents() const { return resizeEvents_; }
     unsigned FocusEvents() const { return focusEvents_; }
@@ -180,6 +199,7 @@ public:
     void Stop() {
         if (!OnOwnerThread()) return;
         MouseInput().Stop();
+        KeyboardInput().Stop();
         // An external SDL window is detached, not destroyed. Never call this
         // from the asynchronous legacy shutdown thread.
         if (window_) destroyWindow_(window_);
@@ -273,6 +293,9 @@ private:
     decltype(&SDL_GetError) error_ = nullptr;
     decltype(&SDL_GetVersion) version_ = nullptr;
     decltype(&SDL_GetGlobalMouseState) globalMouse_ = nullptr;
+    decltype(&SDL_GetKeyboardState) keyboard_ = nullptr;
+    decltype(&SDL_GetModState) mods_ = nullptr;
+    unsigned keyboardSamples_ = 0;
     HMODULE dll_ = nullptr;
     SDL_Window* window_ = nullptr;
     HWND hwnd_ = nullptr;

@@ -73,7 +73,7 @@ jobs:
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-rgb565-test.exe"
           if errorlevel 1 exit /b 1
-      - name: Test SDL3 external window, sizing, message forwarding and fallback
+      - name: Test SDL3 window, keyboard and mouse state, message forwarding and fallback
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
@@ -375,6 +375,7 @@ jobs:
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran-sans-SDL3.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-souris-historique.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-clavier-historique.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
       - uses: actions/upload-artifact@v4
         with:

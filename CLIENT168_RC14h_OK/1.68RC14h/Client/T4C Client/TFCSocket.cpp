@@ -1233,7 +1233,8 @@ void TFCSocket::MainThread(void) {
             if (!QuitFirstLoop) { // boucle principale du jeu ?
 				g_Var.tWaitFPSTime = 1000 / TileSet::GetInstance()->GetFPS(); // DaP ajout
                 
-                KeyBoard.KeyBuffer(KBuffer);
+                bool numLock = false;
+                KeyBoard.KeyBuffer(KBuffer, &numLock);
                 
                 ForceSpell = false;
                 if (KBuffer[DIK_LCONTROL] || KBuffer[DIK_RCONTROL]) {
@@ -1275,8 +1276,7 @@ void TFCSocket::MainThread(void) {
                 
 				if (!boKeyProcess && !DoNotMove && Move2 && boIsAnyInterfaceUIBlockingMove == FALSE && (!(KBuffer[DIK_LCONTROL] || KBuffer[DIK_RCONTROL])) && (!(KBuffer[DIK_LSHIFT] || KBuffer[DIK_RSHIFT])))
 				{
-					short shNLState = GetKeyState(VK_NUMLOCK);
-					shNLState = 1 - shNLState;
+                    const bool shNLState = !numLock;
 
 					if ((KBuffer[DIK_DOWN] || (shNLState && KBuffer[DIK_NUMPAD2])) &&
 						(KBuffer[DIK_LEFT] || (shNLState && KBuffer[DIK_NUMPAD4]))) {
@@ -1734,15 +1734,7 @@ void TFCSocket::MenuThread(void)
    MouseDevice Mouse2;
    if (!AskForMenu) 
    {
-      if (!KeyBoard.IsCreated()) 
-      {
-         LOG << "* DBG = Keyboard Create 2\r\n";
-         KeyBoard.Create();
-      }
-      LOG << "* DBG = Keyboard Create Device 1\r\n";
-      KeyBoard.CreateDevice(GUID_SysKeyboard);
-      LOG << "* DBG = Keyboard Acquire 2\r\n";
-      KeyBoard.Acquire();
+      KeyBoard.CreateKeyboard();
       lplpCursor = new CV2Sprite *[19];
       lplpCursor[0] = &MouseCursor1;
       lplpCursor[1] = &MouseCursor2;

@@ -173,7 +173,6 @@ void MouseDevice::GetStatus
 
 //extern int Tabbing;//BLBLB 26 mars 2009 désactivé ce truc outdated.
 
-extern DirectXInput KeyBoard;
 LPDIRECTINPUTDEVICE lpDIMouseDevice = NULL; // Direct Input Device
 
 extern BOOL inAttack;
@@ -188,16 +187,11 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
    BYTE buttonStatus[4] = {0,0,0,0};
    long lastZButton = 0;
 
-   // TFCSocket continues to initialize the historical keyboard separately.
-   // The SDL path never creates or polls a DirectInput mouse.
+   // The optional historical mouse owns its own DirectInput interface.
+   // It must not create or depend on a keyboard when SDL keyboard is active.
    if (!sdlMouse) {
-       if (!KeyBoard.IsCreated()) KeyBoard.Create();
-       HRESULT hr = E_FAIL;
-       lpdi = KeyBoard.lpdi;
-       if (lpdi) {
-           // The keyboard owns its interface reference. Retain our own before
-           // creating the optional legacy mouse so teardown cannot free it.
-           lpdi->AddRef();
+       HRESULT hr = DirectInputCreate(siGethInstance(), DIRECTINPUT_VERSION, &lpdi, NULL);
+       if (SUCCEEDED(hr) && lpdi) {
            hr = lpdi->CreateDevice(GUID_SysMouse, &lpDIMouseDevice, NULL);
            if (SUCCEEDED(hr)) hr = lpdi->GetDeviceStatus(GUID_SysMouse);
            if (SUCCEEDED(hr)) hr = lpDIMouseDevice->SetDataFormat(&c_dfDIMouse);
@@ -208,6 +202,8 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
                lpDIMouseDevice->GetDeviceState(sizeof(Status), &Status);
                lastZButton = Status.lZ;
            }
+       } else if (SUCCEEDED(hr)) {
+           hr = E_FAIL;
        }
        if (FAILED(hr)) {
            if (lpDIMouseDevice) { lpDIMouseDevice->Release(); lpDIMouseDevice = NULL; }

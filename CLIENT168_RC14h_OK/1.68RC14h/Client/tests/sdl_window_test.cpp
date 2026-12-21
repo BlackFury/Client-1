@@ -71,6 +71,51 @@ int main(int argc, char** argv) {
     assert(!mouse.Read(snapshot));
     std::puts("SDL mouse queue: fast clicks, wheel fractions and repeats, focus suppression, swapped buttons and cross-thread consumption passed.");
 
+    // SDL physical scancodes are translated to the same 256-byte array the
+    // real maintenance thread consumes for movement, modifiers and automove.
+    t5c::platform::SdlKeyboardInput keyboard;
+    bool keys[SDL_SCANCODE_COUNT] = {};
+    char bitmap[256] = {};
+    bool numLock = false;
+    const auto down = [&](unsigned index) { return static_cast<unsigned char>(bitmap[index]) == 0x80; };
+    assert(!keyboard.Read(bitmap, &numLock));
+    keyboard.Start();
+    keyboard.Publish(true, keys, SDL_SCANCODE_COUNT, false);
+    keys[SDL_SCANCODE_UP] = keys[SDL_SCANCODE_LEFT] = true;
+    keys[SDL_SCANCODE_LCTRL] = keys[SDL_SCANCODE_RSHIFT] = true;
+    keys[SDL_SCANCODE_INSERT] = keys[SDL_SCANCODE_DELETE] = true;
+    keys[SDL_SCANCODE_KP_8] = keys[SDL_SCANCODE_KP_1] = true;
+    keys[SDL_SCANCODE_A] = keys[SDL_SCANCODE_RETURN] = true;
+    keyboard.Publish(true, keys, SDL_SCANCODE_COUNT, true);
+    std::thread keyConsumer([&] {
+        assert(keyboard.Read(bitmap, &numLock) && numLock);
+        assert(down(0xC8) && down(0xCB) && down(0x1D) && down(0x36));
+        assert(down(0xD2) && down(0xD3) && down(0x48) && down(0x4F));
+        assert(down(0x1E) && down(0x1C) && !down(0x9C) && !down(0xCD));
+    });
+    keyConsumer.join();
+    keyboard.FocusLost();
+    assert(keyboard.Read(bitmap, &numLock) && !numLock);
+    for (char key : bitmap) assert(!key);
+    // These keys are still down on refocus: suppress until released, then
+    // accept a new press, rather than moving or casting involuntarily.
+    keyboard.Publish(true, keys, SDL_SCANCODE_COUNT, true);
+    assert(keyboard.Read(bitmap, &numLock) && numLock);
+    for (char key : bitmap) assert(!key);
+    std::memset(keys, 0, sizeof(keys));
+    keyboard.Publish(true, keys, SDL_SCANCODE_COUNT, false);
+    keys[SDL_SCANCODE_RCTRL] = keys[SDL_SCANCODE_DOWN] = true;
+    keys[SDL_SCANCODE_KP_ENTER] = keys[SDL_SCANCODE_F12] = true;
+    keyboard.Publish(true, keys, SDL_SCANCODE_COUNT, false);
+    assert(keyboard.Read(bitmap, &numLock) && !numLock);
+    assert(down(0x9D) && down(0xD0) && down(0x9C) && down(0x58) && !down(0x1C));
+    keyboard.Publish(true, keys, 2, false); // short input array must be safe
+    assert(keyboard.Read(bitmap));
+    for (char key : bitmap) assert(!key);
+    keyboard.Stop();
+    assert(!keyboard.Read(bitmap));
+    std::puts("SDL keyboard snapshot: movement, diagonals, modifiers, keypad, automove, NumLock, focus and cross-thread consumption passed.");
+
     HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW cls = {};
     cls.hInstance = instance;
@@ -100,11 +145,19 @@ int main(int argc, char** argv) {
     // Mouse fallback can be selected independently of the SDL window host.
     assert(SetEnvironmentVariableA("T5C_SDL3_MOUSE", "0"));
     assert(host.Attach(hwnd) && !t5c::platform::MouseInput().Active());
+    assert(t5c::platform::KeyboardInput().Active());
     host.Stop();
     assert(IsWindow(hwnd) && GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
     assert(SetEnvironmentVariableA("T5C_SDL3_MOUSE", nullptr));
+    assert(SetEnvironmentVariableA("T5C_SDL3_KEYBOARD", "0"));
+    assert(host.Attach(hwnd) && t5c::platform::MouseInput().Active());
+    assert(!t5c::platform::KeyboardInput().Active());
+    host.Stop();
+    assert(IsWindow(hwnd) && GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
+    assert(SetEnvironmentVariableA("T5C_SDL3_KEYBOARD", nullptr));
     assert(host.Attach(hwnd));
     assert(t5c::platform::MouseInput().Active());
+    assert(t5c::platform::KeyboardInput().Active());
     int w = 0, h = 0;
     RECT rect = {};
     assert(GetClientRect(hwnd, &rect));
@@ -117,6 +170,7 @@ int main(int argc, char** argv) {
     // Read one real SDL global-state sample as published by DrainEvents.
     assert(t5c::platform::MouseInput().Read(snapshot));
     assert(snapshot.focused == (GetForegroundWindow() == hwnd));
+    assert(host.KeyboardSamples() != 0 && t5c::platform::KeyboardInput().Read(bitmap, &numLock));
 
     // SDL observes the same real HWND but cannot take ownership of the
     // Win32 pump. Messages posted to it must still be there after polling.
@@ -161,6 +215,7 @@ int main(int argc, char** argv) {
     // Detaching SDL must leave the external HWND and original WndProc intact.
     host.Stop();
     assert(!t5c::platform::MouseInput().Active());
+    assert(!t5c::platform::KeyboardInput().Active());
     assert(IsWindow(hwnd));
     assert(GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
     DestroyWindow(hwnd);

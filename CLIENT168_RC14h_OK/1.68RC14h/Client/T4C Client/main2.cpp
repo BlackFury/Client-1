@@ -779,6 +779,9 @@ static long FAR PASCAL WindowMessageInput(
 	  case WM_KILLFOCUS: 
 		  {
 			  LOG << "\r\nWM_KILLFOCUS";
+              t5c::platform::KeyboardInput().FocusLost();
+              CTRL_State = 0;
+              SHIFT_State = false;
 			  if (inGameTab) {			
 				  //    g_App.SetError(1, g_LocalString[402]);
 				  //    g_App.Close(g_LocalString[402]);
@@ -845,9 +848,9 @@ static long FAR PASCAL WindowMessageInput(
 						  }
 						  // SET FOCUS ACTIVE
 						  LOG << "* ALT = 2-1\r\n";
-						  if (KeyBoard.IsCreated()) 
-						  {
-							  if (lpDIMouseDevice) 
+                          // The optional legacy mouse no longer depends on the keyboard device.
+                          {
+                              if (lpDIMouseDevice) 
 							  {
 							  /*if (siGetSystemOS() == SI_WIN_NT_40)  //BLBLB 26 mars 2009 désactivé ce truc outdated.
 							  {
@@ -1394,7 +1397,7 @@ int WINAPI WinMain
 		else 
 		{
 			// Also wake if a worker requests shutdown without a posted message.
-			MsgWaitForMultipleObjectsEx(0, NULL, t5c::platform::MouseInput().Active() ? 5 : 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+			MsgWaitForMultipleObjectsEx(0, NULL, (t5c::platform::MouseInput().Active() || t5c::platform::KeyboardInput().Active()) ? 5 : 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 		}
 	}
 	

@@ -11,6 +11,7 @@ class DirectXInput {
 	private:
 		DIMOUSESTATE g_Status;
       BOOL DeviceWasRelease;
+      bool SdlKeyboard;
    public:
 		// Device and Interface Variable
 		LPDIRECTINPUT lpdi;				  // Direct Input Interface
@@ -43,6 +44,7 @@ class DirectXInput {
 	
 		void Create(void);
 		void CreateDevice(REFGUID GUID_Device);
+        void CreateKeyboard();
 		void ReleaseDevice(void);
 		void Release(void);
 
@@ -51,7 +53,7 @@ class DirectXInput {
 		char GetStatus(int *x, int *y, int *button);
 		void SetVirtualGrid(Bitmap *);
 		char KeyHit(void);
-		void KeyBuffer(char *);
+		void KeyBuffer(char *, bool* numLock = NULL);
 		void GetRelease(int *);
 		void GetXYPos(int *, int *);
       BOOL IsCreated(void);
