@@ -92,6 +92,23 @@ jobs:
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-no-sdl3\t5c-sdl-window-test.exe" --missing
           if errorlevel 1 exit /b 1
+      - name: Test transition diagnostics and persistent crash markers
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
+          if errorlevel 1 exit /b 1
+          cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
+          mkdir "%RUNNER_TEMP%\t5c-diag"
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\transition_diagnostic_test.cpp /Fe:"%RUNNER_TEMP%\t5c-diag\t5c-diagnostic-test.exe" user32.lib shell32.lib advapi32.lib
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\t5c-diag\t5c-diagnostic-test.exe"
+          if errorlevel 1 exit /b 1
+          findstr /C:"exception=0xC0000005" "%RUNNER_TEMP%\t5c-diag\T5C-crash.log"
+          if errorlevel 1 exit /b 1
+          findstr /C:"first frame presented after transition" "%RUNNER_TEMP%\t5c-diag\T5C-render.log"
+          if errorlevel 1 exit /b 1
       - name: Compile the Win32 client
         shell: pwsh
         run: |
@@ -282,6 +299,13 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $release 'T4C.exe'), (Join-Path $release 'T4CLauncher.dll') -Destination 'package' -ErrorAction Stop
           Copy-Item -LiteralPath $env:T5C_SDL3_DLL -Destination 'package/SDL3.dll'
           Copy-Item -LiteralPath $env:T5C_SDL3_LICENSE -Destination 'package/SDL3-LICENSE.txt'
+          New-Item -ItemType Directory -Path 'diagnostics' | Out-Null
+          Copy-Item -LiteralPath (Join-Path $release 'T4C.map') -Destination 'diagnostics/T4C.map' -ErrorAction Stop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: T5C-Client-Win32-Linker-Map
+          path: diagnostics/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: T4C-Client-1.68-Windows-Win32
@@ -349,6 +373,7 @@ jobs:
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-secours-Win32.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-fenetre.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran-sans-SDL3.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
       - uses: actions/upload-artifact@v4
         with:

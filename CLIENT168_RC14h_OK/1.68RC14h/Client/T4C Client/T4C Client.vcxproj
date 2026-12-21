@@ -91,6 +91,8 @@
     <Link>
       <AdditionalDependencies>zlib.lib;odbc32.lib;odbccp32.lib;TFCCrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <OutputFile>..\Release\T4C.EXE</OutputFile>
+      <GenerateMapFile>true</GenerateMapFile>
+      <MapFileName>..\Release\T4C.map</MapFileName>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <AdditionalLibraryDirectories>..\..\TFCCryptC\Lib;Zlib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <ProgramDatabaseFile>.\Release/T4C3.pdb</ProgramDatabaseFile>
@@ -1517,6 +1519,8 @@
     <ClInclude Include="NativeRgb565Surface.h" />
     <ClInclude Include="SurfaceCompat.h" />
     <ClInclude Include="SdlWindowBridge.h" />
+    <ClInclude Include="ZoneDiagnostics.h" />
+    <ClInclude Include="CrashDiagnostic.h" />
     <ClInclude Include="IDirectXFont.H" />
     <ClInclude Include="IDirectXImage.H" />
     <ClInclude Include="IDirectXPcx.H" />

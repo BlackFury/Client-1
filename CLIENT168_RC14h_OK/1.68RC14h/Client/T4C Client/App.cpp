@@ -4,6 +4,7 @@
 #include "TFCPacket.h" // vector.
 #include "COMM.h"
 #include "IDirectXDraw.h"
+#include "ZoneDiagnostics.h"
 #include "PowerDebug.h"
 #include "Fading.h"
 #include "GameMusic.h"
@@ -384,6 +385,8 @@ void AppManagement::Close( char *szReason )
 {
     // Close Application       
     if (!g_boQuitApp) {
+        t5c::diagnostics::StopWatchdog();
+        t5c::diagnostics::Trace("shutdown", szReason ? szReason : "close requested");
 		CLOSELOG( "-----" );
 		CLOSELOG( szReason );
 

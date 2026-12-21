@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <imagehlp.h>
 #include "ExpFltr.h"
+#include "CrashDiagnostic.h"
 
 // static globals
 CRITICAL_SECTION CExpFltr::m_crit;
@@ -58,6 +59,7 @@ InitFilter(void *stop, BYTE max_GP)
 // Just set the global unhandled exception filter .. and the callBack Stop function
 // if we reach a certain GP threshold.. (m_GP_count)
 {
+	t5c::diagnostics::InitCrashLog();
 	SetUnhandledExceptionFilter((LPTOP_LEVEL_EXCEPTION_FILTER)CExpFltr::Filter);
 	m_stop = (VoidFunction)stop;
 	m_max_GP = max_GP;
@@ -68,6 +70,7 @@ LONG CExpFltr::
 Filter(LPEXCEPTION_POINTERS lp)
 // Function called when an Exception is raised..
 {
+	t5c::diagnostics::RecordUnhandledException(lp);
 	TCHAR errbuf[256];
 
 	LPEXCEPTION_RECORD lpER = lp->ExceptionRecord;

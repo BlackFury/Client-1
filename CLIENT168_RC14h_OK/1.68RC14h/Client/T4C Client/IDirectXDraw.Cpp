@@ -269,6 +269,7 @@ void IDirectXDraw::Flip() {
     if (!lpBackBuffer) return;
     if (wgpuPresentation.TryPresent(siGethWnd(), lpBackBuffer)) return;
     const bool ok = PresentRgb565WithGdi(siGethWnd(), lpBackBuffer);
+    if (ok) t5c::diagnostics::FramePresented();
     if (!gdiFallbackLogged_) {
         t5c::render::TraceRenderLaunch("surface", ok ?
             "native RGB565 GDI fallback active" : "native RGB565 GDI presentation failed");

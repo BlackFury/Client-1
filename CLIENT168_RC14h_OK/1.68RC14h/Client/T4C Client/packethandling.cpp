@@ -18,6 +18,7 @@
 #include "COMM.h"
 #include "NTime.h"
 #include "Global.h"
+#include "ZoneDiagnostics.h"
 #include "Filelogger.h"
 #include "SaveGame.h"
 extern CSaveGame g_SaveGame;
@@ -223,16 +224,20 @@ void PacketHandling::TeleportPlayer(TFCPacket *Msg) {
 				
     // Stop the game music (and reset it).
     if (g_Var.inGame) {
+        t5c::diagnostics::PacketStage("packet 57 enter; closing UI and resetting music");
         DoNotMove = TRUE;
         CloseAllUI();
         Sleep(150);
         g_GameMusic.Reset();
+        t5c::diagnostics::PacketStage("packet 57 waiting World.Lock(12)");
         World.Lock(12);
+        t5c::diagnostics::PacketStage("packet 57 acquired World.Lock(12)");
         
         signed short WORLD, X, Y;
         Msg->Get((short *)&X);
         Msg->Get((short *)&Y);
         Msg->Get((short *)&WORLD);
+        t5c::diagnostics::ZoneTrace trace("packet 57 teleport", Player.xPos, Player.yPos, Player.World, X, Y, WORLD);
         
         if (X < 0 || X > 3072 || Y < 0 || Y > 3072 || WORLD < 0 || WORLD > (World.NumberofWorld-1)) {
             ChatterUI::GetInstance()->AddBackscrollItem(
@@ -252,10 +257,13 @@ void PacketHandling::TeleportPlayer(TFCPacket *Msg) {
         Player.yPos = Y;
         Player.World = WORLD;
         
+        trace.Stage("waiting Objects.Lock(7)");
         Objects.Lock(7);
+        trace.Stage("delete old objects");
         Objects.DeleteAll();
         //Objects.ReleaseAll();
         Objects.Unlock(7);
+        trace.Stage("change static world");
         World.ChangeStatic();
         signed char lMovX = X - Player.xPos;
         signed char lMovY = Y - Player.yPos;
@@ -269,21 +277,30 @@ void PacketHandling::TeleportPlayer(TFCPacket *Msg) {
         Player.World = WORLD;
    
         // on commence par loader la map du new world...
+        trace.Stage("load zone map");
         g_Global.LoadZoneMapWorld(Player.World,Player.xPos,Player.yPos);
+        trace.Stage("force zone label");
         g_Global.ForceDisplayZone(Player.xPos,Player.yPos);
         //g_Global.ValidMapZonePosition(Player.xPos,Player.yPos);
         
+        trace.Stage("waiting Objects.Lock(1015)");
         Objects.Lock(1015);
+        trace.Stage("add static objects");
         Objects.AddSDObject();
+        trace.Stage("add animated objects");
         Objects.AddSDAnimObject();
+        trace.Stage("rebuild tile map");
         World.SetPosition(Player.xPos, Player.yPos, Player.World);
+        trace.Stage("rebuild object grid");
         Objects.MovePlayer(lMovX, lMovY);
         Objects.SetSet(TRUE);
         Objects.Unlock(1015);
         World.SetFading = true;
         World.FadeLevel = 0;
+        trace.Stage("switch world surface");
         World.Switch();
         
+        trace.Stage("load new music");
         g_GameMusic.LoadNewSound();
         
 		{
@@ -302,7 +319,9 @@ void PacketHandling::TeleportPlayer(TFCPacket *Msg) {
 
 		}
 
+        trace.Stage("release World.Lock(12)");
         World.Unlock(12);
+        trace.Complete();
     }
 
     LogEndPacket();

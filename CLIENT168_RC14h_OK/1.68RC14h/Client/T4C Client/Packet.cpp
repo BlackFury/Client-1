@@ -25,6 +25,7 @@
 #include "App.h"
 #include "PacketHandling.h"
 #include "Global.h"
+#include "ZoneDiagnostics.h"
 #include "FileLogger.h"
 #include "Puppet.h"
 
@@ -4379,7 +4380,15 @@ Annex : stat values ( from Unit.h )
         case TFCQueryPlayerPosition: { 
 			LOG << "* PAK = 9\r\n";
 			signed short WORLD, X, Y;
-			while (NeedRedraw) Sleep(20); // steph 20 au lieu de 10
+            DWORD waitStarted = GetTickCount();
+            bool waitReported = false;
+            while (NeedRedraw) {
+                Sleep(20);
+                if (!waitReported && GetTickCount()-waitStarted >= 2000) {
+                    t5c::diagnostics::PacketStage("position query waiting for NeedRedraw to clear");
+                    waitReported = true;
+                }
+            }
 			//							Msg->Get((short *)&GeX);
 			//							Msg->Get((short *)&GeY);
 			Msg->Get((short *)&X);
@@ -4444,7 +4453,9 @@ Annex : stat values ( from Unit.h )
 				signed char lMovY = Y - Player.yPos;
 				
 				if ((Abs(lMovX) > 10) || (abs(lMovY) > 10) || WORLD != Player.World) {
+					t5c::diagnostics::ZoneTrace trace("position correction/teleport", Player.xPos, Player.yPos, Player.World, X, Y, WORLD);
 					//LOG << " [Teleport]";
+					trace.Stage("close UI");
 					CloseAllUI();
 					DoNotMove = FALSE;
 					DrawLastMoving = 0;
@@ -4454,32 +4465,46 @@ Annex : stat values ( from Unit.h )
 					Player.yPos = Y;
 					Player.World = WORLD;
 					// on commence par loader la map du new world...
+					trace.Stage("load zone map");
 					g_Global.LoadZoneMapWorld(Player.World,Player.xPos,Player.yPos);
+					trace.Stage("force zone label");
 					g_Global.ForceDisplayZone(Player.xPos,Player.yPos);
 					//g_Global.ValidMapZonePosition(Player.xPos,Player.yPos);
 					
 					
 					
+					trace.Stage("waiting Objects.Lock(77)");
 					Objects.Lock(77);
+					trace.Stage("add static objects");
 					Objects.AddSDObject();
+					trace.Stage("add animated objects");
 					Objects.AddSDAnimObject();
 					Objects.Unlock(77); 
+					trace.Stage("waiting World.Lock(78)");
 					World.Lock(78);
+					trace.Stage("waiting Objects.Lock(1003)");
 					Objects.Lock(1003);
+					trace.Stage("rebuild tile map");
 					World.SetPosition(Player.xPos, Player.yPos, Player.World, FALSE);
 					Objects.Unlock(1003);
 					World.Unlock(78);
+					trace.Stage("waiting Objects.Lock(80)");
 					Objects.Lock(80);
+					trace.Stage("rebuild object grid");
 					Objects.MovePlayer(lMovX, lMovY);
 					Objects.SetSet(TRUE);
 					Objects.Unlock(80);
+					trace.Stage("waiting World.Lock(81)");
 					World.Lock(81);
+					trace.Stage("switch world surface");
 					World.Switch();
 					World.Unlock(81);
+					trace.Stage("waiting Objects.Lock(82)");
 					Objects.Lock(82);
 					Objects.Direction2 = 1;
 					Objects.GetMainObject()->SpriteNumber = 1;
 					Objects.Unlock(82);
+					trace.Complete();
 				} else {
 					if (Abs(lMovX) > 1 || Abs(lMovY) > 1) {
 						//LOG << " [Smooth]";

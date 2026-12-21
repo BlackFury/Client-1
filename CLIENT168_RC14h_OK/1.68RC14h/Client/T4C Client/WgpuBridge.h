@@ -6,6 +6,7 @@
 #include "RenderBackend.h"
 #include "RenderLaunch.h"
 #include "SdlWindowBridge.h"
+#include "ZoneDiagnostics.h"
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -180,6 +181,7 @@ public:
         TryBorderless(hwnd, srcWidth, srcHeight, options.borderless);
         host.DrainEvents(); // observe any initial borderless resize before the game loop
         InterlockedExchange(&active_, 1);
+        t5c::diagnostics::StartWatchdog(hwnd);
     }
 
     bool TryPresent(HWND hwnd, LPDIRECTDRAWSURFACE surface) {
@@ -225,6 +227,7 @@ public:
             Disable("falling back to native GDI: upload or presentation failed");
             return false;
         }
+        t5c::diagnostics::FramePresented();
         return true;
     }
 

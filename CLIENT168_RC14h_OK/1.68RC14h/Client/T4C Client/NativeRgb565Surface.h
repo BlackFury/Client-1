@@ -10,6 +10,7 @@
 #include <new>
 #include "LegacyRgb565Surface.h"
 #include "RenderLaunch.h"
+#include "ZoneDiagnostics.h"
 
 // The implementation uses only the in-process surface contract. The CPU allocation and drawing are Rust;
 // a DIB is allocated only for surfaces that actually need a Win32 HDC.
@@ -151,15 +152,23 @@ public:
         out->dwFlags |= DDSD_LPSURFACE;
         locked_=true;
         lockPointer_=out->lpSurface;
+        t5c::diagnostics::SurfaceBorrowed();
         guard.release();
         return DD_OK;
     }
     HRESULT Unlock(LPVOID data) override {
         std::unique_lock<std::recursive_mutex> guard(NativeSurfaceMutex(),std::try_to_lock);
-        if (!guard.owns_lock() || !locked_) return DDERR_NOTLOCKED;
-        if (data && data!=lockPointer_) return DDERR_INVALIDPARAMS;
+        if (!guard.owns_lock() || !locked_) {
+            t5c::diagnostics::SurfaceBorrowError("Unlock without matching lock");
+            return DDERR_NOTLOCKED;
+        }
+        if (data && data!=lockPointer_) {
+            t5c::diagnostics::SurfaceBorrowError("Unlock pointer mismatch");
+            return DDERR_INVALIDPARAMS;
+        }
         locked_=false;
         lockPointer_=nullptr;
+        t5c::diagnostics::SurfaceReleased();
         // Release the borrow held by Lock; guard releases its own acquisition.
         NativeSurfaceMutex().unlock();
         return DD_OK;
@@ -175,16 +184,21 @@ public:
         if (!dcSaved_) return E_FAIL;
         dcBorrowed_=true;
         *out=dc_;
+        t5c::diagnostics::SurfaceBorrowed();
         guard.release();
         return DD_OK;
     }
     HRESULT ReleaseDC(HDC dc) override {
         std::unique_lock<std::recursive_mutex> guard(NativeSurfaceMutex(),std::try_to_lock);
-        if (!guard.owns_lock() || !dcBorrowed_ || dc!=dc_) return DDERR_INVALIDPARAMS;
+        if (!guard.owns_lock() || !dcBorrowed_ || dc!=dc_) {
+            t5c::diagnostics::SurfaceBorrowError("ReleaseDC without matching HDC");
+            return DDERR_INVALIDPARAMS;
+        }
         GdiFlush();
         const BOOL restored=RestoreDC(dc_,dcSaved_);
         dcSaved_=0;
         dcBorrowed_=false;
+        t5c::diagnostics::SurfaceReleased();
         NativeSurfaceMutex().unlock();
         return restored ? DD_OK : E_FAIL;
     }
