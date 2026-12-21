@@ -1589,6 +1589,7 @@
     <ClInclude Include="SystemAction.h" />
     <ClInclude Include="SystemInfo.h" />
     <ClInclude Include="T3Sound.h" />
+    <ClInclude Include="SdlAudioBridge.h" />
     <ClInclude Include="TemplateList.h" />
     <ClInclude Include="templatequeues.h" />
     <ClInclude Include="TFCFlag.h" />
@@ -1626,7 +1627,6 @@
     <Image Include="newicons.ico" />
   </ItemGroup>
   <ItemGroup>
-    <Library Include="Lib\Dsound.lib" />
     <Library Include="Lib\Dxguid.lib" />
     <Library Include="Lib\Imagehlp.lib" />
     <Library Include="Lib\Winmm.lib" />

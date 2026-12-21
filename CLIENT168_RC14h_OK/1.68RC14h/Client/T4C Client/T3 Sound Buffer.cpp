@@ -1,159 +1,205 @@
 #include "T3Sound.h"
-#include "../T4C Client/App.h"
+#include "SdlAudioBridge.h"
+#include <algorithm>
+#include <limits.h>
 
-T3SoundBuffer::T3SoundBuffer( VOID ) {
-	lpdsb = NULL;
-	lpbData = NULL;
-	InitializeCriticalSection(&csInternal);
-	//int x = 0;//BLBLBL 29 mars 2009 suppression des trucs inutilisés
+namespace {
+struct Guard {
+    CRITICAL_SECTION& cs;
+    explicit Guard(CRITICAL_SECTION& c) : cs(c) { EnterCriticalSection(&cs); }
+    ~Guard() { LeaveCriticalSection(&cs); }
+};
+using t5c::audio::Device;
+using t5c::audio::SdlAudioDevice;
+const DWORD MAX_CLIP_BYTES = 64u * 1024u * 1024u;
 }
 
-T3SoundBuffer::~T3SoundBuffer( VOID ) {
-   if (!g_boQuitApp)
-      Release();
-	DeleteCriticalSection(&csInternal);
+T3SoundBuffer::T3SoundBuffer()
+    : dwType(0), manager_(nullptr), stream_(nullptr), source_(nullptr),
+      format_(), size_(0), position_(0), target_(0), volume_(0),
+      loop_(false), playing_(false) {}
+
+T3SoundBuffer::~T3SoundBuffer() { Release(); }
+
+void T3SoundBuffer::Create(T3Filter* filter, DWORD type, DWORD bufferTime) {
+    Release();
+    if (!filter || !ug_T3SoundManager) return;
+    T3SoundManager& m = *ug_T3SoundManager;
+    Guard lock(m.csInternal);
+    if (!(m.fFlag & TS_SOUNDDRIVER)) return;
+    LPWAVEFORMATEX fmt = filter->GetWaveFormatEx();
+    SDL_AudioSpec spec = {};
+    if (!fmt || !t5c::audio::PcmSpec(*fmt, spec)) {
+        SdlAudioDevice::Log("invalid or unsupported PCM format; sound skipped");
+        return;
+    }
+    const DWORD size = filter->GetSize() / fmt->nBlockAlign * fmt->nBlockAlign;
+    if (!size || (!(type & TS_STREAMING) && size > MAX_CLIP_BYTES)) {
+        SdlAudioDevice::Log("empty or oversized PCM clip; sound skipped");
+        return;
+    }
+    // Queue at most 500 ms per looping voice. Keep streaming tracks in the
+    // existing VSB/WAV source instead of duplicating an entire music track.
+    format_ = *fmt;
+    size_ = size;
+    const DWORD ms = bufferTime && bufferTime < 500 ? bufferTime : 500;
+    target_ = static_cast<DWORD>((static_cast<ULONGLONG>(format_.nAvgBytesPerSec) * ms / 1000)
+        / format_.nBlockAlign * format_.nBlockAlign);
+    if (target_ < format_.nBlockAlign) target_ = format_.nBlockAlign;
+    dwType = type & (TS_STREAMING | TS_MEMORY);
+    if (dwType & TS_STREAMING) {
+        source_ = filter;
+    } else {
+        pcm_ = std::make_shared<std::vector<BYTE> >(size_, format_.wBitsPerSample == 8 ? 128 : 0);
+        filter->LoadSegment(0, size_, pcm_->data());
+    }
+    scratch_.resize(target_);
+    stream_ = Device().Create(format_);
+    if (!stream_) {
+        SdlAudioDevice::LogError("SDL3 stream create failed");
+        ReleaseLocked();
+        return;
+    }
+    manager_ = &m;
+    m.voices_.push_back(this);
+    Device().Gain(stream_, volume_);
 }
 
-VOID T3SoundBuffer::Release( VOID ) {
-	if (lpdsb && !g_boQuitApp) {
-		lpdsb->Release();
-		lpdsb = NULL;
-	}
-
-	if (lpbData) {
-		delete lpbData;
-		lpbData = NULL;
-	}
+bool T3SoundBuffer::Duplicate(T3SoundBuffer& original) {
+    if (&original == this) return false;
+    Release();
+    T3SoundManager* m = original.manager_;
+    if (!m) return false;
+    Guard lock(m->csInternal);
+    if (!(m->fFlag & TS_SOUNDDRIVER) || !original.pcm_ || !original.stream_) return false;
+    format_ = original.format_;
+    size_ = original.size_;
+    target_ = original.target_;
+    volume_ = original.volume_;
+    pcm_ = original.pcm_; // independent playback cursor; shared immutable PCM
+    dwType = TS_MEMORY;
+    scratch_.resize(target_);
+    stream_ = Device().Create(format_);
+    if (!stream_) { ReleaseLocked(); return false; }
+    manager_ = m;
+    m->voices_.push_back(this);
+    Device().Gain(stream_, volume_);
+    return true;
 }
 
-VOID T3SoundBuffer::Create(T3Filter *t3filter, DWORD dwtype, DWORD dwBufferTime) {
-	if (ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) {
-
-		t3Filter = t3filter;
-		dwType = dwtype;
-		dwFileSize = t3Filter->GetSize();
-
-		if (dwType & TS_STREAMING) {
-	  	   dwLoadSize = (t3Filter->GetWaveFormatEx()->nAvgBytesPerSec * (dwBufferTime * 2)) / 1000;
-			ug_T3SoundManager->dwBufferTime = dwBufferTime / 2;
-		} else
-			dwLoadSize = dwFileSize;
-
-		lpbData = new BYTE [dwLoadSize];
-
-		dwFilePos   = 0;
-		dwBufferPos = 0;
-
-		DSBUFFERDESC  dsbdesc;
-
-	   memset(&dsbdesc, 0, sizeof(DSBUFFERDESC));
-		dsbdesc.dwSize        = sizeof(DSBUFFERDESC);
-		                        // Used to be DSBCAPS_CTRLDEFAULT | DSBCAPS_STATIC
-        dsbdesc.dwFlags       = (DSBCAPS_CTRLPAN | DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLFREQUENCY) | DSBCAPS_STATIC;
-		dsbdesc.dwBufferBytes = dwLoadSize;
-		dsbdesc.lpwfxFormat   = (LPWAVEFORMATEX)t3Filter->GetWaveFormatEx();
-
-	   ug_T3SoundManager->lpds->CreateSoundBuffer(&dsbdesc, &lpdsb, NULL);
-
-		LPVOID Write1;
-		LPVOID Write2;
-		DWORD  Len1;
-		DWORD  Len2;
-
-		t3Filter->LoadSegment(0, dwLoadSize, lpbData);
-		
-		lpdsb->Lock(0, dwLoadSize, &Write1, &Len1, &Write2, &Len2, 0);
-		CopyMemory(Write1, lpbData, Len1);
-		if (Write2 != NULL)
-			CopyMemory(Write2, lpbData+Len1, Len2);
-		lpdsb->Unlock(Write1, Len1, Write2, Len2);
-
-		dwFilePos += dwLoadSize;
-	}
+bool T3SoundBuffer::FillLocked() {
+    int queued = Device().Queued(stream_);
+    if (queued < 0) return false;
+    if (static_cast<DWORD>(queued) >= target_) return true;
+    DWORD remaining = (target_ - static_cast<DWORD>(queued)) / format_.nBlockAlign * format_.nBlockAlign;
+    if (!remaining) return true;
+    // Fill an aligned bounded block, including wraparound for a short clip.
+    DWORD written = 0;
+    while (written < remaining) {
+        DWORD count = (std::min)(remaining - written, size_ - position_);
+        if (!count) return false;
+        if (pcm_) {
+            memcpy(scratch_.data() + written, pcm_->data() + position_, count);
+        } else {
+            memset(scratch_.data() + written, format_.wBitsPerSample == 8 ? 128 : 0, count);
+            source_->LoadSegment(position_, position_ + count, scratch_.data() + written);
+        }
+        written += count;
+        position_ += count;
+        if (position_ == size_) position_ = 0;
+    }
+    return Device().Put(stream_, scratch_.data(), static_cast<int>(written));
 }
 
-VOID T3SoundBuffer::LoadNextChunck( VOID ) {
-	EnterCriticalSection(&csInternal);
-
-	if (ug_T3SoundManager->fFlag & TS_SOUNDDRIVER && dwType & TS_PLAYING) {
-	   static DWORD DebugStartTime = timeGetTime();
-	
-	   DWORD dwPlay, dwWrite;
-		LPVOID Write1;
-		LPVOID Write2;
-		DWORD  Len1;
-		DWORD  Len2;
-   
-	   lpdsb->GetCurrentPosition(&dwPlay, &dwWrite);
-
-	   DWORD dwLockLen;
-
-	   if (dwBufferPos < dwPlay) {
-			dwLockLen = dwPlay - dwBufferPos;
-		} else {
-			dwLockLen = dwLoadSize - dwBufferPos + dwPlay;
-		}
-
-		DWORD dwFileEnd = dwFilePos+dwLockLen;
-		if (dwFileEnd > dwFileSize) {
-			t3Filter->LoadSegment(dwFilePos, dwFileSize, lpbData);
-			t3Filter->LoadSegment(0, dwFileEnd - dwFileSize, lpbData+dwFileSize-dwFilePos);
-			dwFilePos = dwFileEnd - dwFileSize;
-		} else {
-			t3Filter->LoadSegment(dwFilePos, dwFileEnd, lpbData);
-			dwFilePos = dwFileEnd;
-		}
-	
-		lpdsb->Lock(dwBufferPos, dwLockLen, &Write1, &Len1, &Write2, &Len2, 0);
-
-		dwBufferPos = (dwBufferPos + dwLockLen) % dwLoadSize;
-
-		CopyMemory(Write1, lpbData, Len1);
- 		if (Write2 != NULL)
-			CopyMemory(Write2, lpbData+Len1, Len2);
-		lpdsb->Unlock(Write1, Len1, Write2, Len2);
-	}
-
-	LeaveCriticalSection(&csInternal);
+void T3SoundBuffer::Play(BOOL repeat) {
+    T3SoundManager* m = manager_;
+    if (!m) return;
+    Guard lock(m->csInternal);
+    if (!stream_ || !(m->fFlag & TS_SOUNDDRIVER)) return;
+    bool wantLoop = repeat || (dwType & TS_STREAMING);
+    if (playing_ && wantLoop && loop_) return; // already looping
+    StopLocked();
+    loop_ = wantLoop;
+    bool ok = loop_ ? FillLocked() :
+        (pcm_ && Device().Put(stream_, pcm_->data(), static_cast<int>(size_)) && Device().Flush(stream_));
+    if (!ok || !Device().Start(stream_)) {
+        SdlAudioDevice::LogError("SDL3 playback start failed");
+        StopLocked();
+        return;
+    }
+    playing_ = true;
+    dwType |= TS_PLAYING;
+    bool& logged = (dwType & TS_STREAMING) ? m->musicLogged_ : m->effectLogged_;
+    if (!logged) {
+        logged = true;
+        SdlAudioDevice::Log((dwType & TS_STREAMING) ?
+            "streaming music queued and playing through SDL3" : "PCM sound effect queued and playing through SDL3");
+    }
 }
 
-VOID T3SoundBuffer::Play( BOOL bRepeat ) {
-	EnterCriticalSection(&csInternal);
-
-	if (dwType & TS_STREAMING && !(dwType & TS_PLAYING)) {
-		SetEvent(ug_T3SoundManager->hEvent);
-		ug_T3SoundManager->StreamingBuffer[ug_T3SoundManager->bStreamingSound] = this;
-		ug_T3SoundManager->bStreamingSound++;
-		bRepeat = TRUE;
-	}
-
-	if ((ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) && lpdsb && (!(dwType & TS_PLAYING) || !bRepeat))  {
-		dwType |= TS_PLAYING;
-		lpdsb->Play(0, 0, bRepeat ? DSBPLAY_LOOPING : 0);
-	}
-
-	LeaveCriticalSection(&csInternal);
+void T3SoundBuffer::TickLocked() {
+    if (!playing_ || !stream_) return;
+    if (loop_) {
+        if (!FillLocked()) {
+            SdlAudioDevice::LogError("SDL3 audio refill failed");
+            StopLocked();
+        }
+    } else {
+        int queued = Device().Queued(stream_), available = Device().Available(stream_);
+        if (queued < 0 || available < 0 || (!queued && !available)) StopLocked();
+    }
 }
 
-VOID T3SoundBuffer::Stop(VOID) {
-	EnterCriticalSection(&csInternal);
-
-   if ((ug_T3SoundManager && ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) && lpdsb && (dwType & TS_PLAYING)) {
-		if (dwType & TS_STREAMING)
-			ug_T3SoundManager->bStreamingSound--;
-		if (dwType & TS_PLAYING) dwType ^= TS_PLAYING;
-		lpdsb->Stop();
-   }
-
-	LeaveCriticalSection(&csInternal);
+void T3SoundBuffer::LoadNextChunck() {
+    if (manager_) { Guard lock(manager_->csInternal); TickLocked(); }
 }
 
-VOID T3SoundBuffer::SetVolume( DWORD Volume ) {
-	EnterCriticalSection(&csInternal);
+void T3SoundBuffer::StopLocked() {
+    if (stream_) Device().Stop(stream_);
+    position_ = 0;
+    loop_ = playing_ = false;
+    dwType &= ~TS_PLAYING;
+}
 
-   if ((ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) && lpdsb) {
-		lpdsb->SetVolume( Volume );
-	}
+void T3SoundBuffer::Stop() {
+    if (manager_) { Guard lock(manager_->csInternal); StopLocked(); }
+}
 
-	LeaveCriticalSection(&csInternal);
+void T3SoundBuffer::ReleaseLocked() {
+    if (stream_) {
+        StopLocked();
+        Device().Destroy(stream_);
+        stream_ = nullptr;
+    }
+    if (manager_) {
+        T3SoundManager* m = manager_;
+        if (m->FadeOut == this) m->FadeOut = nullptr;
+        m->voices_.erase(std::remove(m->voices_.begin(), m->voices_.end(), this), m->voices_.end());
+    }
+    manager_ = nullptr;
+    source_ = nullptr;
+    pcm_.reset();
+    std::vector<BYTE>().swap(scratch_);
+    dwType = 0;
+    size_ = position_ = target_ = 0;
+    playing_ = loop_ = false;
+}
+
+void T3SoundBuffer::Release() {
+    if (manager_) { Guard lock(manager_->csInternal); ReleaseLocked(); }
+    else ReleaseLocked();
+}
+
+void T3SoundBuffer::SetVolume(DWORD value) {
+    if (manager_) {
+        Guard lock(manager_->csInternal);
+        volume_ = static_cast<LONG>(value);
+        if (stream_) Device().Gain(stream_, volume_);
+    }
+}
+
+bool T3SoundBuffer::IsPlaying() {
+    if (!manager_) return false;
+    Guard lock(manager_->csInternal);
+    return playing_;
 }

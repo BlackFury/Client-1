@@ -1,7 +1,10 @@
 #ifndef __T3SOUND_H
 #define __T3SOUND_H
 #include <windows.h>
-#include <dsound.h>
+#include <mmsystem.h>
+#include <mmreg.h>
+#include <vector>
+#include <memory>
 #include "NewString.h"
 #include <process.h>
 #include <string>
@@ -18,57 +21,77 @@
 
 class T3Filter {
 	public:
+        virtual ~T3Filter() {}
 		virtual VOID  			  LoadSegment( DWORD, DWORD, LPBYTE ) = 0;
 		virtual DWORD			  GetSize( VOID )							  = 0;
 		virtual LPWAVEFORMATEX GetWaveFormatEx( VOID )				  = 0;
 };
 
+struct SDL_AudioStream;
+class T3SoundManager;
+
+// Format-neutral PCM source (T3Filter) is intentionally distinct from the
+// SDL playback buffer. An Ogg/Vorbis decoder need only implement T3Filter.
 class T3SoundBuffer {
-	public:
-		LPDIRECTSOUNDBUFFER lpdsb;
-		DWORD dwFilePos;
-		DWORD dwLoadSize;
-		DWORD dwBufferPos;
-		DWORD dwFileSize;
-		LPBYTE lpbData;
-		DWORD dwType;
-		T3Filter *t3Filter;
-		CRITICAL_SECTION csInternal;
-		
-	public:
-		T3SoundBuffer( VOID );
-		~T3SoundBuffer( VOID );
-		VOID Create( T3Filter *, DWORD dwType = TS_MEMORY, DWORD dwBufferTime = 0);
-		VOID Play  ( BOOL );
-		VOID Stop  ( VOID );
-		VOID LoadNextChunck( VOID );
-		VOID Release( VOID );
-		VOID SetVolume( DWORD );
+    friend class T3SoundManager;
+public:
+    DWORD dwType;
+    T3SoundBuffer();
+    ~T3SoundBuffer();
+    VOID Create(T3Filter*, DWORD dwType = TS_MEMORY, DWORD dwBufferTime = 0);
+    VOID Play(BOOL);
+    VOID Stop();
+    VOID LoadNextChunck();
+    VOID Release();
+    VOID SetVolume(DWORD);
+    bool Duplicate(T3SoundBuffer&);
+    bool IsPlaying();
+private:
+    T3SoundBuffer(const T3SoundBuffer&) = delete;
+    T3SoundBuffer& operator=(const T3SoundBuffer&) = delete;
+    void StopLocked();
+    void ReleaseLocked();
+    bool FillLocked();
+    void TickLocked();
+    T3SoundManager* manager_;
+    SDL_AudioStream* stream_;
+    T3Filter* source_;
+    WAVEFORMATEX format_;
+    DWORD size_, position_, target_;
+    LONG volume_;
+    bool loop_, playing_;
+    std::shared_ptr<std::vector<BYTE> > pcm_;
+    std::vector<BYTE> scratch_;
 };
 
 class T3SoundManager {
-	friend class T3SoundBuffer;
-	friend VOID SoundManagerThread( LPVOID lpParam );
+    friend class T3SoundBuffer;
+public:
+    CRITICAL_SECTION csInternal;
+    T3SoundBuffer* FadeOut;
+    int SoundVolume, Modifier, MaxVolume;
+    FLAG fFlag;
+    HANDLE hEvent;
+    T3SoundManager();
+    ~T3SoundManager();
+    bool Create(HWND, DWORD, WORD, WORD, std::string& errMsg);
+    void FadeOutF(T3SoundBuffer*, int);
+    void FadeInF(T3SoundBuffer*, int);
+    void Tick();
+private:
+    T3SoundManager(const T3SoundManager&) = delete;
+    T3SoundManager& operator=(const T3SoundManager&) = delete;
+    static unsigned __stdcall Worker(void*);
+    HANDLE thread_;
+    std::vector<T3SoundBuffer*> voices_;
+    bool effectLogged_, musicLogged_;
+};
 
-	public:
-		CRITICAL_SECTION csInternal;
-		T3SoundBuffer *FadeOut;
-		int SoundVolume;	  
-		int Modifier;
-		int MaxVolume;
-		FLAG fFlag;
-		LPDIRECTSOUND lpds;
-		BYTE bStreamingSound;
-		T3SoundBuffer *StreamingBuffer[10];
-		DWORD dwBufferTime;
-		HANDLE hEvent;
-
-	public:
-		T3SoundManager(void);
-        bool Create( HWND, DWORD, WORD, WORD, std::string &errMsg );
-		void FadeOutF(T3SoundBuffer *, int);
-		void FadeInF(T3SoundBuffer *, int);
-		~T3SoundManager(void);
+// Main thread owns SDL subsystem teardown. The manager itself is joined and
+// destroyed by the application's existing ordered shutdown worker.
+void T5CQuitAudioOnOwner();
+struct T5CAudioOwnerLifetime {
+    ~T5CAudioOwnerLifetime() { T5CQuitAudioOnOwner(); }
 };
 
 class T3WaveFilter : public T3Filter {
@@ -94,7 +117,8 @@ class T3WaveSound {
 		T3WaveFilter  wfFilter;
 
 	public:
-		VOID Create( LPTSTR lpszFile, DWORD dwType ) { wfFilter.Create( lpszFile ); sbBuffer.Create( &wfFilter, dwType, 1000 ); }
+		~T3WaveSound() { Release(); }
+		VOID Create( LPTSTR lpszFile, DWORD dwType ) { sbBuffer.Release(); wfFilter.Create( lpszFile ); sbBuffer.Create( &wfFilter, dwType, 1000 ); }
 		VOID Play( VOID ) { sbBuffer.Play(TRUE); }
 		VOID Stop( VOID ) { sbBuffer.Stop(); }
 		VOID Release( VOID ) { sbBuffer.Release(); wfFilter.Release(); }

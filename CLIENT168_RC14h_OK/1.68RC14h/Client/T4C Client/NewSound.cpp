@@ -9,7 +9,7 @@ extern CSaveGame g_SaveGame;
 
 
 T3VSBFilter::T3VSBFilter( VOID ) {
-	dwIdxPos = 0;
+	dwIdxPos = 0xFFFFFFFF;
 	lpvsbInfo = NULL;
 }
 
@@ -19,39 +19,42 @@ T3VSBFilter::~T3VSBFilter( VOID ) {
 
 
 LPWAVEFORMATEX T3VSBFilter::GetWaveFormatEx( VOID ) {
-	if (ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) {
+	if (lpvsbInfo) {
 		return &wfmtx;
 	}
 	return NULL;
 }
 
 DWORD T3VSBFilter::GetSize( VOID ) {
-	if (ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) {
+	if (lpvsbInfo) {
 		return lpvsbInfo->dwSize;
 	}
 	return 0;
 }
 
-VOID T3VSBFilter::Release( VOID ) {
-   if (ug_T3SoundManager && ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) {
-      if (dwIdxPos) {
-         DatabaseReleaseVSB(dwIdxPos);
-         dwIdxPos = 0;
-      }
-	}
+VOID T3VSBFilter::Release(VOID) {
+    // At global teardown the database may already have been destroyed.
+    if (ug_T3SoundManager && dwIdxPos != 0xFFFFFFFF) {
+        EnterCriticalSection(&ug_Database2_44444.csThreadLock);
+        DatabaseReleaseVSB(dwIdxPos);
+        LeaveCriticalSection(&ug_Database2_44444.csThreadLock);
+    }
+    dwIdxPos = 0xFFFFFFFF;
+    lpvsbInfo = NULL;
 }
 
-VOID T3VSBFilter::LoadSegment( DWORD dwStartPos, DWORD dwEndPos, LPBYTE lpbData ) {
-	if (ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) {
-	   DatabaseLoadVSBChunck(dwIdxPos, &lpvsbInfo, dwStartPos, dwEndPos-dwStartPos, lpbData);
-	}
+VOID T3VSBFilter::LoadSegment(DWORD start, DWORD end, LPBYTE data) {
+    if (lpvsbInfo && dwIdxPos != 0xFFFFFFFF && start <= end && end <= lpvsbInfo->dwSize)
+        DatabaseLoadVSBChunck(dwIdxPos, &lpvsbInfo, start, end-start, data);
 }
 
 VOID T3VSBFilter::Create( LPTSTR lpszUserID, DWORD dwType ) {
-	if (ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) {
+	Release();
+    if (ug_T3SoundManager && (ug_T3SoundManager->fFlag & TS_SOUNDDRIVER)) {
 	   dwIdxPos = DatabaseLoadVSB(lpszUserID, &lpvsbInfo);
       if (dwIdxPos == 0xFFFFFFFF)
          dwIdxPos = DatabaseLoadVSB("General error sound", &lpvsbInfo);
+      if (dwIdxPos == 0xFFFFFFFF || !lpvsbInfo) return;
 
 	   wfmtx.wFormatTag      = WAVE_FORMAT_PCM;
 		wfmtx.nChannels       = dwType == TS_STREAMING ? 2 : 1;
@@ -89,11 +92,14 @@ VOID T3VSBSound::Create( LPTSTR lpszFile, DWORD dwType)
 
    if (!Load) {
    // Si c pas deja loader, on load.
-      strcpy(SoundName, lpszFile);
+      strncpy_s(SoundName, sizeof(SoundName), lpszFile, _TRUNCATE);
       
       Load = TRUE; 
       wfFilter.Create( lpszFile, dwType ); 
-      sbBuffer.Create( &wfFilter, dwType, 1000 ); 
+      sbBuffer.Create( &wfFilter, dwType, 1000 );
+      if (!(sbBuffer.dwType & (TS_MEMORY | TS_STREAMING))) {
+         wfFilter.Release(); Load = FALSE; dwCount = 0; return;
+      }
       SetVolume(10);
    } 
 }
@@ -115,21 +121,21 @@ VOID T3VSBSound::Play( BOOL f )
       if (g_SaveGame.GetOptionsParam()->dwSoundVol && sbBuffer.dwType & TS_MEMORY) {
          SetVolume(g_SaveGame.GetOptionsParam()->dwSoundVol);
          sbBuffer.Play((sbBuffer.dwType & TS_STREAMING) ? TRUE : FALSE); 
-         currentlyPlaying = true;
+         currentlyPlaying = sbBuffer.IsPlaying();
       } else if (sbBuffer.dwType & TS_STREAMING) {
          sbBuffer.Play((sbBuffer.dwType & TS_STREAMING) ? TRUE : FALSE);
-         currentlyPlaying = true;
+         currentlyPlaying = sbBuffer.IsPlaying();
       }
    } 
    else if (sbBuffer.dwType & TS_STREAMING) 
    {
       sbBuffer.Play((sbBuffer.dwType & TS_STREAMING) ? TRUE : FALSE);
-      currentlyPlaying = true;
+      currentlyPlaying = sbBuffer.IsPlaying();
    }
    else if(f==2)
    {
       sbBuffer.Play(FALSE);
-      currentlyPlaying = true;
+      currentlyPlaying = sbBuffer.IsPlaying();
    }
 }
 
@@ -166,28 +172,18 @@ VOID T3VSBSound::SetVolume( DWORD v )
    // Si le volume est a 0.
       Stop(FALSE); 
    } else { 
-      sbBuffer.SetVolume( -166 * (10 - v) ); 
+      sbBuffer.SetVolume( static_cast<DWORD>(-166 * (10 - static_cast<int>(v > 10 ? 10 : v))) ); 
    } 
 }
 
-VOID T3VSBSound::CopyWave( T3VSBSound *vsb ) 
-{
-   /*
-   if (Custom.gNoMusic) 
-   // Si l'option de pas decompresser la music est TRUE.
-      return; 
-   */
-
-   if (ug_T3SoundManager->fFlag & TS_SOUNDDRIVER) { 
-      Load = TRUE;
-      dwCount++;
-      
-      strcpy(SoundName, "Copy of ");
-      strcat(SoundName, vsb->SoundName);
-
-      ug_T3SoundManager->lpds->DuplicateSoundBuffer(vsb->sbBuffer.lpdsb, &(sbBuffer.lpdsb)); 
-      sbBuffer.dwType = TS_MEMORY; 
-   } 
+VOID T3VSBSound::CopyWave(T3VSBSound* vsb) {
+    if (!vsb || vsb == this) return;
+    Release(TRUE);
+    if (sbBuffer.Duplicate(vsb->sbBuffer)) {
+        Load = TRUE;
+        dwCount = 1;
+        sprintf_s(SoundName, "Copy of %.90s", vsb->SoundName);
+    }
 }
 
 VOID T3VSBSound::Release( BOOL bForce ) 

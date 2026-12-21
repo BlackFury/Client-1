@@ -26,12 +26,12 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - name: Reject obsolete input SDK references
+      - name: Reject obsolete graphics and input/audio SDK references
         shell: pwsh
         run: |
           $client = Join-Path $PWD 'CLIENT168_RC14h_OK/1.68RC14h/Client/T4C Client'
-          $hits = Get-ChildItem -LiteralPath $client -Recurse -File | Where-Object { $_.Extension -in @('.h','.hpp','.c','.cpp','.vcxproj','.filters') } | Select-String -Pattern '(?i)^\s*#\s*include\s*["<](?:[^">]*[/\\])?(?:dinput|directxinput)\.h[">]|(?:Include|AdditionalDependencies)="[^"]*dinput(?:8)?\.lib'
-          if ($hits) { $hits | ForEach-Object { Write-Host $_ }; throw 'Obsolete input SDK reference remains.' }
+          $hits = Get-ChildItem -LiteralPath $client -Recurse -File | Where-Object { $_.Extension -in @('.h','.hpp','.c','.cpp','.vcxproj','.filters') } | Select-String -Pattern '(?i)^\s*#\s*include\s*["<](?:[^">]*[/\\])?(?:dinput|directxinput|dsound)\.h[">]|(?:Include|AdditionalDependencies)="[^"]*(?:dinput(?:8)?|dsound)\.lib'
+          if ($hits) { $hits | ForEach-Object { Write-Host $_ }; throw 'Obsolete input/audio SDK reference remains.' }
       - name: Acquire pinned Win32 SDL3 SDK
         shell: pwsh
         run: |
@@ -97,6 +97,22 @@ jobs:
           copy /y "%RUNNER_TEMP%\t5c-sdl-window-test.exe" "%RUNNER_TEMP%\t5c-no-sdl3\t5c-sdl-window-test.exe"
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-no-sdl3\t5c-sdl-window-test.exe" --missing
+          if errorlevel 1 exit /b 1
+      - name: Test SDL3 audio playback, streaming, mixing and ordered shutdown
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
+          if errorlevel 1 exit /b 1
+          cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" /I"%T5C_SDL3_INCLUDE%" tests\sdl_audio_test.cpp "T4C Client\T3 Sound Buffer.cpp" "T4C Client\T3 Sound Manager.cpp" /Fe:"%RUNNER_TEMP%\t5c-sdl-audio-test.exe" user32.lib shell32.lib
+          if errorlevel 1 exit /b 1
+          set SDL_AUDIO_DRIVER=dummy
+          "%RUNNER_TEMP%\t5c-sdl-audio-test.exe"
+          if errorlevel 1 exit /b 1
+          set SDL_AUDIO_DRIVER=t5c-no-such-driver
+          "%RUNNER_TEMP%\t5c-sdl-audio-test.exe" --no-device
           if errorlevel 1 exit /b 1
       - name: Test transition diagnostics and persistent crash markers
         shell: cmd
@@ -291,15 +307,15 @@ jobs:
           & $msbuild $solution /m /t:Build /v:minimal /p:Configuration=Release /p:Platform=x86 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:WarningLevel=0 /clp:ErrorsOnly
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $release = Join-Path $solutionDirectory 'Release'
-          # Fail the build if either binary imports an obsolete graphics/input DLL.
+          # Fail the build if either binary imports an obsolete graphics/input/audio DLL.
           $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $dumpbin = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC/*/bin/Hostx64/x86/dumpbin.exe') | Select-Object -First 1 -ExpandProperty FullName
           if (!$dumpbin) { throw 'dumpbin.exe not found.' }
           foreach ($binary in @('T4C.exe', 'T4CLauncher.dll')) {
             $imports = & $dumpbin /nologo /imports (Join-Path $release $binary) | Out-String
             if ($LASTEXITCODE) { throw "Cannot inspect imports of $binary" }
-            if ($imports -match '(?i)\b(?:ddraw|dinput8?)\.dll\b') { throw "$binary still imports DirectDraw or DirectInput" }
-            Write-Host "$binary : no DirectDraw or DirectInput DLL import."
+            if ($imports -match '(?i)\b(?:ddraw|dinput8?|dsound)\.dll\b') { throw "$binary still imports DirectDraw, DirectInput or DirectSound" }
+            Write-Host "$binary : no DirectDraw, DirectInput or DirectSound DLL import."
           }
           New-Item -ItemType Directory -Path 'package' | Out-Null
           Copy-Item -LiteralPath (Join-Path $release 'T4C.exe'), (Join-Path $release 'T4CLauncher.dll') -Destination 'package' -ErrorAction Stop

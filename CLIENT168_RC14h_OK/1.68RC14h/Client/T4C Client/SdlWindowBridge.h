@@ -209,7 +209,10 @@ public:
         window_ = nullptr;
         hwnd_ = nullptr;
         id_ = 0;
-        if (initialized_) quit_();
+        if (initialized_) {
+            quitSubsystem_(SDL_INIT_VIDEO);
+            if (!wasInit_(0)) quit_();
+        }
         initialized_ = false;
         if (dll_) {
             FreeLibrary(dll_);
@@ -255,6 +258,8 @@ private:
             Resolve(setHint_, "SDL_SetHintWithPriority") &&
             Resolve(init_, "SDL_Init") &&
             Resolve(quit_, "SDL_Quit") &&
+            Resolve(quitSubsystem_, "SDL_QuitSubSystem") &&
+            Resolve(wasInit_, "SDL_WasInit") &&
             Resolve(createProperties_, "SDL_CreateProperties") &&
             Resolve(setPointer_, "SDL_SetPointerProperty") &&
             Resolve(createWindow_, "SDL_CreateWindowWithProperties") &&
@@ -285,6 +290,8 @@ private:
     decltype(&SDL_SetHintWithPriority) setHint_ = nullptr;
     decltype(&SDL_Init) init_ = nullptr;
     decltype(&SDL_Quit) quit_ = nullptr;
+    decltype(&SDL_QuitSubSystem) quitSubsystem_ = nullptr;
+    decltype(&SDL_WasInit) wasInit_ = nullptr;
     decltype(&SDL_CreateProperties) createProperties_ = nullptr;
     decltype(&SDL_SetPointerProperty) setPointer_ = nullptr;
     decltype(&SDL_CreateWindowWithProperties) createWindow_ = nullptr;

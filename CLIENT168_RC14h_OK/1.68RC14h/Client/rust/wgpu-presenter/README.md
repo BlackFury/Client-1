@@ -56,7 +56,21 @@ retired. Use the regular windowed or borderless launcher; old rescue/historical
 launchers can be deleted. Automatic native GDI graphics fallback remains
 available if wgpu fails, without disabling SDL3 input. There are no server changes.
 The caption is T5C - Le Jugement Ultime.
-Next: migrate DirectSound/audio output.
+Audio: the T3 sound manager now submits PCM to one SDL3 playback device.
+The existing VSB and WAV sources are unchanged in format; the playback engine
+does not depend on either container. SDL3 mixes independent effect voices and
+resamples mono/stereo 8/16-bit PCM. Music uses a bounded half-second refill queue.
+Volume retains the old decibel scale, zero stops playback, and a restarted loop
+starts at its beginning. Lack of an audio device permits the existing muted
+startup path. T5C-render.log records the selected SDL audio driver, first effect
+and music submission, queue errors and ordered audio teardown. DirectSound no
+longer ships in the client. The SDL and video/audio subsystem lifetimes are
+independent; the audio worker is joined before the device is closed.
+Next format milestone: add an Ogg Vorbis PCM source (Rust decoder) and an offline
+conversion/indexing tool, preserving sound IDs, metadata, looping and volume.
+Do not convert or overwrite the VSB resources until a verified Ogg pack exists.
+The legacy optional CD/MCI path and the existing VSB decompression logic have
+not been migrated. No changes to the server or protocol.
 
 If the target logical height has no loading PCX or character-menu background,
 the client tries alternative installed variants (including 800). Backgrounds are

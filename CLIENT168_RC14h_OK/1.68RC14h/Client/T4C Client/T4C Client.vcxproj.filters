@@ -626,6 +626,9 @@
     <ClInclude Include="T3Sound.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SdlAudioBridge.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="TemplateList.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -856,9 +859,6 @@
   </ItemGroup>
   <ItemGroup>
     <Library Include="Lib\Ddraw.lib">
-      <Filter>Lib Files</Filter>
-    </Library>
-    <Library Include="Lib\Dsound.lib">
       <Filter>Lib Files</Filter>
     </Library>
     <Library Include="Lib\Dxguid.lib">

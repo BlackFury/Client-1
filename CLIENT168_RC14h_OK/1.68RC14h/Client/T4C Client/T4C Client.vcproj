@@ -4288,9 +4288,6 @@
 				RelativePath="Lib\Ddraw.lib">
 			</File>
 			<File
-				RelativePath="Lib\Dsound.lib">
-			</File>
-			<File
 				RelativePath="Lib\Dxguid.lib">
 			</File>
 			<File

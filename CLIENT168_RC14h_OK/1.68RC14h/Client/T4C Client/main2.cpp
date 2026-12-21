@@ -1242,6 +1242,7 @@ int WINAPI WinMain
 	Path[len] = 0;
 	SetCurrentDirectory(Path); 
 	t5c::render::TraceStartupRenderer();
+	T5CAudioOwnerLifetime audioOwnerLifetime;
 	t5c::platform::WindowHostLifetime sdlWindowLifetime;
     // Fail before the launcher connects to the server if the required runtime
     // is absent or incompatible. An input-less game is not a valid fallback.

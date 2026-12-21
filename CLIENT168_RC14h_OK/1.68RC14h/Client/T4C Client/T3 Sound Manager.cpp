@@ -1,205 +1,110 @@
 #include "T3Sound.h"
-#include "../T4C Client/App.h"
+#include "SdlAudioBridge.h"
 
-T3SoundManager *ug_T3SoundManager = NULL;
-
+T3SoundManager* ug_T3SoundManager = NULL;
 DWORD ThreadJTimeStamp = 0;
 
-VOID SoundManagerThread( LPVOID lpParam ) {
-	g_App.StartThread(APP_SOUND_THREAD);
-
-   int i;
-	DWORD sTime, eTime, lTime;
-	sTime = timeGetTime();
-	while ( !g_boQuitApp ) {
-      Sleep(25);
-		eTime = timeGetTime();
-		lTime = (eTime - sTime);
-		if (lTime > ug_T3SoundManager->dwBufferTime)
-			lTime = ug_T3SoundManager->dwBufferTime;
-		WaitForSingleObject(ug_T3SoundManager->hEvent, ug_T3SoundManager->dwBufferTime-lTime);
-      if ( !g_boQuitApp ) {
-         sTime = timeGetTime();
-		   DWORD Start, End;
-         Start = timeGetTime();
-         for (i = 0; i < ug_T3SoundManager->bStreamingSound; i++) {
-   			ug_T3SoundManager->StreamingBuffer[i]->LoadNextChunck();
-		   }
-         End = timeGetTime();
-         ThreadJTimeStamp = End - Start;
-      }
-
-	  //BLBLBL	fusion des 2 threads
-	  EnterCriticalSection(&ug_T3SoundManager->csInternal);
-		if (ug_T3SoundManager->FadeOut) {
-			ug_T3SoundManager->FadeOut->SetVolume(ug_T3SoundManager->SoundVolume);
-			ug_T3SoundManager->SoundVolume += ug_T3SoundManager->Modifier;
-			if (ug_T3SoundManager->Modifier < 0) {
-				if (ug_T3SoundManager->SoundVolume < -2000) {
-					ug_T3SoundManager->FadeOut->Stop();
-					ug_T3SoundManager->FadeOut->Release();
-					ug_T3SoundManager->FadeOut = NULL;
-				}
-			} else {
-				if (ug_T3SoundManager->SoundVolume > ug_T3SoundManager->MaxVolume) {
-					ug_T3SoundManager->FadeOut = NULL;	  
-				}
-			}
-		} 
-		LeaveCriticalSection(&ug_T3SoundManager->csInternal);
-
-	}
-	g_App.ExitThread(APP_SOUND_THREAD);
-	_endthreadex(1);
+namespace {
+struct Guard {
+    CRITICAL_SECTION& cs;
+    explicit Guard(CRITICAL_SECTION& c) : cs(c) { EnterCriticalSection(&cs); }
+    ~Guard() { LeaveCriticalSection(&cs); }
+};
+using t5c::audio::Device;
+using t5c::audio::SdlAudioDevice;
 }
 
-VOID SoundControlThread( LPVOID lpParam ) {
-	g_App.StartThread(APP_VOLUME_THREAD);
-	while ( !g_boQuitApp ) {
-		Sleep(50);
-/*		EnterCriticalSection(&ug_T3SoundManager->csInternal);
-		if (ug_T3SoundManager->FadeOut) {
-			ug_T3SoundManager->FadeOut->SetVolume(ug_T3SoundManager->SoundVolume);
-			ug_T3SoundManager->SoundVolume += ug_T3SoundManager->Modifier;
-			if (ug_T3SoundManager->Modifier < 0) {
-				if (ug_T3SoundManager->SoundVolume < -2000) {
-					ug_T3SoundManager->FadeOut->Stop();
-					ug_T3SoundManager->FadeOut->Release();
-					ug_T3SoundManager->FadeOut = NULL;
-				}
-			} else {
-				if (ug_T3SoundManager->SoundVolume > ug_T3SoundManager->MaxVolume) {
-					ug_T3SoundManager->FadeOut = NULL;	  
-				}
-			}
-		} 
-		LeaveCriticalSection(&ug_T3SoundManager->csInternal);*/
-	}
-	g_App.ExitThread(APP_VOLUME_THREAD);
-	_endthreadex(1);
+T3SoundManager::T3SoundManager()
+    : FadeOut(nullptr), SoundVolume(0), Modifier(0), MaxVolume(0), fFlag(0),
+      hEvent(nullptr), thread_(nullptr), effectLogged_(false), musicLogged_(false) {
+    InitializeCriticalSection(&csInternal);
 }
 
-T3SoundManager::T3SoundManager(void) {
-	FadeOut = NULL;
-	InitializeCriticalSection(&csInternal);
-	hEvent = NULL;
-   lpds = NULL;
-}
-
-T3SoundManager::~T3SoundManager(void) {
-	DeleteCriticalSection(&csInternal);
-	CloseHandle(hEvent);
-   lpds->Release();
-}
-
-VOID T3SoundManager::FadeOutF(T3SoundBuffer *s, int Volume) {
-	EnterCriticalSection(&csInternal);
-	SoundVolume = Volume;
-	Modifier = -50;
-	if (FadeOut) {
-		FadeOut->Stop();
-	}
-	
-	FadeOut = s;
-	LeaveCriticalSection(&csInternal);
-}
-
-VOID T3SoundManager::FadeInF(T3SoundBuffer *s, int Volume) {
-	EnterCriticalSection(&csInternal);
-	SoundVolume = -2000;
-	MaxVolume = Volume;
-	Modifier = 50;
-	if (FadeOut) {
-		FadeOut->Stop();
-	}
-	FadeOut = s;
-	FadeOut->SetVolume(SoundVolume);
-	FadeOut->Play(TRUE);
-	LeaveCriticalSection(&csInternal);
-}
-
-#define LOGDSERR( dserr ) case dserr: errMsg += #dserr; break;
-bool T3SoundManager::Create( HWND hWnd, DWORD nSamplesPerSec, WORD wBitsPerSample, 
-                            WORD nChannels, std::string &errMsg ) {
-	ug_T3SoundManager = this;
-
-	DSBUFFERDESC  dsbdesc;
-	LPDIRECTSOUNDBUFFER lpdsbPrimary;
-	WAVEFORMATEX wfmtx;
-
-	fFlag = FALSE;
-    HRESULT hr = DirectSoundCreate(NULL, &lpds, NULL);
-    if( hr == DS_OK) {
-		fFlag |= TS_SOUNDDRIVER;
-	}
-
-    if (!(fFlag & TS_SOUNDDRIVER)){
-        errMsg = "DirectSoundCreate was not sucessful: hr=";
-        switch( hr ){
-        LOGDSERR( DSERR_ALLOCATED );
-        LOGDSERR( DSERR_INVALIDPARAM );
-        LOGDSERR( DSERR_NOAGGREGATION );
-        LOGDSERR( DSERR_NODRIVER );
-        LOGDSERR( DSERR_OUTOFMEMORY );
-        default:
-            char buf[ 256 ];
-            errMsg += "Unknown value ";
-            errMsg += itoa( hr, buf, 10 );
-            break;
-        }        
-		return false;
+T3SoundManager::~T3SoundManager() {
+    // Unlike the historical polling worker, join the real thread before
+    // freeing any stream, filter or critical section it might access.
+    if (hEvent) SetEvent(hEvent);
+    if (thread_) {
+        WaitForSingleObject(thread_, INFINITE);
+        CloseHandle(thread_);
     }
-
-	lpds->SetCooperativeLevel(hWnd, DSSCL_PRIORITY);
-
-   wfmtx.wFormatTag = 1;
-   wfmtx.nChannels = nChannels;
-   wfmtx.nSamplesPerSec = nSamplesPerSec;
-   wfmtx.nAvgBytesPerSec = nSamplesPerSec * (wBitsPerSample >> 3);
-   wfmtx.nBlockAlign = (wBitsPerSample >> 3);
-   wfmtx.wBitsPerSample = wBitsPerSample;
-   wfmtx.cbSize = 0;
-
-	memset(&dsbdesc, 0, sizeof(DSBUFFERDESC));
-	dsbdesc.dwSize        = sizeof(DSBUFFERDESC);
-	dsbdesc.dwFlags       = DSBCAPS_PRIMARYBUFFER;
-   dsbdesc.dwBufferBytes = 0;
-	dsbdesc.lpwfxFormat   = NULL;
-   //dsbdesc.guid3DAlgorithm = GUID_NULL;
-	
-   hr = lpds->CreateSoundBuffer(&dsbdesc, &lpdsbPrimary, NULL);
-   if( hr != DS_OK ){
-       errMsg = "Could not create primary sound buffer. hr=";
-       switch( hr ){
-       LOGDSERR( DSERR_ALLOCATED )
-       LOGDSERR( DSERR_CONTROLUNAVAIL )
-       LOGDSERR( DSERR_BADFORMAT )
-       LOGDSERR( DSERR_INVALIDPARAM )
-       LOGDSERR( DSERR_NOAGGREGATION )  
-       LOGDSERR( DSERR_OUTOFMEMORY )
-       LOGDSERR( DSERR_UNINITIALIZED )
-       LOGDSERR( DSERR_UNSUPPORTED )
-       default:
-           char buf[ 256 ];
-           errMsg += "Unknown value ";
-           errMsg += itoa( hr, buf, 10 );
-           break;
-       }
-   	 fFlag = FALSE;
-       return false;
-   }
-
-   lpdsbPrimary->SetFormat(&wfmtx);
-
-
-	hEvent = CreateEvent(NULL, FALSE, FALSE, "Sound Manager Event");
-	bStreamingSound = 0;
-
-	HANDLE SMID;
-	SMID = (HANDLE)_beginthread(SoundManagerThread, 0, NULL);
-	SetThreadPriority(SMID, THREAD_PRIORITY_ABOVE_NORMAL);
-	//HANDLE SCID;
-	//SCID = (HANDLE)_beginthread(SoundControlThread, 0, NULL);
-   return true;
+    {
+        Guard lock(csInternal);
+        FadeOut = nullptr;
+        while (!voices_.empty()) voices_.back()->ReleaseLocked();
+        fFlag = 0;
+        Device().CloseDevice();
+    }
+    if (hEvent) CloseHandle(hEvent);
+    DeleteCriticalSection(&csInternal);
+    if (ug_T3SoundManager == this) ug_T3SoundManager = nullptr;
 }
 
+bool T3SoundManager::Create(HWND, DWORD, WORD, WORD, std::string& error) {
+    ug_T3SoundManager = this;
+    if (fFlag & TS_SOUNDDRIVER) return true;
+    if (!Device().Open(error)) {
+        SdlAudioDevice::LogError("SDL3 audio unavailable; client can continue muted");
+        return false;
+    }
+    hEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+    if (hEvent) thread_ = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, Worker, this, 0, nullptr));
+    if (!thread_) {
+        error = "Cannot start SDL3 audio queue worker";
+        if (hEvent) { CloseHandle(hEvent); hEvent = nullptr; }
+        Device().CloseDevice();
+        return false;
+    }
+    fFlag = TS_SOUNDDRIVER;
+    return true;
+}
+
+unsigned __stdcall T3SoundManager::Worker(void* ptr) {
+    T3SoundManager& m = *static_cast<T3SoundManager*>(ptr);
+    while (WaitForSingleObject(m.hEvent, 25) == WAIT_TIMEOUT) m.Tick();
+    SdlAudioDevice::Log("audio queue worker exited");
+    return 0;
+}
+
+void T3SoundManager::Tick() {
+    const DWORD start = GetTickCount();
+    Guard lock(csInternal);
+    for (T3SoundBuffer* voice : voices_) voice->TickLocked();
+    // Legacy fades are applied using the original hundredths-of-dB scale.
+    if (FadeOut) {
+        FadeOut->SetVolume(SoundVolume);
+        SoundVolume += Modifier;
+        if (Modifier < 0 && SoundVolume < -2000) {
+            T3SoundBuffer* ended = FadeOut;
+            FadeOut = nullptr;
+            ended->ReleaseLocked();
+        } else if (Modifier >= 0 && SoundVolume > MaxVolume) FadeOut = nullptr;
+    }
+    ThreadJTimeStamp = GetTickCount() - start;
+}
+
+void T3SoundManager::FadeOutF(T3SoundBuffer* s, int volume) {
+    Guard lock(csInternal);
+    if (FadeOut && FadeOut != s) FadeOut->StopLocked();
+    FadeOut = s && s->manager_ == this ? s : nullptr;
+    SoundVolume = volume;
+    Modifier = -50;
+}
+
+void T3SoundManager::FadeInF(T3SoundBuffer* s, int volume) {
+    Guard lock(csInternal);
+    if (FadeOut && FadeOut != s) FadeOut->StopLocked();
+    FadeOut = s && s->manager_ == this ? s : nullptr;
+    SoundVolume = -2000;
+    MaxVolume = volume;
+    Modifier = 50;
+    if (FadeOut) {
+        FadeOut->SetVolume(SoundVolume);
+        FadeOut->Play(TRUE);
+    }
+}
+
+void T5CQuitAudioOnOwner() {
+    if (ug_T3SoundManager) delete ug_T3SoundManager; // early return before normal cleanup
+    Device().QuitOnOwner();
+}
