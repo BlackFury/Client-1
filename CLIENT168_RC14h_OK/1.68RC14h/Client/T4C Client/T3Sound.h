@@ -24,7 +24,13 @@ class T3Filter {
         virtual ~T3Filter() {}
 		virtual VOID  			  LoadSegment( DWORD, DWORD, LPBYTE ) = 0;
 		virtual DWORD			  GetSize( VOID )							  = 0;
-		virtual LPWAVEFORMATEX GetWaveFormatEx( VOID )				  = 0;
+		// Success-aware PCM reads. Legacy WAV sources retain their original
+        // behavior; codecs can reject a bad frame instead of playing silence.
+        virtual bool ReadSegment(DWORD start, DWORD end, LPBYTE out) {
+            LoadSegment(start, end, out);
+            return true;
+        }
+        virtual LPWAVEFORMATEX GetWaveFormatEx( VOID )				  = 0;
 };
 
 struct SDL_AudioStream;

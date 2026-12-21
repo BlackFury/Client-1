@@ -1,7 +1,8 @@
 #ifndef __NEWSOUND
 #define __NEWSOUND
 
-#include "T3Sound.h"//BLBLBL 27 mars 2009 réintégré le son dans le projet..
+#include "VorbisAudioSource.h"
+#include "T3Sound.h"//BLBLBL 27 mars 2009 rÃ©intÃ©grÃ© le son dans le projet..
 #include "database2.h"
 #include "PowerDebug.h"
 #include "MacroHandler.h"
@@ -11,14 +12,17 @@ class T3VSBFilter : public T3Filter {
 		LPVSBINFO lpvsbInfo;
 		WAVEFORMATEX wfmtx;
 		DWORD dwIdxPos;
+        t5c::audio::VorbisAudioSource vorbis_;
 
 	public:
 		~T3VSBFilter( VOID );
 		T3VSBFilter( VOID );
 		VOID LoadSegment( DWORD, DWORD, LPBYTE );
+        bool ReadSegment(DWORD, DWORD, LPBYTE) override;
+        bool IsVorbis() const { return vorbis_.Ready(); }
 		LPWAVEFORMATEX GetWaveFormatEx( VOID );
 		DWORD GetSize( VOID );
-		VOID Create( LPTSTR, DWORD );
+		VOID Create( LPTSTR, DWORD, bool preferVorbis = true );
 		VOID Release( VOID );
 };
 

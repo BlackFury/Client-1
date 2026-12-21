@@ -66,9 +66,31 @@ startup path. T5C-render.log records the selected SDL audio driver, first effect
 and music submission, queue errors and ordered audio teardown. DirectSound no
 longer ships in the client. The SDL and video/audio subsystem lifetimes are
 independent; the audio worker is joined before the device is closed.
-Next format milestone: add an Ogg Vorbis PCM source (Rust decoder) and an offline
-conversion/indexing tool, preserving sound IDs, metadata, looping and volume.
-Do not convert or overwrite the VSB resources until a verified Ogg pack exists.
+Ogg Vorbis is now a real optional PCM source, decoded in Rust (Lewton 0.10.2,
+pinned Cargo.lock). When the game asks for a sound ID, it first tries
+`gamefiles/audio/s-<lowercase sound id>.ogg` (spaces remain, unsafe bytes are
+escaped as ~hh). Missing or invalid overrides use the existing VSB lookup.
+PCM is signed 16-bit mono/stereo; the compressed file is limited to 32 MiB,
+validated for Ogg page integrity and a single logical stream. Streaming tracks
+decode by packet with exact restart at loop boundaries and a bounded SDL3 queue.
+A decode error after selection stops the affected voice; the VSB remains usable
+by removing the override and restarting the client. The original VSB and its
+startup integrity check are still required. Logs identify selection and actual
+PCM delivery (`Rust Ogg Vorbis source selected`, `Rust Ogg Vorbis PCM supplied`).
+
+Optional conversion (Python 3.8+ and FFmpeg with libvorbis on PATH):
+- Double-click `Convertir-musiques-T5C.cmd` from the client directory to convert
+  the known stereo music tracks from the installed decompressed VSB.
+- Or run `py -3 Convertir-audio-T5C.py --id "Sadness Music"` for only that track.
+- `--list` lists IDs; for other effects give the known channel count explicitly
+  (`--id "..." --channels 1`). The VSB index lacks channel metadata.
+- Supply `--ffmpeg C:\path\ffmpeg.exe` if needed. The tool verifies sample
+  rate, channels and EOS frame count, never modifies the VSB and skips existing
+  .ogg files. Delete only the generated override to revert to VSB.
+  Conversion is lossy (Vorbis quality 5); keep original resources as masters.
+  The decoder's open/read/loop/reject and SDL3 playback are exercised by
+  generated sine-wave fixtures, not the game's copyrighted audio assets.
+  Third-party audio crate license texts are in Rust-audio-licenses/.
 The legacy optional CD/MCI path and the existing VSB decompression logic have
 not been migrated. No changes to the server or protocol.
 

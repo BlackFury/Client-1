@@ -19,6 +19,7 @@ T3VSBFilter::~T3VSBFilter( VOID ) {
 
 
 LPWAVEFORMATEX T3VSBFilter::GetWaveFormatEx( VOID ) {
+    if (vorbis_.Ready()) return vorbis_.GetWaveFormatEx();
 	if (lpvsbInfo) {
 		return &wfmtx;
 	}
@@ -26,6 +27,7 @@ LPWAVEFORMATEX T3VSBFilter::GetWaveFormatEx( VOID ) {
 }
 
 DWORD T3VSBFilter::GetSize( VOID ) {
+    if (vorbis_.Ready()) return vorbis_.GetSize();
 	if (lpvsbInfo) {
 		return lpvsbInfo->dwSize;
 	}
@@ -33,6 +35,7 @@ DWORD T3VSBFilter::GetSize( VOID ) {
 }
 
 VOID T3VSBFilter::Release(VOID) {
+    vorbis_.Release();
     // At global teardown the database may already have been destroyed.
     if (ug_T3SoundManager && dwIdxPos != 0xFFFFFFFF) {
         EnterCriticalSection(&ug_Database2_44444.csThreadLock);
@@ -44,13 +47,28 @@ VOID T3VSBFilter::Release(VOID) {
 }
 
 VOID T3VSBFilter::LoadSegment(DWORD start, DWORD end, LPBYTE data) {
-    if (lpvsbInfo && dwIdxPos != 0xFFFFFFFF && start <= end && end <= lpvsbInfo->dwSize)
-        DatabaseLoadVSBChunck(dwIdxPos, &lpvsbInfo, start, end-start, data);
+    ReadSegment(start, end, data);
 }
 
-VOID T3VSBFilter::Create( LPTSTR lpszUserID, DWORD dwType ) {
+bool T3VSBFilter::ReadSegment(DWORD start, DWORD end, LPBYTE data) {
+    if (vorbis_.Ready()) return vorbis_.ReadSegment(start, end, data);
+    if (!lpvsbInfo || dwIdxPos == 0xFFFFFFFF || !data || start > end || end > lpvsbInfo->dwSize)
+        return false;
+    DatabaseLoadVSBChunck(dwIdxPos, &lpvsbInfo, start, end-start, data);
+    return true;
+}
+
+VOID T3VSBFilter::Create( LPTSTR lpszUserID, DWORD dwType, bool preferVorbis ) {
 	Release();
     if (ug_T3SoundManager && (ug_T3SoundManager->fFlag & TS_SOUNDDRIVER)) {
+        if (preferVorbis) {
+            auto result = vorbis_.OpenForSoundId(lpszUserID);
+            if (result == t5c::audio::VorbisAudioSource::OpenResult::Ready) return;
+            if (result == t5c::audio::VorbisAudioSource::OpenResult::Invalid)
+                t5c::render::TraceRenderLaunch("audio",
+                    ("Ogg override rejected; using VSB: " + t5c::audio::VorbisPath(lpszUserID)).c_str());
+        }
+
 	   dwIdxPos = DatabaseLoadVSB(lpszUserID, &lpvsbInfo);
       if (dwIdxPos == 0xFFFFFFFF)
          dwIdxPos = DatabaseLoadVSB("General error sound", &lpvsbInfo);
@@ -97,6 +115,11 @@ VOID T3VSBSound::Create( LPTSTR lpszFile, DWORD dwType)
       Load = TRUE; 
       wfFilter.Create( lpszFile, dwType ); 
       sbBuffer.Create( &wfFilter, dwType, 1000 );
+      if (!(sbBuffer.dwType & (TS_MEMORY | TS_STREAMING)) && wfFilter.IsVorbis()) {
+         t5c::render::TraceRenderLaunch("audio", "Ogg buffer creation failed; retrying VSB");
+         wfFilter.Create(lpszFile, dwType, false);
+         sbBuffer.Create(&wfFilter, dwType, 1000);
+      }
       if (!(sbBuffer.dwType & (TS_MEMORY | TS_STREAMING))) {
          wfFilter.Release(); Load = FALSE; dwCount = 0; return;
       }

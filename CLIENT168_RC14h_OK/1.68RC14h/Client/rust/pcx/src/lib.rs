@@ -1,5 +1,6 @@
 use std::slice;
 
+mod vorbis;
 mod indexed;
 mod nck;
 mod nck_draw;

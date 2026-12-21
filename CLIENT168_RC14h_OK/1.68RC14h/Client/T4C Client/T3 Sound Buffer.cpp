@@ -39,7 +39,7 @@ void T3SoundBuffer::Create(T3Filter* filter, DWORD type, DWORD bufferTime) {
         return;
     }
     // Queue at most 500 ms per looping voice. Keep streaming tracks in the
-    // existing VSB/WAV source instead of duplicating an entire music track.
+    // VSB/WAV/Ogg source instead of duplicating an entire music track.
     format_ = *fmt;
     size_ = size;
     const DWORD ms = bufferTime && bufferTime < 500 ? bufferTime : 500;
@@ -51,7 +51,11 @@ void T3SoundBuffer::Create(T3Filter* filter, DWORD type, DWORD bufferTime) {
         source_ = filter;
     } else {
         pcm_ = std::make_shared<std::vector<BYTE> >(size_, format_.wBitsPerSample == 8 ? 128 : 0);
-        filter->LoadSegment(0, size_, pcm_->data());
+        if (!filter->ReadSegment(0, size_, pcm_->data())) {
+            SdlAudioDevice::Log("PCM source read failed; sound skipped");
+            ReleaseLocked();
+            return;
+        }
     }
     scratch_.resize(target_);
     stream_ = Device().Create(format_);
@@ -102,7 +106,7 @@ bool T3SoundBuffer::FillLocked() {
             memcpy(scratch_.data() + written, pcm_->data() + position_, count);
         } else {
             memset(scratch_.data() + written, format_.wBitsPerSample == 8 ? 128 : 0, count);
-            source_->LoadSegment(position_, position_ + count, scratch_.data() + written);
+            if (!source_->ReadSegment(position_, position_ + count, scratch_.data() + written)) return false;
         }
         written += count;
         position_ += count;

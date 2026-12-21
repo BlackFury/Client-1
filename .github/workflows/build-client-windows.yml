@@ -58,7 +58,7 @@ jobs:
           "T5C_SDL3_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "T5C_SDL3_LICENSE=$license" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Verified SDL3 $version x86 SDK $actual"
-      - name: Test Rust image and sprite modules
+      - name: Test Rust image, sprite and Ogg Vorbis modules
         shell: pwsh
         run: |
           rustup target add i686-pc-windows-msvc
@@ -113,6 +113,20 @@ jobs:
           if errorlevel 1 exit /b 1
           set SDL_AUDIO_DRIVER=t5c-no-such-driver
           "%RUNNER_TEMP%\t5c-sdl-audio-test.exe" --no-device
+          if errorlevel 1 exit /b 1
+      - name: Test Rust Ogg Vorbis source through actual SDL3 playback
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
+          if errorlevel 1 exit /b 1
+          cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" /I"%T5C_SDL3_INCLUDE%" tests\sdl_ogg_audio_test.cpp "T4C Client\T3 Sound Buffer.cpp" "T4C Client\T3 Sound Manager.cpp" /Fe:"%RUNNER_TEMP%\t5c-ogg-audio-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" user32.lib shell32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib
+          if errorlevel 1 exit /b 1
+          mkdir "%RUNNER_TEMP%\t5c-ogg-fixtures"
+          set SDL_AUDIO_DRIVER=dummy
+          "%RUNNER_TEMP%\t5c-ogg-audio-test.exe" "%RUNNER_TEMP%\t5c-ogg-fixtures" "%CD%\rust\pcx\tests\fixtures\tone-mono.ogg" "%CD%\rust\pcx\tests\fixtures\tone-stereo.ogg"
           if errorlevel 1 exit /b 1
       - name: Test transition diagnostics and persistent crash markers
         shell: cmd
@@ -321,6 +335,16 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $release 'T4C.exe'), (Join-Path $release 'T4CLauncher.dll') -Destination 'package' -ErrorAction Stop
           Copy-Item -LiteralPath $env:T5C_SDL3_DLL -Destination 'package/SDL3.dll'
           Copy-Item -LiteralPath $env:T5C_SDL3_LICENSE -Destination 'package/SDL3-LICENSE.txt'
+          # Include license texts from the pinned statically linked crates.
+          $metadata = cargo metadata --format-version 1 --locked --manifest-path 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/pcx/Cargo.toml' | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($crate in $metadata.packages | Where-Object { $_.name -in @('lewton','ogg','byteorder','tinyvec','tinyvec_macros') }) {
+            $destination = Join-Path 'package/Rust-audio-licenses' "$($crate.name)-$($crate.version)"
+            New-Item -ItemType Directory -Force -Path $destination | Out-Null
+            $licenses = Get-ChildItem -LiteralPath (Split-Path $crate.manifest_path) -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|UNLICENSE|NOTICE)' }
+            if (!$licenses) { throw "No license found for $($crate.name)" }
+            $licenses | Copy-Item -Destination $destination -ErrorAction Stop
+          }
           New-Item -ItemType Directory -Path 'diagnostics' | Out-Null
           Copy-Item -LiteralPath (Join-Path $release 'T4C.map') -Destination 'diagnostics/T4C.map' -ErrorAction Stop
       - uses: actions/upload-artifact@v4
@@ -395,6 +419,8 @@ jobs:
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-fenetre.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-audio-T5C.py' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-musiques-T5C.cmd' package/
       - uses: actions/upload-artifact@v4
         with:
           name: T5C-Client-Wgpu-Windows-Win32
