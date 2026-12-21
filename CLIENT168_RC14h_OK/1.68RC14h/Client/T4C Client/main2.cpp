@@ -15,7 +15,6 @@
 #include "Bitmap.h"
 #include "V2Database.h"
 #include "DirectSocket.h"
-#include "DirectXInput.h"
 #include "Disp.h"
 #include "SurfaceCompat.h"
 //#include "Effect.h" // steph désactivation
@@ -162,8 +161,6 @@ Font *fMenuDescFont = NULL;
 Font *BucephalusFont = NULL;
 bool ScreenDisplayThreadFinished = false;
 bool MessageThreadFinished = false;
-extern DirectXInput KeyBoard;
-extern LPDIRECTINPUTDEVICE lpDIMouseDevice; // Direct Input Device
 BOOL QuitFirstLoop = FALSE;
 //extern char Text[1000];
 char LastText[1000];
@@ -848,19 +845,6 @@ static long FAR PASCAL WindowMessageInput(
 						  }
 						  // SET FOCUS ACTIVE
 						  LOG << "* ALT = 2-1\r\n";
-                          // The optional legacy mouse no longer depends on the keyboard device.
-                          {
-                              if (lpDIMouseDevice) 
-							  {
-							  /*if (siGetSystemOS() == SI_WIN_NT_40)  //BLBLB 26 mars 2009 désactivé ce truc outdated.
-							  {
-                              Tabbing+=2;
-							  }*/
-								  lpDIMouseDevice->Acquire();
-							  }
-							  LOG << "* DBG = Keyboard Acquire 1\r\n";
-							  KeyBoard.Acquire();
-						  }
 						  g_App.SetFocus(true);
 						  //}//BLBL Freeze TEST
 						  // END SET FOCUS ACTIVE
@@ -872,17 +856,6 @@ static long FAR PASCAL WindowMessageInput(
 						  LOG << "* ALT = 2-2\r\n";
 						  //if (g_App.isFocus()) {//BLBL Freeze test
 						  LOG << "* ALT = 2-3\r\n";                             
-						  if (hMaintenanceThread && !g_boQuitApp)
-						  {                         
-							  //g_App.SetFocus(false);//BLBL Freeze test
-							  if (lpDIMouseDevice) 
-							  {
-								  LOG << "* ALT = 2-4\r\n";
-								  lpDIMouseDevice->Unacquire();
-							  }
-							  LOG << "* DBG = Keyboard Unacquire 1\r\n";
-							  KeyBoard.Unacquire();
-						  }
 						  LOG << "* ALT = 2-5\r\n";
 						  //}//BLBL Freeze test
 						  // END KILL FOCUS ACTIVE
@@ -1270,6 +1243,13 @@ int WINAPI WinMain
 	SetCurrentDirectory(Path); 
 	t5c::render::TraceStartupRenderer();
 	t5c::platform::WindowHostLifetime sdlWindowLifetime;
+    // Fail before the launcher connects to the server if the required runtime
+    // is absent or incompatible. An input-less game is not a valid fallback.
+    if (!t5c::platform::WindowHost().Preflight()) {
+        MessageBoxA(NULL, "SDL3.dll is missing or incompatible. Extract all files from the T5C client package.",
+            T5C_DISPLAY_TITLE, MB_OK | MB_ICONERROR);
+        return 1;
+    }
 	
 	DeleteFile( "Debug.log" );
 	DeleteFile( "Client.gp" );
@@ -2696,8 +2676,14 @@ void InitializeTFCData(void)
          char message[96] = {};
          sprintf_s(message, sizeof(message), "Native renderer initialization returned 0x%08lX", static_cast<unsigned long>(drawInit));
          t5c::render::TraceRenderLaunch("surface", message);
-		 g_App.SetError(1, g_LocalString[154]);
-		 g_App.Close("Error in initialization");
+        if (drawInit == E_ABORT) {
+            static char sdlError[] = "SDL3 could not initialize game input. See T5C-render.log.";
+            g_App.SetError(1, sdlError);
+            g_App.Close("SDL3 game input initialization failed");
+        } else {
+            g_App.SetError(1, g_LocalString[154]);
+            g_App.Close("Error in initialization");
+        }
 		 return;
      }
      

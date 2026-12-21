@@ -40,32 +40,23 @@ NCK drawing also use Rust. The native surface path is logged as
 "native Rust RGB565 surfaces active; no DirectDraw backend". Individual GPU sprite drawing remains future work. No network, world data, character, or server changes.
 
 The packaged SDL3 3.2.28 x86 DLL is loaded from the executable directory.
-The host attaches to the existing HWND on its owner thread, provides the initial
-wgpu drawable size, and observes SDL3 resize/focus/close events. The original
-Win32 message loop, fullscreen policy, keyboard/macro handling and
-per-frame Win32 drawable-size check remain intact. The game mouse worker now
-uses SDL3 button transitions, desktop cursor positions and vertical wheel input
-by default when the SDL3 host is active. The owner thread alone polls SDL;
-the existing movement, click, drag and UI logic consumes a synchronized queue.
-The log markers "SDL3 mouse worker active" and "SDL3 snapshot consumed" confirm
-that the mouse worker selected and read the new backend. If the DLL is absent,
-or T5C_SDL3_MOUSE=0 is set, the original DirectInput mouse remains available.
-Lancer-T5C-wgpu-souris-historique.cmd selects that fallback while retaining
-the SDL3 window and wgpu borderless presentation. If SDL3 cannot start,
-the client falls back to the same Win32 host; the rescue launcher
-Lancer-T5C-wgpu-secours-Win32.cmd disables only SDL3.
-The caption is now T5C - Le Jugement Ultime.
-Gameplay keyboard polling, including movement, diagonal movement, Ctrl/Shift,
-Insert/Delete automove and physical keypad keys, now reads a synchronized SDL3
-scancode snapshot instead of creating a DirectInput keyboard. The NumLock bit
-is sampled from SDL modifiers. Win32 WM_CHAR and virtual-key macro dispatch
-are deliberately retained to preserve text, layout and legacy shortcut semantics.
-The log markers "SDL3 keyboard active" and "SDL3 snapshot consumed" verify
-selection and consumption. T5C_SDL3_KEYBOARD=0 (or the launcher
-Lancer-T5C-wgpu-clavier-historique.cmd) keeps DirectInput keyboard polling while
-leaving the SDL mouse and wgpu unchanged. DirectInput is still linked for both
-independent fallbacks; no DirectInput device is needed when both SDL paths work.
-Next: validate gameplay input, then retire DirectInput fallbacks.
+SDL3 is required: missing or incompatible DLLs are rejected before the launcher
+connects. Both gameplay input modules use SDL3; legacy DirectInput code,
+headers, import library and optional backends have been removed from the client.
+The host attaches to the existing HWND on its owner thread independent of the
+wgpu presenter, provides drawable size, and observes SDL3 resize/focus/close
+and input events. Win32 text and virtual-key macro dispatch are deliberately
+retained to preserve AZERTY, accents and existing shortcut semantics.
+The existing gameplay action engine consumes synchronized mouse/keyboard
+snapshots. NumLock is sampled from SDL modifiers. The log markers "SDL3 input
+ready; no DirectInput backend", "SDL3 mouse worker active", "SDL3 keyboard
+active" and "SDL3 pressed key state consumed" confirm selection and use.
+The previous T5C_SDL3, T5C_SDL3_MOUSE and T5C_SDL3_KEYBOARD opt-outs have been
+retired. Use the regular windowed or borderless launcher; old rescue/historical
+launchers can be deleted. Automatic native GDI graphics fallback remains
+available if wgpu fails, without disabling SDL3 input. There are no server changes.
+The caption is T5C - Le Jugement Ultime.
+Next: migrate DirectSound/audio output.
 
 If the target logical height has no loading PCX or character-menu background,
 the client tries alternative installed variants (including 800). Backgrounds are

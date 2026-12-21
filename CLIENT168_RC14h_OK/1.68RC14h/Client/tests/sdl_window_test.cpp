@@ -89,7 +89,8 @@ int main(int argc, char** argv) {
     keyboard.Publish(true, keys, SDL_SCANCODE_COUNT, true);
     std::thread keyConsumer([&] {
         assert(keyboard.Read(bitmap, &numLock) && numLock);
-        assert(down(0xC8) && down(0xCB) && down(0x1D) && down(0x36));
+        assert(down(t5c::platform::KeyUp) && down(t5c::platform::KeyLeft) &&
+            down(t5c::platform::KeyLeftControl) && down(t5c::platform::KeyRightShift));
         assert(down(0xD2) && down(0xD3) && down(0x48) && down(0x4F));
         assert(down(0x1E) && down(0x1C) && !down(0x9C) && !down(0xCD));
     });
@@ -129,35 +130,32 @@ int main(int argc, char** argv) {
     const LONG_PTR original = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
     t5c::platform::SdlWindowBridge host;
 
-    // A missing DLL is safe: the host remains a normal Win32 window.
+    // A missing required DLL must be detected before starting the game.
     if (argc > 1 && std::strcmp(argv[1], "--missing") == 0) {
+        assert(!host.Preflight());
         assert(!host.Attach(hwnd));
+        assert(!t5c::platform::MouseInput().Active() && !t5c::platform::KeyboardInput().Active());
         assert(IsWindow(hwnd) && GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
         DestroyWindow(hwnd);
-        std::puts("SDL3 missing-DLL fallback passed.");
+        std::puts("SDL3 missing required-runtime rejection passed.");
         return 0;
     }
 
-    assert(SetEnvironmentVariableA("T5C_SDL3", "0"));
-    assert(!host.Attach(hwnd));
+    // Preflight must not subclass the HWND or activate game input.
+    assert(host.Preflight());
     assert(GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
-    assert(SetEnvironmentVariableA("T5C_SDL3", nullptr));
-    // Mouse fallback can be selected independently of the SDL window host.
+    assert(!t5c::platform::MouseInput().Active() && !t5c::platform::KeyboardInput().Active());
+    // Historical opt-out variables can still be set by old launchers. They
+    // must not produce an input-less game or revive the removed backend.
+    assert(SetEnvironmentVariableA("T5C_SDL3", "0"));
     assert(SetEnvironmentVariableA("T5C_SDL3_MOUSE", "0"));
-    assert(host.Attach(hwnd) && !t5c::platform::MouseInput().Active());
-    assert(t5c::platform::KeyboardInput().Active());
-    host.Stop();
-    assert(IsWindow(hwnd) && GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
-    assert(SetEnvironmentVariableA("T5C_SDL3_MOUSE", nullptr));
     assert(SetEnvironmentVariableA("T5C_SDL3_KEYBOARD", "0"));
-    assert(host.Attach(hwnd) && t5c::platform::MouseInput().Active());
-    assert(!t5c::platform::KeyboardInput().Active());
-    host.Stop();
-    assert(IsWindow(hwnd) && GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
-    assert(SetEnvironmentVariableA("T5C_SDL3_KEYBOARD", nullptr));
-    assert(host.Attach(hwnd));
+    assert(host.Attach(hwnd) && host.Attach(hwnd));
     assert(t5c::platform::MouseInput().Active());
     assert(t5c::platform::KeyboardInput().Active());
+    assert(SetEnvironmentVariableA("T5C_SDL3", nullptr));
+    assert(SetEnvironmentVariableA("T5C_SDL3_MOUSE", nullptr));
+    assert(SetEnvironmentVariableA("T5C_SDL3_KEYBOARD", nullptr));
     int w = 0, h = 0;
     RECT rect = {};
     assert(GetClientRect(hwnd, &rect));
@@ -219,6 +217,6 @@ int main(int argc, char** argv) {
     assert(IsWindow(hwnd));
     assert(GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == original);
     DestroyWindow(hwnd);
-    std::puts("SDL3 x86 external HWND, sizing, resize/close observation, Win32 message forwarding, opt-out and ordered shutdown passed.");
+    std::puts("SDL3 x86 external HWND, sizing, resize/close observation, Win32 message forwarding, required input and ordered shutdown passed.");
     return 0;
 }

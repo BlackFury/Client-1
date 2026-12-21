@@ -61,9 +61,6 @@
     <ClCompile Include="DirectSocket.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="DirectXInput.CPP">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="Disp.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -458,13 +455,7 @@
     <ClInclude Include="DebugLoggerAPI.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Dinput.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="DirectSocket.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="DirectXInput.H">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Disp.h">
@@ -865,9 +856,6 @@
   </ItemGroup>
   <ItemGroup>
     <Library Include="Lib\Ddraw.lib">
-      <Filter>Lib Files</Filter>
-    </Library>
-    <Library Include="Lib\Dinput.lib">
       <Filter>Lib Files</Filter>
     </Library>
     <Library Include="Lib\Dsound.lib">

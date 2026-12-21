@@ -10,7 +10,9 @@
 #include "App.H"
 #include "Bitmap.h"
 #include "cs.h"
-#include "DirectXInput.h"
+#include "IDirectXDraw.h"
+#include "SdlKeyboardInput.h"
+#include "RenderLaunch.h"
 #include "Disp.h"
 #include <eh.h>
 #include "ExpFltr.h"
@@ -110,7 +112,6 @@ unsigned char key;
 
 unsigned char Direction;
 
-extern LPDIRECTINPUTDEVICE lpDIMouseDevice; // Direct Input Device
 
 char MenuName[100];
 
@@ -253,7 +254,6 @@ extern Bitmap GridBlocking;
 extern char TFC_State;
 
 bool MOUSEINUSE = false;
-DirectXInput KeyBoard;
 
 extern CV2Sprite MouseCursor1;
 //extern CombatCursorVSF MouseCursor2;
@@ -947,7 +947,6 @@ void TFCSocket::MainThread(void) {
         LastState = 0;
         COMM.LongLive();
         MenuThread();
-		KeyBoard.Acquire();
     }
     
     //	sockaddr_in ServerIPaddr;
@@ -974,7 +973,7 @@ void TFCSocket::MainThread(void) {
     
     char *KBuffer = new char [256];
     memset(KBuffer, 0, 256);
-    //	KeyBoard.Release();
+    bool tracedKeyboard = false, tracedKeyPress = false;
     MouseDevice Mouse2;
     
     while (!g_boQuitApp) {
@@ -1234,10 +1233,22 @@ void TFCSocket::MainThread(void) {
 				g_Var.tWaitFPSTime = 1000 / TileSet::GetInstance()->GetFPS(); // DaP ajout
                 
                 bool numLock = false;
-                KeyBoard.KeyBuffer(KBuffer, &numLock);
+                if (t5c::platform::KeyboardInput().Read(KBuffer, &numLock)) {
+                    if (!tracedKeyboard) {
+                        tracedKeyboard = true;
+                        t5c::render::TraceRenderLaunch("keyboard-input", "SDL3 snapshot consumed by legacy gameplay keyboard polling");
+                    }
+                    if (!tracedKeyPress) {
+                        for (int i = 0; i < 256; ++i) if (KBuffer[i]) {
+                            tracedKeyPress = true;
+                            t5c::render::TraceRenderLaunch("keyboard-input", "SDL3 pressed key state consumed by gameplay polling");
+                            break;
+                        }
+                    }
+                }
                 
                 ForceSpell = false;
-                if (KBuffer[DIK_LCONTROL] || KBuffer[DIK_RCONTROL]) {
+                if (KBuffer[t5c::platform::KeyLeftControl] || KBuffer[t5c::platform::KeyRightControl]) {
                     ForceSpell = true;
                 } else {
                 }
@@ -1274,12 +1285,12 @@ void TFCSocket::MainThread(void) {
 
                 ManageAutoMove(KBuffer); // steph activation
                 
-				if (!boKeyProcess && !DoNotMove && Move2 && boIsAnyInterfaceUIBlockingMove == FALSE && (!(KBuffer[DIK_LCONTROL] || KBuffer[DIK_RCONTROL])) && (!(KBuffer[DIK_LSHIFT] || KBuffer[DIK_RSHIFT])))
+				if (!boKeyProcess && !DoNotMove && Move2 && boIsAnyInterfaceUIBlockingMove == FALSE && (!(KBuffer[t5c::platform::KeyLeftControl] || KBuffer[t5c::platform::KeyRightControl])) && (!(KBuffer[t5c::platform::KeyLeftShift] || KBuffer[t5c::platform::KeyRightShift])))
 				{
                     const bool shNLState = !numLock;
 
-					if ((KBuffer[DIK_DOWN] || (shNLState && KBuffer[DIK_NUMPAD2])) &&
-						(KBuffer[DIK_LEFT] || (shNLState && KBuffer[DIK_NUMPAD4]))) {
+					if ((KBuffer[t5c::platform::KeyDown] || (shNLState && KBuffer[t5c::platform::KeyKeypad2])) &&
+						(KBuffer[t5c::platform::KeyLeft] || (shNLState && KBuffer[t5c::platform::KeyKeypad4]))) {
 						pfStopMovement("Move 5");
 						Follow = false;
 						Attack = false;
@@ -1304,8 +1315,8 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(139);
 					}
 
-					if ((KBuffer[DIK_DOWN] || (shNLState && KBuffer[DIK_NUMPAD2])) &&
-						(KBuffer[DIK_RIGHT] || (shNLState && KBuffer[DIK_NUMPAD6]))) {
+					if ((KBuffer[t5c::platform::KeyDown] || (shNLState && KBuffer[t5c::platform::KeyKeypad2])) &&
+						(KBuffer[t5c::platform::KeyRight] || (shNLState && KBuffer[t5c::platform::KeyKeypad6]))) {
 						pfStopMovement("Move 6");
 						Follow = false;
 						Attack = false;
@@ -1329,8 +1340,8 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(140);
 					}
 
-					if ((KBuffer[DIK_UP] || (shNLState && KBuffer[DIK_NUMPAD8])) &&
-						(KBuffer[DIK_LEFT] || (shNLState && KBuffer[DIK_NUMPAD4]))) {
+					if ((KBuffer[t5c::platform::KeyUp] || (shNLState && KBuffer[t5c::platform::KeyKeypad8])) &&
+						(KBuffer[t5c::platform::KeyLeft] || (shNLState && KBuffer[t5c::platform::KeyKeypad4]))) {
 						pfStopMovement("Move 7");
 						Follow = false;
 						Attack = false;
@@ -1356,8 +1367,8 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(141);
 					}
 
-					if ((KBuffer[DIK_UP] || (shNLState && KBuffer[DIK_NUMPAD8])) &&
-						(KBuffer[DIK_RIGHT] || (shNLState && KBuffer[DIK_NUMPAD6]))) {
+					if ((KBuffer[t5c::platform::KeyUp] || (shNLState && KBuffer[t5c::platform::KeyKeypad8])) &&
+						(KBuffer[t5c::platform::KeyRight] || (shNLState && KBuffer[t5c::platform::KeyKeypad6]))) {
 						pfStopMovement("Move 8");
 						Follow = false;
 						Attack = false;
@@ -1383,7 +1394,7 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(142);
 					}
 
-					if (KBuffer[DIK_DOWN] || (shNLState && KBuffer[DIK_NUMPAD2])) {
+					if (KBuffer[t5c::platform::KeyDown] || (shNLState && KBuffer[t5c::platform::KeyKeypad2])) {
 						// Send Mouvement
 						pfStopMovement("Move 9");
 						Follow = false;
@@ -1410,7 +1421,7 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(143);
 					}
 
-					if (KBuffer[DIK_UP] || (shNLState && KBuffer[DIK_NUMPAD8])) {
+					if (KBuffer[t5c::platform::KeyUp] || (shNLState && KBuffer[t5c::platform::KeyKeypad8])) {
 						pfStopMovement("Move 10");
 						Follow = false;
 						Attack = false;
@@ -1436,7 +1447,7 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(144);
 					}
 
-					if (KBuffer[DIK_LEFT] || (shNLState && KBuffer[DIK_NUMPAD4])) {
+					if (KBuffer[t5c::platform::KeyLeft] || (shNLState && KBuffer[t5c::platform::KeyKeypad4])) {
 						pfStopMovement("Move 11");
 						Follow = false;
 						Attack = false;
@@ -1462,7 +1473,7 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(145);
 					}
 
-					if (KBuffer[DIK_RIGHT] || (shNLState && KBuffer[DIK_NUMPAD6])) {
+					if (KBuffer[t5c::platform::KeyRight] || (shNLState && KBuffer[t5c::platform::KeyKeypad6])) {
 						pfStopMovement("Move 12");
 						Follow = false;
 						Attack = false;
@@ -1488,7 +1499,7 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(146);
 					}
 
-					if ((shNLState && KBuffer[DIK_HOME]) || (shNLState && KBuffer[DIK_NUMPAD7])) {
+					if ((shNLState && KBuffer[t5c::platform::KeyHome]) || (shNLState && KBuffer[t5c::platform::KeyKeypad7])) {
 						pfStopMovement("Move 13");
 						Follow = false;
 						Attack = false;
@@ -1513,7 +1524,7 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(147);
 					}
 
-					if ((shNLState && KBuffer[DIK_END]) || (shNLState && KBuffer[DIK_NUMPAD1])) {
+					if ((shNLState && KBuffer[t5c::platform::KeyEnd]) || (shNLState && KBuffer[t5c::platform::KeyKeypad1])) {
 						pfStopMovement("Move 14");
 						Follow = false;
 						Attack = false;
@@ -1538,7 +1549,7 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(148);
 					}
 
-					if ((shNLState && KBuffer[DIK_PRIOR]) || (shNLState && KBuffer[DIK_NUMPAD9])) {
+					if ((shNLState && KBuffer[t5c::platform::KeyPageUp]) || (shNLState && KBuffer[t5c::platform::KeyKeypad9])) {
 						pfStopMovement("Move 15");
 						Follow = false;
 						Attack = false;
@@ -1563,7 +1574,7 @@ void TFCSocket::MainThread(void) {
 						Objects.Unlock(149);
 					}
 
-					if ((shNLState && KBuffer[DIK_NEXT]) || (shNLState && KBuffer[DIK_NUMPAD3])) {
+					if ((shNLState && KBuffer[t5c::platform::KeyPageDown]) || (shNLState && KBuffer[t5c::platform::KeyKeypad3])) {
 						pfStopMovement("Move 16");
 						Follow = false;
 						Attack = false;
@@ -1734,7 +1745,7 @@ void TFCSocket::MenuThread(void)
    MouseDevice Mouse2;
    if (!AskForMenu) 
    {
-      KeyBoard.CreateKeyboard();
+      t5c::render::TraceRenderLaunch("keyboard-input", "SDL3 keyboard active; no DirectInput keyboard device");
       lplpCursor = new CV2Sprite *[19];
       lplpCursor[0] = &MouseCursor1;
       lplpCursor[1] = &MouseCursor2;
@@ -3723,25 +3734,25 @@ void TFCSocket::MenuThread(void)
 
 void ManageAutoMove(char* strKeyInput)
 {
-   if(strKeyInput[DIK_INSERT] && !NMAutoMove) // steph ajout
-	   /* if (strKeyInput[DIK_LCONTROL] && strKeyInput[DIK_LSHIFT] && !NMAutoMove)
+   if(strKeyInput[t5c::platform::KeyInsert] && !NMAutoMove) // steph ajout
+	   /* if (strKeyInput[t5c::platform::KeyLeftControl] && strKeyInput[t5c::platform::KeyLeftShift] && !NMAutoMove)
    {
       NMAutoDir = 0;
-      if(strKeyInput[DIK_DOWN] && strKeyInput[DIK_LEFT])
+      if(strKeyInput[t5c::platform::KeyDown] && strKeyInput[t5c::platform::KeyLeft])
          NMAutoDir = 5;
-      else if(strKeyInput[DIK_DOWN] && strKeyInput[DIK_RIGHT])
+      else if(strKeyInput[t5c::platform::KeyDown] && strKeyInput[t5c::platform::KeyRight])
          NMAutoDir = 6;
-      else if(strKeyInput[DIK_UP] && strKeyInput[DIK_LEFT])
+      else if(strKeyInput[t5c::platform::KeyUp] && strKeyInput[t5c::platform::KeyLeft])
          NMAutoDir = 7;
-      else if(strKeyInput[DIK_UP] && strKeyInput[DIK_RIGHT])
+      else if(strKeyInput[t5c::platform::KeyUp] && strKeyInput[t5c::platform::KeyRight])
          NMAutoDir = 8;
-      else if(strKeyInput[DIK_UP])
+      else if(strKeyInput[t5c::platform::KeyUp])
          NMAutoDir = 1;
-      else if(strKeyInput[DIK_RIGHT])
+      else if(strKeyInput[t5c::platform::KeyRight])
          NMAutoDir = 2;
-      else if(strKeyInput[DIK_DOWN])
+      else if(strKeyInput[t5c::platform::KeyDown])
          NMAutoDir = 3;
-      else if(strKeyInput[DIK_LEFT])
+      else if(strKeyInput[t5c::platform::KeyLeft])
          NMAutoDir = 4;
 
       if(NMAutoDir > 0) */ // steph désactivation
@@ -3754,11 +3765,11 @@ void ManageAutoMove(char* strKeyInput)
    else if(NMAutoMove)
    {
       //verifie si on dois desactiver le automove...
-      /* if(/*strKeyInput[DIK_LCONTROL] ||*/ /*strKeyInput[DIK_NUMPAD5] ||
-         strKeyInput[DIK_F1 ] || strKeyInput[DIK_F2 ] || strKeyInput[DIK_F3 ] || strKeyInput[DIK_F4 ] ||
-         strKeyInput[DIK_F5 ] || strKeyInput[DIK_F6 ] || strKeyInput[DIK_F7 ] || strKeyInput[DIK_F8 ] ||
-         strKeyInput[DIK_F9 ] || strKeyInput[DIK_F10] || strKeyInput[DIK_F11] || strKeyInput[DIK_F12]    ) */ // steph désactivation
-		  if (strKeyInput[DIK_DELETE]) // steph ajout
+      /* if(/*strKeyInput[t5c::platform::KeyLeftControl] ||*/ /*strKeyInput[t5c::platform::KeyKeypad5] ||
+         strKeyInput[t5c::platform::KeyF1 ] || strKeyInput[t5c::platform::KeyF2 ] || strKeyInput[t5c::platform::KeyF3 ] || strKeyInput[t5c::platform::KeyF4 ] ||
+         strKeyInput[t5c::platform::KeyF5 ] || strKeyInput[t5c::platform::KeyF6 ] || strKeyInput[t5c::platform::KeyF7 ] || strKeyInput[t5c::platform::KeyF8 ] ||
+         strKeyInput[t5c::platform::KeyF9 ] || strKeyInput[t5c::platform::KeyF10] || strKeyInput[t5c::platform::KeyF11] || strKeyInput[t5c::platform::KeyF12]    ) */ // steph désactivation
+		  if (strKeyInput[t5c::platform::KeyDelete]) // steph ajout
       {
          NMAutoMove = false;
          NMAutoDir  = 0;
@@ -3766,58 +3777,58 @@ void ManageAutoMove(char* strKeyInput)
       }
       else
       {
-         if(strKeyInput[DIK_DOWN] && strKeyInput[DIK_LEFT])
+         if(strKeyInput[t5c::platform::KeyDown] && strKeyInput[t5c::platform::KeyLeft])
             NMAutoDir = 5;
-         else if(strKeyInput[DIK_DOWN] && strKeyInput[DIK_RIGHT])
+         else if(strKeyInput[t5c::platform::KeyDown] && strKeyInput[t5c::platform::KeyRight])
             NMAutoDir = 6;
-         else if(strKeyInput[DIK_UP] && strKeyInput[DIK_LEFT])
+         else if(strKeyInput[t5c::platform::KeyUp] && strKeyInput[t5c::platform::KeyLeft])
             NMAutoDir = 7;
-         else if(strKeyInput[DIK_UP] && strKeyInput[DIK_RIGHT])
+         else if(strKeyInput[t5c::platform::KeyUp] && strKeyInput[t5c::platform::KeyRight])
             NMAutoDir = 8;
-         else if(strKeyInput[DIK_UP])
+         else if(strKeyInput[t5c::platform::KeyUp])
             NMAutoDir = 1;
-         else if(strKeyInput[DIK_RIGHT])
+         else if(strKeyInput[t5c::platform::KeyRight])
             NMAutoDir = 2;
-         else if(strKeyInput[DIK_DOWN])
+         else if(strKeyInput[t5c::platform::KeyDown])
             NMAutoDir = 3;
-         else if(strKeyInput[DIK_LEFT])
+         else if(strKeyInput[t5c::platform::KeyLeft])
             NMAutoDir = 4;
 
          if(NMAutoDir == 5)
          {
-            strKeyInput[DIK_DOWN] = 1;
-            strKeyInput[DIK_LEFT] = 1;
+            strKeyInput[t5c::platform::KeyDown] = 1;
+            strKeyInput[t5c::platform::KeyLeft] = 1;
          }
          else if(NMAutoDir == 6)
          {
-            strKeyInput[DIK_DOWN] = 1;
-            strKeyInput[DIK_RIGHT] = 1;
+            strKeyInput[t5c::platform::KeyDown] = 1;
+            strKeyInput[t5c::platform::KeyRight] = 1;
          }
          else if(NMAutoDir == 7)
          {
-            strKeyInput[DIK_UP] = 1;
-            strKeyInput[DIK_LEFT] = 1;
+            strKeyInput[t5c::platform::KeyUp] = 1;
+            strKeyInput[t5c::platform::KeyLeft] = 1;
          }
          else if(NMAutoDir == 8)
          {
-            strKeyInput[DIK_UP] = 1;
-            strKeyInput[DIK_RIGHT] = 1;
+            strKeyInput[t5c::platform::KeyUp] = 1;
+            strKeyInput[t5c::platform::KeyRight] = 1;
          }
          else if(NMAutoDir == 1)
          {
-            strKeyInput[DIK_UP] = 1;
+            strKeyInput[t5c::platform::KeyUp] = 1;
          }
          else if(NMAutoDir == 2)
          {
-            strKeyInput[DIK_RIGHT] = 1;
+            strKeyInput[t5c::platform::KeyRight] = 1;
          }
          else if(NMAutoDir == 3)
          {
-            strKeyInput[DIK_DOWN] = 1;
+            strKeyInput[t5c::platform::KeyDown] = 1;
          }
          else if(NMAutoDir == 4)
          {
-            strKeyInput[DIK_LEFT] = 1;
+            strKeyInput[t5c::platform::KeyLeft] = 1;
          }
 
       }

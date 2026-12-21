@@ -317,15 +317,6 @@
       <BrowseInformation Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">true</BrowseInformation>
       <BrowseInformation Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</BrowseInformation>
     </ClCompile>
-    <ClCompile Include="DirectXInput.CPP">
-      <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug Maison|Win32'">Disabled</Optimization>
-      <BasicRuntimeChecks Condition="'$(Configuration)|$(Platform)'=='Debug Maison|Win32'">EnableFastChecks</BasicRuntimeChecks>
-      <BrowseInformation Condition="'$(Configuration)|$(Platform)'=='Debug Maison|Win32'">true</BrowseInformation>
-      <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Disabled</Optimization>
-      <BasicRuntimeChecks Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">EnableFastChecks</BasicRuntimeChecks>
-      <BrowseInformation Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">true</BrowseInformation>
-      <BrowseInformation Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</BrowseInformation>
-    </ClCompile>
     <ClCompile Include="Disp.cpp">
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug Maison|Win32'">Disabled</Optimization>
       <BasicRuntimeChecks Condition="'$(Configuration)|$(Platform)'=='Debug Maison|Win32'">EnableFastChecks</BasicRuntimeChecks>
@@ -1494,9 +1485,7 @@
     <ClInclude Include="Cs.h" />
     <ClInclude Include="database2.h" />
     <ClInclude Include="DebugLoggerAPI.h" />
-    <ClInclude Include="Dinput.h" />
     <ClInclude Include="DirectSocket.h" />
-    <ClInclude Include="DirectXInput.H" />
     <ClInclude Include="Disp.h" />
     <ClInclude Include="encrandom.h" />
     <ClInclude Include="Encrypter.h" />
@@ -1637,7 +1626,6 @@
     <Image Include="newicons.ico" />
   </ItemGroup>
   <ItemGroup>
-    <Library Include="Lib\Dinput.lib" />
     <Library Include="Lib\Dsound.lib" />
     <Library Include="Lib\Dxguid.lib" />
     <Library Include="Lib\Imagehlp.lib" />

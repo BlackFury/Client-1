@@ -178,6 +178,10 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
       // The wgpu path needs only a Win32 HWND and CPU pixels. In particular,
       // it must not create a DirectDraw device, primary surface or clipper.
       ConfigureGameWindow(hwnd);
+      if (!t5c::platform::WindowHost().Attach(hwnd)) {
+          t5c::render::TraceRenderLaunch("sdl3", "required SDL3 game input failed; refusing to enter game");
+          return E_ABORT;
+      }
       OldScreenX = GetSystemMetrics(SM_CXSCREEN);
       OldScreenY = GetSystemMetrics(SM_CYSCREEN);
       HDC desktop = ::GetDC(NULL);

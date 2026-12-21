@@ -25,18 +25,27 @@ public:
     SdlWindowBridge(const SdlWindowBridge&) = delete;
     SdlWindowBridge& operator=(const SdlWindowBridge&) = delete;
 
-    bool Attach(HWND hwnd) {
-        if (window_) return hwnd == hwnd_ && OnOwnerThread();
-        if (t5c::render::EnvEquals("T5C_SDL3", "0")) {
-            Log("disabled by T5C_SDL3=0; keeping Win32 window host");
+    // Called before the launcher connects. Load only; SDL_Init and all
+    // window operations still happen on the owner thread after sizing.
+    bool Preflight() {
+        if (owner_ && !OnOwnerThread()) return false;
+        owner_ = GetCurrentThreadId();
+        if (!Load()) {
+            Log("required SDL3.dll unavailable or incompatible");
+            Stop();
             return false;
         }
+        return true;
+    }
+
+    bool Attach(HWND hwnd) {
+        if (window_) return hwnd == hwnd_ && OnOwnerThread() &&
+            MouseInput().Active() && KeyboardInput().Active();
         if (!hwnd || GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId()) {
             Log("window must be attached on its owner thread");
             return false;
         }
-        owner_ = GetCurrentThreadId();
-        if (!Load()) { Log("SDL3.dll unavailable; keeping Win32 window host"); return false; }
+        if (!Preflight()) return false;
         // SDL must not dispatch the client's Win32 queue, grab the cursor, or
         // interfere with the established Win32 character and shortcut handling.
         if (!setHint_(SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP, "0", SDL_HINT_OVERRIDE) ||
@@ -73,7 +82,7 @@ public:
         HWND returned = static_cast<HWND>(getPointer_(windowProperties_(window_),
             SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
         if (returned != hwnd_) {
-            Log("SDL returned a different HWND; keeping Win32 window host");
+            Log("SDL returned a different HWND; startup refused");
             Stop();
             return false;
         }
@@ -90,23 +99,17 @@ public:
         sprintf_s(msg, sizeof(msg), "SDL3 %d attached to existing HWND; drawable %dx%d; Win32 dispatch retained",
             version_(), w, h);
         Log(msg);
-        if (!t5c::render::EnvEquals("T5C_SDL3_MOUSE", "0") &&
-            Resolve(globalMouse_, "SDL_GetGlobalMouseState")) {
-            MouseInput().Start(GetSystemMetrics(SM_SWAPBUTTON) != 0);
-            Log("SDL3 mouse input available; owner-thread event and global-state sampling");
-        } else {
-            Log("SDL3 mouse disabled or unavailable; retaining legacy DirectInput mouse");
-        }
-        // Resolve optional keyboard entry points independently of the mouse.
         int keyCount = 0;
-        if (!t5c::render::EnvEquals("T5C_SDL3_KEYBOARD", "0") &&
-            Resolve(keyboard_, "SDL_GetKeyboardState") && Resolve(mods_, "SDL_GetModState") &&
-            keyboard_(&keyCount) && keyCount >= SDL_SCANCODE_COUNT) {
-            KeyboardInput().Start();
-            Log("SDL3 keyboard polling available; Win32 text and virtual-key shortcuts retained");
-        } else {
-            Log("SDL3 keyboard disabled or unavailable; retaining legacy DirectInput keyboard");
+        if (!keyboard_(&keyCount) || keyCount < SDL_SCANCODE_COUNT) {
+            LogError("required keyboard state unavailable");
+            Stop();
+            return false;
         }
+        MouseInput().Start(GetSystemMetrics(SM_SWAPBUTTON) != 0);
+        KeyboardInput().Start();
+        Log("SDL3 mouse input available; owner-thread event and global-state sampling");
+        Log("SDL3 keyboard polling available; Win32 text and virtual-key shortcuts retained");
+        Log("SDL3 input ready; no DirectInput backend");
         return true;
     }
 
@@ -226,7 +229,7 @@ private:
     static void Log(const char* msg) { t5c::render::TraceRenderLaunch("sdl3", msg); }
     void LogError(const char* stage) const {
         char msg[320] = {};
-        sprintf_s(msg, sizeof(msg), "%s: %.240s; Win32 fallback", stage,
+        sprintf_s(msg, sizeof(msg), "%s: %.240s; SDL3 input required", stage,
             error_ ? error_() : "unknown SDL error");
         Log(msg);
     }
@@ -264,7 +267,10 @@ private:
             Resolve(destroyWindow_, "SDL_DestroyWindow") &&
             Resolve(poll_, "SDL_PollEvent") &&
             Resolve(error_, "SDL_GetError") &&
-            Resolve(version_, "SDL_GetVersion");
+            Resolve(version_, "SDL_GetVersion") &&
+            Resolve(globalMouse_, "SDL_GetGlobalMouseState") &&
+            Resolve(keyboard_, "SDL_GetKeyboardState") &&
+            Resolve(mods_, "SDL_GetModState");
         if (!ok || version_() < SDL_VERSIONNUM(3, 2, 0) || version_() >= SDL_VERSIONNUM(4, 0, 0)) {
             FreeLibrary(dll_);
             dll_ = nullptr;

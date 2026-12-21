@@ -8,7 +8,6 @@
 #include "mmsystem.h"
 #include "SystemInfo.h"
 #include <process.h>
-#include "DirectXInput.h"
 #include "old.h"
 #include <eh.h>
 #include "ExpFltr.h"
@@ -173,52 +172,16 @@ void MouseDevice::GetStatus
 
 //extern int Tabbing;//BLBLB 26 mars 2009 désactivé ce truc outdated.
 
-LPDIRECTINPUTDEVICE lpDIMouseDevice = NULL; // Direct Input Device
 
 extern BOOL inAttack;
 
 UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 	g_App.StartThread(APP_MOUSE_THREAD);
 	
-   const bool sdlMouse = t5c::platform::MouseInput().Active();
    const bool inverseMouse = GetSystemMetrics(SM_SWAPBUTTON) != 0;
-   LPDIRECTINPUT lpdi = NULL;
-   DIMOUSESTATE Status = {};
    BYTE buttonStatus[4] = {0,0,0,0};
    long lastZButton = 0;
-
-   // The optional historical mouse owns its own DirectInput interface.
-   // It must not create or depend on a keyboard when SDL keyboard is active.
-   if (!sdlMouse) {
-       HRESULT hr = DirectInputCreate(siGethInstance(), DIRECTINPUT_VERSION, &lpdi, NULL);
-       if (SUCCEEDED(hr) && lpdi) {
-           hr = lpdi->CreateDevice(GUID_SysMouse, &lpDIMouseDevice, NULL);
-           if (SUCCEEDED(hr)) hr = lpdi->GetDeviceStatus(GUID_SysMouse);
-           if (SUCCEEDED(hr)) hr = lpDIMouseDevice->SetDataFormat(&c_dfDIMouse);
-           if (SUCCEEDED(hr)) hr = lpDIMouseDevice->SetCooperativeLevel(siGethWnd(),
-               DISCL_BACKGROUND | DISCL_NONEXCLUSIVE);
-           if (SUCCEEDED(hr)) {
-               lpDIMouseDevice->Acquire(); // focus can be acquired on demand
-               lpDIMouseDevice->GetDeviceState(sizeof(Status), &Status);
-               lastZButton = Status.lZ;
-           }
-       } else if (SUCCEEDED(hr)) {
-           hr = E_FAIL;
-       }
-       if (FAILED(hr)) {
-           if (lpDIMouseDevice) { lpDIMouseDevice->Release(); lpDIMouseDevice = NULL; }
-           if (lpdi) lpdi->Release();
-           char Temp[100] = {};
-           sprintf(Temp, g_LocalString[155], 2, hr);
-           g_App.SetError(1, Temp);
-           g_App.Close(Temp);
-           g_App.ExitThread(APP_MOUSE_THREAD);
-           return 1;
-       }
-       t5c::render::TraceRenderLaunch("mouse-input", "legacy DirectInput mouse active");
-   } else {
-       t5c::render::TraceRenderLaunch("mouse-input", "SDL3 mouse worker active; no DirectInput mouse device");
-   }
+   t5c::render::TraceRenderLaunch("mouse-input", "SDL3 mouse worker active; no DirectInput mouse device");
    bool tracedSdlSample = false;
 
     DWORD lastDragTime = 0;
@@ -233,23 +196,19 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 	  POINT pos = {};
 	  RECT poswin = {};
 	  if (!GetWindowRect(siGethWnd(), &poswin)) continue;
-	  bool InScreen = true;
-	  if (sdlMouse) {
-	      t5c::platform::MouseSnapshot snapshot;
-	      if (!t5c::platform::MouseInput().Read(snapshot)) continue;
-	      if (!tracedSdlSample) {
-	          tracedSdlSample = true;
-	          t5c::render::TraceRenderLaunch("mouse-input", "SDL3 snapshot consumed by legacy movement/UI worker");
-	      }
-	      pos.x = snapshot.x;
-	      pos.y = snapshot.y;
-	      InScreen = snapshot.focused;
-	      for (int i = 0; i < 4; ++i)
-	          Status.rgbButtons[i] = (snapshot.buttons & (1u << i)) ? 0x80 : 0;
-	      Status.lZ = snapshot.wheel * 120;
-	  } else if (!GetCursorPos(&pos)) {
-	      continue;
-	  }
+      t5c::platform::MouseSnapshot snapshot;
+      if (!t5c::platform::MouseInput().Read(snapshot)) continue;
+      if (!tracedSdlSample) {
+          tracedSdlSample = true;
+          t5c::render::TraceRenderLaunch("mouse-input", "SDL3 snapshot consumed by legacy movement/UI worker");
+      }
+      pos.x = snapshot.x;
+      pos.y = snapshot.y;
+      bool InScreen = snapshot.focused;
+      BYTE buttons[4] = {};
+      for (int i = 0; i < 4; ++i)
+          buttons[i] = (snapshot.buttons & (1u << i)) ? 0x80 : 0;
+      const long wheelDelta = snapshot.wheel * 120;
 
 	  if (Custom.gWindowed)
 	  {
@@ -272,11 +231,6 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 	  
 
 		if (InScreen) {
-		    // DIMOUSESTATE
-            if (!sdlMouse) {
-                if (FAILED(lpDIMouseDevice->GetDeviceState(sizeof(Status), &Status))) continue;
-            }
-                               
             int i;
 			POINT p={0,0};
 			if (!ClientToScreen(siGethWnd(), &p)) continue;
@@ -288,19 +242,15 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 			MouseDevice::xPos=(int)((float)(pos.x-p.x) * (float)((float)g_Global.GetScreenW()/(float)clientRect.right));//att jreflechi sur le calcule a faire
 			MouseDevice::yPos=(int)((float)(pos.y-p.y) * (float)((float)g_Global.GetScreenH()/(float)clientRect.bottom));// test et dit moi si ca marche , sinon quels sont les changement
 
-            if (MouseDevice::xPos /*+ Status.lX*/ > g_Global.GetScreenW())
+            if (MouseDevice::xPos > g_Global.GetScreenW())
 			    MouseDevice::xPos = g_Global.GetScreenW();
-		    else if (MouseDevice::xPos /*+ Status.lX*/ < 0)
+		    else if (MouseDevice::xPos < 0)
 			    MouseDevice::xPos = 0;
-		   /* else
-			    MouseDevice::xPos += (Status.lX / Tabbing);*/
 
-		    if (MouseDevice::yPos /*+ Status.lY*/ > g_Global.GetScreenH())
+		    if (MouseDevice::yPos > g_Global.GetScreenH())
 			    MouseDevice::yPos = g_Global.GetScreenH();
-		    else if (MouseDevice::yPos /*+ Status.lY*/ < 0)
+		    else if (MouseDevice::yPos < 0)
 			    MouseDevice::yPos = 0;
-		    /*else
-			    MouseDevice::yPos += (Status.lY / Tabbing);*/
             
           
             RootBoxUI *rootBox = RootBoxUI::GetInstance();
@@ -308,9 +258,9 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
             UIMouseEvent *mouse = UIMouseEvent::GetInstance();
 
             // If the state of the left button changed.
-            if( buttonStatus[ 0 ] != Status.rgbButtons[ 0 ] ){
+            if( buttonStatus[ 0 ] != buttons[ 0 ] ){
                 // Mouse was pushed down.
-                if( Status.rgbButtons[ 0 ] != 0 ){
+                if( buttons[ 0 ] != 0 ){
                     LOG << "Left mouse down at " << MouseDevice::xPos << ", " << MouseDevice::yPos;
                     //boUIMouseControl = rootBox->LeftMouseDown( MousePos( MouseDevice::xPos, MouseDevice::yPos ) );
                     if( inverseMouse ){
@@ -330,13 +280,13 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
                     }
                 }
 
-                buttonStatus[ 0 ] = Status.rgbButtons[ 0 ];
+                buttonStatus[ 0 ] = buttons[ 0 ];
             }else
 
             // If the state of the left button changed.
-            if( buttonStatus[ 1 ] != Status.rgbButtons[ 1 ] ){
+            if( buttonStatus[ 1 ] != buttons[ 1 ] ){
                 // Mouse was pushed down.
-                if( Status.rgbButtons[ 1 ] != 0 ){
+                if( buttons[ 1 ] != 0 ){
                     LOG << "Right mouse down at " << MouseDevice::xPos << ", " << MouseDevice::yPos;
                     //boUIMouseControl = rootBox->RightMouseDown( MousePos( MouseDevice::xPos, MouseDevice::yPos ) );
                     if( inverseMouse ){
@@ -356,17 +306,17 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
                     }
                 }
 
-                buttonStatus[ 1 ] = Status.rgbButtons[ 1 ];
+                buttonStatus[ 1 ] = buttons[ 1 ];
             }else
 
             // If the state of the Z axis changed (Wheel change).
-            if( sdlMouse ? Status.lZ != 0 : lastZButton != Status.lZ ){
+            if( wheelDelta != 0 ){
 
                 LOG.Lock();
-                LOG << "\r\nMouse wheel movement, pos: " << (int)Status.lZ << " prior pos: " << (int)lastZButton;
+                LOG << "\r\nMouse wheel movement, pos: " << (int)wheelDelta << " prior pos: " << (int)lastZButton;
                 LOG.Unlock();
 
-                int delta = -Status.lZ / 120;//( lastZButton - Status.lZ ) / 120;
+                int delta = -wheelDelta / 120;//( lastZButton - wheelDelta ) / 120;
                 
                 // If wheel went up.
                 if( delta > 0 ){
@@ -390,7 +340,7 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
                     }
                 }
                 // Reset last Z button.
-                lastZButton = Status.lZ;
+                lastZButton = wheelDelta;
                 if(lastZButton > 0 )
                    g_Global.SetlastScrollStatus(1);
                 else if(lastZButton < 0 )
@@ -403,7 +353,7 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
             }
 
             for ( i = 0; i < 4; i++) {
-			    if (Status.rgbButtons[i]) {
+			    if (buttons[i]) {
                 if (MouseDevice::Buttons[i] == DM_UP) {
                    MouseDevice::xClick[i] = MouseDevice::xPos;
                    MouseDevice::yClick[i] = MouseDevice::yPos;
@@ -440,13 +390,6 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 		}
    } while (!g_boQuitApp);
 
-   if (lpDIMouseDevice) {
-       LPDIRECTINPUTDEVICE device = lpDIMouseDevice;
-       lpDIMouseDevice = NULL;
-       device->Unacquire();
-       device->Release();
-   }
-   if (lpdi) lpdi->Release();
 
 	g_App.ExitThread(APP_MOUSE_THREAD);
 	_endthreadex(1);

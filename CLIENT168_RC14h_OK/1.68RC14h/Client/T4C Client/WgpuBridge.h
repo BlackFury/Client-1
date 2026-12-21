@@ -156,21 +156,17 @@ public:
         }
         int drawableW = 0, drawableH = 0;
         auto& host = t5c::platform::WindowHost();
-        const bool sdlSize = host.Attach(hwnd) && host.DrawableSize(hwnd, drawableW, drawableH);
-        if (!sdlSize) {
-            RECT rect = {};
-            if (!GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0) {
-                Log("using native GDI fallback: window unavailable");
-                return;
-            }
-            drawableW = rect.right;
-            drawableH = rect.bottom;
+        // The game initializes the SDL3 input host independently of the
+        // choice of presenter. Failure to create wgpu never disables input.
+        if (!host.DrawableSize(hwnd, drawableW, drawableH)) {
+            Log("using native GDI fallback: window drawable unavailable");
+            return;
         }
         if (!Load()) {
             Log("using native GDI fallback: presenter DLL unavailable");
             return;
         }
-        Log(sdlSize ? "initial wgpu drawable size supplied by SDL3" : "initial wgpu drawable size supplied by Win32");
+        Log("initial wgpu drawable size supplied by SDL3");
         hwnd_ = hwnd;
         presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
             static_cast<unsigned>(drawableW), static_cast<unsigned>(drawableH));

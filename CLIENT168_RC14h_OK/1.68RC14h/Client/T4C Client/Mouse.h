@@ -1,7 +1,7 @@
 #ifndef MOUSEDEVICE_H
 #define MOUSEDEVICE_H
 
-#include "dinput.h"
+#include <windows.h>
 #include "V2Sprite.h"
 
 UINT WINAPI QueryMouseEventThread(LPVOID pParam);

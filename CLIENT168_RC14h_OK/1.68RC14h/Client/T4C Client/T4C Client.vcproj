@@ -469,37 +469,6 @@
 				</FileConfiguration>
 			</File>
 			<File
-				RelativePath="DirectXInput.CPP">
-				<FileConfiguration
-					Name="Release|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						AdditionalIncludeDirectories=""
-						PreprocessorDefinitions=""
-						BrowseInformation="1"/>
-				</FileConfiguration>
-				<FileConfiguration
-					Name="Debug Maison|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						Optimization="0"
-						AdditionalIncludeDirectories=""
-						PreprocessorDefinitions=""
-						BasicRuntimeChecks="3"
-						BrowseInformation="1"/>
-				</FileConfiguration>
-				<FileConfiguration
-					Name="Debug|Win32">
-					<Tool
-						Name="VCCLCompilerTool"
-						Optimization="0"
-						AdditionalIncludeDirectories=""
-						PreprocessorDefinitions=""
-						BasicRuntimeChecks="3"
-						BrowseInformation="1"/>
-				</FileConfiguration>
-			</File>
-			<File
 				RelativePath="Disp.cpp">
 				<FileConfiguration
 					Name="Release|Win32">
@@ -3906,13 +3875,7 @@
 				RelativePath="DebugLoggerAPI.h">
 			</File>
 			<File
-				RelativePath="Dinput.h">
-			</File>
-			<File
 				RelativePath="DirectSocket.h">
-			</File>
-			<File
-				RelativePath="DirectXInput.H">
 			</File>
 			<File
 				RelativePath="Disp.h">
@@ -4323,9 +4286,6 @@
 			Filter="lib">
 			<File
 				RelativePath="Lib\Ddraw.lib">
-			</File>
-			<File
-				RelativePath="Lib\Dinput.lib">
 			</File>
 			<File
 				RelativePath="Lib\Dsound.lib">
