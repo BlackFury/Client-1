@@ -91,7 +91,7 @@ jobs:
           call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
           if errorlevel 1 exit /b 1
           cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
-          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\zlib_rust_test.cpp /Fe:"%RUNNER_TEMP%\t5c-zlib-rust-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" "T4C Client\Zlib\zlib.lib" gdi32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\zlib_rust_test.cpp /Fe:"%RUNNER_TEMP%\t5c-zlib-rust-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" "T4C Client\Zlib\zlib.lib" gdi32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib /link /NODEFAULTLIB:LIBC.lib /NODEFAULTLIB:LIBCP.lib
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-zlib-rust-test.exe"
           if errorlevel 1 exit /b 1
