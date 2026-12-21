@@ -4,6 +4,8 @@
 #include "RustSpriteNck.h"
 #include "RustNckDraw.h"
 #include "NativeRgb565Surface.h"
+#include "SpriteSurfaceContour.h"
+#include <thread>
 #include <cassert>
 #include <cstdio>
 
@@ -270,6 +272,70 @@ int main() {
     assert(row[10] == 0xf800 && row[9] == 0x07e0 && row[8] == 0x001f);
     assert(SUCCEEDED(other->Unlock(locked.lpSurface)));
     std::puts("Native Rust surfaces -> C++ lock adapter -> Rust NCK normal/mirror passed.");
+    // Regression: the mirrored outline used to lock its temporary surface
+    // but unlock the original sprite, permanently retaining the global mutex.
+    {
+        ScopedSpriteSurfaceLock input(surface);
+        assert(SUCCEEDED(input.Result()));
+        WORD* pixels = static_cast<WORD*>(input.Desc().lpSurface);
+        for (DWORD x = 0; x < desc.dwWidth; ++x) pixels[x] = 0;
+        pixels[1] = 0x07e0;
+        pixels[2] = 0x001f;
+        pixels[3] = 0x1234;
+    }
+    const RECT contour = {0, 0, 19, 1};
+    DDBLTFX mirror = {};
+    mirror.dwSize = sizeof(mirror);
+    mirror.dwDDFX = DDBLTFX_MIRRORLEFTRIGHT;
+    DDBLTFX fill = {};
+    fill.dwSize = sizeof(fill);
+    fill.dwFillColor = 0x55aa;
+    for (int i = 0; i < 64; ++i) {
+        Surface* temporary = nullptr;
+        assert(SUCCEEDED(NativeRgb565Surface::Create(desc, &temporary, nullptr)));
+        assert(SUCCEEDED(temporary->Blt(nullptr, surface, nullptr, DDBLT_WAIT | DDBLT_DDFX, &mirror)));
+        assert(SUCCEEDED(other->Blt(nullptr, nullptr, nullptr, DDBLT_WAIT | DDBLT_COLORFILL, &fill)));
+        assert(SUCCEEDED(DrawLockedSpriteContourRgb565(temporary, other, contour, contour,
+            0, 0xffff, SpriteContourMode::CopyAndOutline)));
+        assert(t5c::diagnostics::Read(t5c::diagnostics::State().surfaceBorrows) == 0);
+        {
+            ScopedSpriteSurfaceLock output(other);
+            assert(SUCCEEDED(output.Result()));
+            const WORD* pixels = static_cast<const WORD*>(output.Desc().lpSurface);
+            assert(pixels[13] == 0x55aa && pixels[14] == 0xffff && pixels[15] == 0x1234 &&
+                pixels[16] == 0x001f && pixels[17] == 0x07e0 && pixels[18] == 0xffff);
+        }
+        // A failed second lock (already borrowed destination) must release
+        // the first lock without releasing the caller's existing borrow.
+        {
+            ScopedSpriteSurfaceLock held(other);
+            assert(SUCCEEDED(held.Result()));
+            assert(DrawLockedSpriteContourRgb565(temporary, other, contour, contour,
+                0, 0xffff, SpriteContourMode::OutlineOnly) == DDERR_SURFACEBUSY);
+            assert(t5c::diagnostics::Read(t5c::diagnostics::State().surfaceBorrows) == 1);
+        }
+        RECT invalid = {-1, 0, 18, 1};
+        assert(DrawLockedSpriteContourRgb565(temporary, other, contour, invalid,
+            0, 0xffff, SpriteContourMode::CopyAndOutline) == DDERR_INVALIDRECT);
+        assert(t5c::diagnostics::Read(t5c::diagnostics::State().surfaceBorrows) == 0);
+        assert(temporary->Release() == 0);
+        // Verify the global mutex is free from a different thread, even after
+        // destroying the mirrored temporary. Nonwaiting Lock avoids test hangs.
+        bool acquired = false;
+        std::thread worker([&] {
+            ScopedSpriteSurfaceLock next(other, 0);
+            acquired = SUCCEEDED(next.Result());
+        });
+        worker.join();
+        assert(acquired);
+    }
+    assert(SUCCEEDED(DrawLockedSpriteContourRgb565(surface, other, contour, contour,
+        0, 0xffff, SpriteContourMode::OutlineOnly)));
+    assert(SUCCEEDED(DrawLockedSpriteContourRgb565(surface, other, contour, contour,
+        0, 0, SpriteContourMode::EraseKey)));
+    assert(t5c::diagnostics::Read(t5c::diagnostics::State().surfaceBorrows) == 0);
+    std::puts("Mirrored sprite contour: 64 cycles, failed second lock, invalid rectangle and cross-thread acquisition passed.");
+
     other->Release();
     surface->Release();
     std::puts("Native RGB565 offscreen allocation, lock/unlock and blit passed.");

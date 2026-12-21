@@ -3,6 +3,7 @@
 #include "RustSpriteBlend.h"
 #include "RustSpriteGlow.h"
 #include "RustNckDraw.h"
+#include "SpriteSurfaceContour.h"
 #pragma warning( disable : 4786 )
 #include "V2Sprite.h"
 #include "WarningBox.h"
@@ -1047,56 +1048,10 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                //////////////////////////
                if(glowDrawn && boOutline)
                {
-                  DDSURFACEDESC ddsd;
-                  DDSURFACEDESC ddsd2;
-                  memset(&ddsd, 0, sizeof(DDSURFACEDESC));
-                  ddsd.dwSize = sizeof(DDSURFACEDESC);
-                  memset(&ddsd2, 0, sizeof(DDSURFACEDESC));
-                  ddsd2.dwSize = sizeof(DDSURFACEDESC);
-               
-                  DDCOLORKEY ddColorKey;
-                  lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-               
-                  if( ToBlit->IsLost() == DD_OK )
-                  {
-                     lpNewSurface->Lock(NULL, &ddsd, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-                     ToBlit->Lock(NULL, &ddsd2, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-                  
-                     USHORT *p = (USHORT *)ddsd.lpSurface  + sourceRect.top * (ddsd.lPitch>>1);
-                     USHORT *q = (USHORT *)ddsd2.lpSurface + (destRect.top   * (ddsd2.lPitch>>1))+destRect.left;
-                     int i, j, d;
-                     for (j = sourceRect.top; j < sourceRect.bottom; j++) 
-                     {
-                        int dwStat = 0;
-                        for (i = sourceRect.left,d=0 ; i < sourceRect.right; i++,d++) 
-                        {
-                           if(i < sourceRect.right-2)
-                           {
-                              if(p[i+1] !=ddColorKey.dwColorSpaceLowValue  && p[i+2] !=ddColorKey.dwColorSpaceLowValue && dwStat == 0)
-                              {
-                                 q[d] = (WORD)FX->dwOutlineColor;
-                                 dwStat = 1;
-                              }
-                              else if(p[i] ==ddColorKey.dwColorSpaceLowValue && dwStat == 1)
-                              {
-                                 q[d] = (WORD)FX->dwOutlineColor;
-                                 dwStat = 0;
-                              }
-                           }
-                           else if(dwStat==1)
-                           {
-                              q[d+1] = (WORD)FX->dwOutlineColor;
-                              dwStat = 0;
-                           }
-                        
-                        }
-                        p += ddsd.lPitch>>1;
-                        q += ddsd2.lPitch>>1; 
-                     }
-                  
-                     lpNewSurface->Unlock(ddsd.lpSurface);
-                     ToBlit->Unlock(ddsd2.lpSurface);
-                  }
+                  DDCOLORKEY ddColorKey = {65535,65535};
+                  lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey);
+                  t5c::render::DrawLockedSpriteContourRgb565(lpNewSurface, ToBlit, sourceRect, destRect,
+                     ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::OutlineOnly);
                }
                //////////////////////////
                lpNewSurface2->Release();
@@ -1106,60 +1061,10 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
          {
             if(boOutline)
             {
-               DDSURFACEDESC ddsd;
-               DDSURFACEDESC ddsd2;
-               memset(&ddsd, 0, sizeof(DDSURFACEDESC));
-               ddsd.dwSize = sizeof(DDSURFACEDESC);
-               memset(&ddsd2, 0, sizeof(DDSURFACEDESC));
-               ddsd2.dwSize = sizeof(DDSURFACEDESC);
-            
-               DDCOLORKEY ddColorKey;
-               lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-
-               if( ToBlit->IsLost() == DD_OK )
-               {
-                  lpNewSurface->Lock(NULL, &ddsd, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-                  ToBlit->Lock(NULL, &ddsd2, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-               
-                  USHORT *p = (USHORT *)ddsd.lpSurface  + sourceRect.top * (ddsd.lPitch>>1);
-                  USHORT *q = (USHORT *)ddsd2.lpSurface + (destRect.top   * (ddsd2.lPitch>>1))+destRect.left;
-                  int i, j, d;
-                  for (j = sourceRect.top; j < sourceRect.bottom; j++) 
-                  {
-                     int dwStat = 0;
-                     for (i = sourceRect.left,d=0 ; i < sourceRect.right; i++,d++) 
-                     {
-                        if(p[i] != ddColorKey.dwColorSpaceLowValue)
-                        {
-                           q[d] = p[i];
-                        }
-                        if(i < sourceRect.right-2)
-                        {
-                           if(p[i+1] !=ddColorKey.dwColorSpaceLowValue  && p[i+2] !=ddColorKey.dwColorSpaceLowValue && dwStat == 0)
-                           {
-                              q[d] = (WORD)FX->dwOutlineColor;
-                              dwStat = 1;
-                           }
-                           else if(p[i] ==ddColorKey.dwColorSpaceLowValue && dwStat == 1)
-                           {
-                              q[d] = (WORD)FX->dwOutlineColor;
-                              dwStat = 0;
-                           }
-                        }
-                        else if(dwStat==1)
-                        {
-                           q[d+1] = (WORD)FX->dwOutlineColor;
-                           dwStat = 0;
-                        }
-
-                     }
-                     p += ddsd.lPitch>>1;
-                     q += ddsd2.lPitch>>1; 
-                  }
-               
-                  lpSpriteSurface->Unlock(ddsd.lpSurface);
-                  ToBlit->Unlock(ddsd2.lpSurface);
-               }
+               DDCOLORKEY ddColorKey = {65535,65535};
+               lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey);
+               t5c::render::DrawLockedSpriteContourRgb565(lpNewSurface, ToBlit, sourceRect, destRect,
+                  ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::CopyAndOutline);
             }
             else
                ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &sourceRect, DDBLTFAST_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLTFAST_SRCCOLORKEY : NULL));
@@ -1374,56 +1279,10 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
 
                      if(glowDrawn && boOutline)
                      {
-                        DDSURFACEDESC ddsd;
-                        DDSURFACEDESC ddsd2;
-                        memset(&ddsd, 0, sizeof(DDSURFACEDESC));
-                        ddsd.dwSize = sizeof(DDSURFACEDESC);
-                        memset(&ddsd2, 0, sizeof(DDSURFACEDESC));
-                        ddsd2.dwSize = sizeof(DDSURFACEDESC);
-                  
-                        DDCOLORKEY ddColorKey;
-                        lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-
-                        if( ToBlit->IsLost() == DD_OK )
-                        {
-                           lpSpriteSurface->Lock(NULL, &ddsd, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-                           ToBlit->Lock(NULL, &ddsd2, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-                     
-                           USHORT *p = (USHORT *)ddsd.lpSurface  + sourceRect.top * (ddsd.lPitch>>1);
-                           USHORT *q = (USHORT *)ddsd2.lpSurface + (destRect.top   * (ddsd2.lPitch>>1))+destRect.left;
-                           int i, j, d;
-                           for (j = sourceRect.top; j < sourceRect.bottom; j++) 
-                           {
-                              int dwStat = 0;
-                              for (i = sourceRect.left,d=0 ; i < sourceRect.right; i++,d++) 
-                              {
-                                 if(i < sourceRect.right-2)
-                                 {
-                                    if(p[i+1] !=ddColorKey.dwColorSpaceLowValue  && p[i+2] !=ddColorKey.dwColorSpaceLowValue && dwStat == 0)
-                                    {
-                                       q[d] = (WORD)FX->dwOutlineColor;
-                                       dwStat = 1;
-                                    }
-                                    else if(p[i] ==ddColorKey.dwColorSpaceLowValue && dwStat == 1)
-                                    {
-                                       q[d] = (WORD)FX->dwOutlineColor;
-                                       dwStat = 0;
-                                    }
-                                 }
-                                 else if(dwStat==1)
-                                 {
-                                    q[d+1] = (WORD)FX->dwOutlineColor;
-                                    dwStat = 0;
-                                 }
-
-                              }
-                              p += ddsd.lPitch>>1;
-                              q += ddsd2.lPitch>>1; 
-                           }
-                     
-                           lpSpriteSurface->Unlock(ddsd.lpSurface);
-                           ToBlit->Unlock(ddsd2.lpSurface);
-                        }
+                        DDCOLORKEY ddColorKey = {65535,65535};
+                        lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey);
+                        t5c::render::DrawLockedSpriteContourRgb565(lpSpriteSurface, ToBlit, sourceRect, destRect,
+                           ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::OutlineOnly);
                      }
                      lpNewSurface->Release();
                   }
@@ -1464,99 +1323,19 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                }
                else if(wTransOption == 8)
                {
-                  DDSURFACEDESC ddsd;
-                  DDSURFACEDESC ddsd2;
-                  memset(&ddsd, 0, sizeof(DDSURFACEDESC));
-                  ddsd.dwSize = sizeof(DDSURFACEDESC);
-                  memset(&ddsd2, 0, sizeof(DDSURFACEDESC));
-                  ddsd2.dwSize = sizeof(DDSURFACEDESC);
-                  
-                  DDCOLORKEY ddColorKey;
-                  lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-                  
-                  if( ToBlit->IsLost() == DD_OK )
-                  {
-                     lpSpriteSurface->Lock(NULL, &ddsd, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-                     ToBlit->Lock(NULL, &ddsd2, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-                     
-                     USHORT *p = (USHORT *)ddsd.lpSurface  + sourceRect.top * (ddsd.lPitch>>1);
-                     USHORT *q = (USHORT *)ddsd2.lpSurface + (destRect.top   * (ddsd2.lPitch>>1))+destRect.left;
-                     int i, j, d;
-                     for (j = sourceRect.top; j < sourceRect.bottom; j++) 
-                     {
-                        for (i = sourceRect.left,d=0 ; i < sourceRect.right; i++,d++) 
-                        {
-                           if(p[i] == ddColorKey.dwColorSpaceLowValue)
-                           {
-                              q[d] = 0x0000;
-                           }
-                        }
-                        p += ddsd.lPitch>>1;
-                        q += ddsd2.lPitch>>1; 
-                     }
-                     
-                     lpSpriteSurface->Unlock(ddsd.lpSurface);
-                     ToBlit->Unlock(ddsd2.lpSurface);
-                  }
+                  DDCOLORKEY ddColorKey = {65535,65535};
+                  lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey);
+                  t5c::render::DrawLockedSpriteContourRgb565(lpSpriteSurface, ToBlit, sourceRect, destRect,
+                     ddColorKey.dwColorSpaceLowValue, 0, t5c::render::SpriteContourMode::EraseKey);
                }
                else  
                {
                   if(boOutline)
                   {
-                     DDSURFACEDESC ddsd;
-                     DDSURFACEDESC ddsd2;
-                     memset(&ddsd, 0, sizeof(DDSURFACEDESC));
-                     ddsd.dwSize = sizeof(DDSURFACEDESC);
-                     memset(&ddsd2, 0, sizeof(DDSURFACEDESC));
-                     ddsd2.dwSize = sizeof(DDSURFACEDESC);
-                  
-                     DDCOLORKEY ddColorKey;
-                     lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey); 
-
-                     if( ToBlit->IsLost() == DD_OK )
-                     {
-                        lpSpriteSurface->Lock(NULL, &ddsd, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-                        ToBlit->Lock(NULL, &ddsd2, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
-                     
-                        USHORT *p = (USHORT *)ddsd.lpSurface  + sourceRect.top * (ddsd.lPitch>>1);
-                        USHORT *q = (USHORT *)ddsd2.lpSurface + (destRect.top   * (ddsd2.lPitch>>1))+destRect.left;
-                        int i, j, d;
-                        for (j = sourceRect.top; j < sourceRect.bottom; j++) 
-                        {
-                           int dwStat = 0;
-                           for (i = sourceRect.left,d=0 ; i < sourceRect.right; i++,d++) 
-                           {
-                              if(p[i] != ddColorKey.dwColorSpaceLowValue)
-                              {
-                                 q[d] = p[i];
-                              }
-                              if(i < sourceRect.right-2)
-                              {
-                                 if(p[i+1] !=ddColorKey.dwColorSpaceLowValue  && p[i+2] !=ddColorKey.dwColorSpaceLowValue && dwStat == 0)
-                                 {
-                                    q[d] = (WORD)FX->dwOutlineColor;
-                                    dwStat = 1;
-                                 }
-                                 else if(p[i] ==ddColorKey.dwColorSpaceLowValue && dwStat == 1)
-                                 {
-                                    q[d] = (WORD)FX->dwOutlineColor;
-                                    dwStat = 0;
-                                 }
-                              }
-                              else if(dwStat==1)
-                              {
-                                 q[d+1] = (WORD)FX->dwOutlineColor;
-                                 dwStat = 0;
-                              }
-
-                           }
-                           p += ddsd.lPitch>>1;
-                           q += ddsd2.lPitch>>1; 
-                        }
-                     
-                        lpSpriteSurface->Unlock(ddsd.lpSurface);
-                        ToBlit->Unlock(ddsd2.lpSurface);
-                     }
+                     DDCOLORKEY ddColorKey = {65535,65535};
+                     lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey);
+                     t5c::render::DrawLockedSpriteContourRgb565(lpSpriteSurface, ToBlit, sourceRect, destRect,
+                        ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::CopyAndOutline);
                   }
                   else
                      ToBlit->BltFast(destRect.left, destRect.top, lpSpriteSurface, &sourceRect, DDBLTFAST_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLTFAST_SRCCOLORKEY : NULL));
