@@ -83,6 +83,19 @@ jobs:
           mkdir "%RUNNER_TEMP%\t5c-archive-fixture"
           "%RUNNER_TEMP%\t5c-archive-reader-test.exe" "%RUNNER_TEMP%\t5c-archive-fixture"
           if errorlevel 1 exit /b 1
+      - name: Test Rust resource index ABI and legacy formats
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
+          if errorlevel 1 exit /b 1
+          cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\resource_index_test.cpp /Fe:"%RUNNER_TEMP%\t5c-resource-index-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" gdi32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
+          if errorlevel 1 exit /b 1
+          mkdir "%RUNNER_TEMP%\t5c-index-fixture"
+          "%RUNNER_TEMP%\t5c-resource-index-test.exe" "%RUNNER_TEMP%\t5c-index-fixture"
+          if errorlevel 1 exit /b 1
       - name: Compare Rust zlib decoder with original native library
         shell: cmd
         run: |
@@ -352,6 +365,11 @@ jobs:
           $map = Get-Content -Raw (Join-Path $release 'T4C.map')
           if ($map -notmatch 't5c_zlib_inflate' -or $map -match '(?im)\bzlib:.*\.obj\s*$') { throw 'T4C.exe must link Rust zlib and not the original zlib static objects.' }
           Write-Host 'T4C.exe linker map confirms Rust zlib, no legacy zlib objects.'
+          foreach ($symbol in @('t5c_index_parse','t5c_index_read_vsb','t5c_index_sprite_at','t5c_index_palette_at','t5c_index_sound_at')) {
+            if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing Rust resource index symbol: $symbol" }
+          }
+          Write-Host 'T4C.exe linker map confirms Rust resource index integration.'
+
 
           # Fail the build if either binary imports an obsolete graphics/input/audio DLL.
           $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath

@@ -1,0 +1,165 @@
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+#include <vector>
+#include <string>
+#include "Random.h"
+#include "RustArchive.h"
+#include "RustResourceIndex.h"
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+// These mirror the original fixed-layout C++ disk records, not the new ABI.
+struct LegacySprite {
+    char name[64], path[256];
+    uint32_t offset, file, position;
+};
+struct LegacyPalette {
+    char name[64];
+    unsigned char colors[768];
+};
+static_assert(sizeof(LegacySprite) == 332, "old sprite record");
+static_assert(sizeof(LegacyPalette) == 832, "old palette record");
+
+template<typename T>
+static std::vector<unsigned char> Obfuscate(const std::vector<T>& records, unsigned char key)
+{
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(records.data());
+    std::vector<unsigned char> data(p, p + records.size() * sizeof(T));
+    for (auto& b : data) b ^= key;
+    return data;
+}
+
+static void Append32(std::vector<unsigned char>& b, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; ++i) b.push_back(static_cast<unsigned char>(value >> (i * 8)));
+}
+
+static bool WriteVSB(const wchar_t* path, std::vector<unsigned char> data)
+{
+    // Encrypt exactly as the original client's DecriptVSB/RandomTable.
+    RandomTable<4096> keys;
+    keys.CreateRandom(0, 255, 666666);
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] ^= static_cast<unsigned char>(keys(static_cast<unsigned int>(i / 4096)));
+    FILE* f = _wfopen(path, L"wb");
+    if (!f) return false;
+    const bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+    return fclose(f) == 0 && ok;
+}
+
+static void* OpenVSB(const wchar_t* path)
+{
+    uint64_t size = 0;
+    return t5c_archive_open(reinterpret_cast<const uint16_t*>(path), wcslen(path), 1, &size);
+}
+
+int wmain(int argc, wchar_t** argv)
+{
+    CHECK(argc == 2);
+    CHECK(SetCurrentDirectoryW(argv[1]));
+
+    std::vector<LegacySprite> old(4);
+    strcpy_s(old[0].name, "Sample");
+    strcpy_s(old[1].name, "sample"); // Rust preserves both; C++ keeps the last.
+    old[0].offset = 0x12345678; old[0].file = 2;
+    old[1].offset = 0xabcdef; old[1].file = 19;
+    memset(old[2].name, 'X', sizeof(old[2].name));
+    strcpy_s(old[3].name, "Invalid"); old[3].file = 20;
+    auto dda = Obfuscate(old, 0x99);
+    {
+        T5cResourceIndex index(t5c_index_parse(dda.data(), dda.size(), 0));
+        CHECK(index.Valid() && index.Count() == 2 && index.Skipped() == 2);
+        T5cSpriteIndexEntry entry;
+        for (size_t i = 0; i < 2; ++i)
+        {
+            CHECK(index.Get(i, entry));
+            CHECK(strcmp(reinterpret_cast<const char*>(entry.name), old[i].name) == 0);
+            CHECK(entry.offset == old[i].offset && entry.file == old[i].file);
+        }
+        CHECK(!index.Get(2, entry));
+        T5cPaletteIndexEntry wrong;
+        CHECK(!index.Get(0, wrong));
+    }
+    CHECK(!t5c_index_parse(dda.data(), dda.size() - 1, 0));
+    CHECK(!t5c_index_parse(dda.data(), dda.size(), 9));
+
+    std::vector<LegacyPalette> palettes(3);
+    strcpy_s(palettes[0].name, "Bright1P");
+    strcpy_s(palettes[1].name, "Bright2p");
+    // Reserve deterministic bytes across every RGB channel.
+    for (size_t i = 0; i < 768; ++i)
+    {
+        palettes[0].colors[i] = static_cast<unsigned char>(i % 251);
+        palettes[1].colors[i] = static_cast<unsigned char>(255 - i % 251);
+    }
+    auto dpd = Obfuscate(palettes, 0x66);
+    {
+        T5cResourceIndex index(t5c_index_parse(dpd.data(), dpd.size(), 1));
+        CHECK(index.Valid() && index.Count() == 2 && index.Skipped() == 1);
+        T5cPaletteIndexEntry entry;
+        CHECK(index.Get(0, entry));
+        CHECK(strcmp(reinterpret_cast<const char*>(entry.name), "Bright1") == 0);
+        CHECK(memcmp(entry.colors, palettes[0].colors, 768) == 0);
+        CHECK(index.Get(1, entry));
+        CHECK(strcmp(reinterpret_cast<const char*>(entry.name), "Bright2p") == 0);
+        CHECK(memcmp(entry.colors, palettes[1].colors, 768) == 0);
+    }
+    CHECK(!t5c_index_parse(dpd.data(), dpd.size() - 1, 1));
+
+    // Generate a genuine XOR-encrypted VSB index spanning multiple 4 KiB
+    // pages. Variable name lengths, duplicate names, and a 255-byte name.
+    std::vector<std::string> names;
+    for (int i = 0; i < 180; ++i)
+        names.push_back("Fixture sound with padding " + std::to_string(i));
+    names[1] = names[0];
+    names.back() = std::string(255, 'Q');
+    uint32_t end = 4;
+    for (const auto& name : names) end += static_cast<uint32_t>(name.size() + 12);
+    CHECK(end > 4096);
+    std::vector<unsigned char> vsb;
+    Append32(vsb, static_cast<uint32_t>(names.size()));
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        vsb.push_back(static_cast<unsigned char>(names[i].size()));
+        vsb.insert(vsb.end(), names[i].begin(), names[i].end());
+        Append32(vsb, end + static_cast<uint32_t>(i * 4));
+        Append32(vsb, 4);
+        vsb.push_back(0x22); vsb.push_back(0x56); // 22050 Hz
+        vsb.push_back(16);
+    }
+    CHECK(vsb.size() == end);
+    for (size_t i = 0; i < names.size() * 4; ++i)
+        vsb.push_back(static_cast<unsigned char>(i % 251));
+    const wchar_t* path = L"T5C-index-test.vsb";
+    CHECK(WriteVSB(path, vsb));
+    void* reader = OpenVSB(path);
+    CHECK(reader);
+    {
+        T5cResourceIndex index(t5c_index_read_vsb(reader));
+        CHECK(index.Valid() && index.Count() == names.size() && index.VsbEnd() == end);
+        T5cSoundIndexEntry entry;
+        unsigned char pcm[4];
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            CHECK(index.Get(i, entry));
+            CHECK(strcmp(reinterpret_cast<const char*>(entry.name), names[i].c_str()) == 0);
+            CHECK(entry.offset == end + i * 4 && entry.size == 4 && entry.rate == 22050 && entry.bits == 16);
+            CHECK(t5c_archive_read(reader, entry.offset, pcm, sizeof(pcm)));
+            CHECK(memcmp(pcm, vsb.data() + entry.offset, sizeof(pcm)) == 0);
+        }
+        CHECK(!index.Get(names.size(), entry));
+    }
+    t5c_archive_close(reader);
+
+    // Every payload range must be checked before publishing the sound index.
+    vsb.pop_back();
+    CHECK(WriteVSB(path, vsb));
+    reader = OpenVSB(path);
+    CHECK(reader && !t5c_index_read_vsb(reader));
+    t5c_archive_close(reader);
+    CHECK(DeleteFileW(path));
+    puts("Rust resource index ABI: DDA offsets/order; palette RGB/name; encrypted VSB multi-page metadata/payload; invalid ranges OK");
+    return 0;
+}

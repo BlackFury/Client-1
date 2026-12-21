@@ -38,7 +38,7 @@ fn xor_at(mut data: &mut [u8], mut offset: u64) {
     }
 }
 
-struct Archive {
+pub(crate) struct Archive {
     reader: BufReader<File>,
     physical_size: u64,
     prefix: u64,
@@ -64,13 +64,17 @@ impl Archive {
         })
     }
 
+    pub(crate) fn logical_size(&self) -> u64 { self.physical_size - self.prefix }
+
+    pub(crate) fn is_encrypted(&self) -> bool { self.encrypted }
+
     fn physical_offset(&self, offset: u64, len: usize) -> Option<u64> {
         let start = offset.checked_add(self.prefix)?;
         let end = start.checked_add(len as u64)?;
         (end <= self.physical_size).then_some(start)
     }
 
-    fn read_at(&mut self, offset: u64, data: &mut [u8]) -> io::Result<()> {
+    pub(crate) fn read_at(&mut self, offset: u64, data: &mut [u8]) -> io::Result<()> {
         let start = self.physical_offset(offset, data.len()).ok_or_else(|| {
             io::Error::new(io::ErrorKind::UnexpectedEof, "archive range")
         })?;
@@ -92,7 +96,7 @@ impl Archive {
     }
 }
 
-type Handle = Mutex<Archive>;
+pub(crate) type Handle = Mutex<Archive>;
 
 // Windows path conversion is handled by the C++ caller (legacy ACP -> UTF-16).
 // UTF-16 is passed explicitly so wchar_t width and locale are not ABI concerns.

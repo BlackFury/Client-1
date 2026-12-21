@@ -116,7 +116,7 @@ XOR key table at absolute offsets with a 16 MiB period. There is no C++ fallback
 The first successful nonempty read of each mode appears in T5C-render.log as
 "Rust DDA archive reader active (4-byte header skipped)" or
 "Rust VSB archive reader active (XOR)". Existing C++ ownership and game-resource
-indexes and VSB creation remain unchanged. The original DDA archives remain
+lookup/cache ownership and VSB creation remain unchanged. The original DDA archives remain
 compatible; their decompression is now handled by the Rust module below.
 The Win32 CI test compares every XOR page to the native C++ RandomTable and
 checks DDA offsets, random/sequential reads, EOF rejection and file integrity.
@@ -143,3 +143,27 @@ against the original native library on generated data with all tested levels,
 exact and larger output buffers, trailing padding, truncated/checksum-damaged
 streams and insufficient capacity. Test in-game login, character selection,
 maps/minimap, transitions, sprites/palettes and gameplay as usual.
+
+
+## Resource index parsing (Rust)
+
+The DID sprite index (332-byte records, XOR 0x99) and DPD palette index
+(832-byte records, XOR 0x66) are parsed in Rust after existing compressed-file
+checksum / MD5 checks. Rust decodes fixed fields using explicit little-endian
+reads, preserves the original ACP identifier bytes and palette RGB data,
+removes one trailing uppercase P from palette IDs, and retains record order.
+Invalid fixed-layout records (unterminated names, invalid DDA file index,
+empty palette ID) are skipped and counted; a truncated record layout is
+rejected. The VSB index is read directly through the encrypted Rust archive
+handle, validates the count and every payload range against the complete index
+and physical file size, and preserves duplicate IDs and entry order. The
+existing C++ map, case-insensitive comparison, last-wins DDA / first-wins VSB
+lookups, palette selection and reference-counted caches remain unchanged.
+Rust owns the temporary parsed indexes; C++ only copies validated entries.
+
+T5C-render.log records "Rust DDA index parsed", "Rust palette index parsed",
+and "Rust VSB index parsed" with entry counts; check for skipped or rejected
+records on installed resources. CI exercises synthetic legacy C++ record
+layouts and a VSB encoded with the original RandomTable over multiple 4KiB
+pages, including duplicate IDs, exact RGB bytes, malformed inputs and PCM
+reads. No format, resource files, server or network protocol changes.

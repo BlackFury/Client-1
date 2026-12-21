@@ -12,6 +12,7 @@
 #include "MemMapFile.h"
 #include "TFCPlayer.h"
 #include "RustZlib.h"
+#include "RustResourceIndex.h"
 #include "MD5\MD5Checksum.h"
 #include "RustSpriteNck.h"
 #include "RenderLaunch.h"
@@ -273,47 +274,49 @@ void  CV2Database::LoadIndex()
 		return;
 	}
 
-	for (UINT i = 0; i < ulTailleUnpack; i++)
-		pchData[i] ^= 0x99;
+    // Hash validation is still performed on the original obfuscated bytes.
+    // Rust now decodes names, file numbers and offsets without struct casts.
+    static_assert(sizeof(sHeaderFile) == 332, "legacy DDA index record size");
+    T5cResourceIndex index(t5c_index_parse(pchData, ulTailleUnpack, 0));
+    delete[] pchData;
+    delete[] pCompressed;
+    delete[] pstrMD5;
+    if (!index.Valid() || !index.Count())
+    {
+        t5c::render::TraceRenderLaunch("resource-index", "Rust DDA index rejected");
+        return;
+    }
 
-	UINT dwNbrIndex = (ulTailleUnpack / sizeof(sHeaderFile));
-	BYTE *pchDataTmp = pchData;
-	for (int i = 0; i < dwNbrIndex; i++)
-	{
-		sHeaderFile newHeaderTmp;
-		pchDataTmp = pchData + (i * sizeof(sHeaderFile));
-		memcpy(&newHeaderTmp, pchDataTmp, sizeof(sHeaderFile));
+    for (size_t i = 0; i < index.Count(); ++i)
+    {
+        T5cSpriteIndexEntry entry;
+        if (!index.Get(i, entry))
+            continue;
+        LPDATAHEADER ii = new DATAHEADER();
+        ii->chNbrNom = static_cast<unsigned char>(strlen(reinterpret_cast<const char*>(entry.name)));
+        ii->pstrNom = new char[ii->chNbrNom + 1];
+        memcpy(ii->pstrNom, entry.name, ii->chNbrNom + 1);
+        ii->dwFileOffset = entry.offset;
+        ii->dwDataFileIndex = entry.file;
 
-		LPDATAHEADER ii = new DATAHEADER;
-		ZeroMemory(ii, sizeof(DATAHEADER));
+        // Preserve the case-insensitive std::map and last-record-wins rule.
+        IdMap::iterator itm = idInfo.find(ii->pstrNom);
+        if (itm == idInfo.end())
+            idInfo[ii->pstrNom] = ii;
+        else
+        {
+            delete[] (*itm).second->pstrNom;
+            delete (*itm).second;
+            (*itm).second = ii;
+        }
+    }
 
-		ii->chNbrNom = strlen(newHeaderTmp.strNom);
-		ii->pstrNom = new char[ii->chNbrNom + 1];
-		memcpy(ii->pstrNom, newHeaderTmp.strNom, ii->chNbrNom + 1);
-		ii->dwFileOffset = newHeaderTmp.dwFileOffset;
-		ii->dwDataFileIndex = newHeaderTmp.dwDataFileIndex;
-
-		IdMap::iterator itm = idInfo.find(ii->pstrNom);
-		if (itm == idInfo.end())
-		{
-			idInfo[ii->pstrNom] = ii;
-		}
-		else
-		{
-			// Delete the previous entry.
-			if ((*itm).second->pstrNom)
-			{
-				delete (*itm).second->pstrNom;
-				(*itm).second->pstrNom = NULL;
-			}
-			delete (*itm).second;
-			(*itm).second = ii;
-		}
-	}
-
-	delete[]pchData;
-	delete[]pCompressed;
-	delete[]pstrMD5;
+    char trace[160] = {};
+    _snprintf_s(trace, sizeof(trace), _TRUNCATE,
+        "Rust DDA index parsed: %u records, %u skipped, %u unique IDs",
+        static_cast<unsigned>(index.Count()), static_cast<unsigned>(index.Skipped()),
+        static_cast<unsigned>(idInfo.size()));
+    t5c::render::TraceRenderLaunch("resource-index", trace);
 
 	//load data memory map file...
 	char strName[128];

@@ -3,6 +3,7 @@
 #include "App.h"
 #include "RenderLaunch.h"
 #include "RustArchive.h"
+#include "RustResourceIndex.h"
 #include <stdint.h>
 
 MemMapFile::MemMapFile(void)
@@ -82,4 +83,11 @@ void MemMapFile::CpyMemory(void* ptr, DWORD size, QWORD offset)
     t5c::render::TraceRenderLaunch("archive", "Rust archive read failed");
     g_App.SetError(1, "Error in Database Index.");
     g_App.Close("Error in Database Index.");
+}
+
+void* MemMapFile::ReadVsbIndex()
+{
+    if (!m_archive || !m_bXOR)
+        return NULL;
+    return t5c_index_read_vsb(m_archive);
 }

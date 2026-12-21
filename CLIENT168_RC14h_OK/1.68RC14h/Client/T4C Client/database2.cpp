@@ -8,6 +8,9 @@
 #include "Global.h"
 #include "LocalString.h"
 #include "MacroHandler.h"
+#include "RustResourceIndex.h"
+#include "RenderLaunch.h"
+#include <new>
 
 extern UserCustom Custom;
 
@@ -17,6 +20,7 @@ VSBDataBase::VSBDataBase(void) {
    boIndexLoad = FALSE;
    qwOffset = 0;
    dwNbIndex = 0;
+   IndexInfo = NULL;
 	InitializeCriticalSection( &csThreadLock );
 }
 
@@ -29,7 +33,7 @@ VSBDataBase::~VSBDataBase(void) {
       for (UINT i = 0; i < dwNbIndex; i++) {
          if (IndexInfo[i].lpszID) 
          {
-            delete IndexInfo[i].lpszID;
+            delete[] IndexInfo[i].lpszID;
             IndexInfo[i].lpszID = NULL;
          }
          if (IndexInfo[i].lpvsbInfo)
@@ -45,6 +49,8 @@ VSBDataBase::~VSBDataBase(void) {
 
 void VSBDataBase::Release(int dwIndexPos) 
 {
+   if (!IndexInfo || dwIndexPos < 0 || static_cast<DWORD>(dwIndexPos) >= dwNbIndex)
+      return;
    if (IndexInfo[dwIndexPos].dwCount)
       IndexInfo[dwIndexPos].dwCount--;
 
@@ -59,26 +65,57 @@ void VSBDataBase::Release(int dwIndexPos)
 }
 
 void VSBDataBase::LoadIndex(void) {
-	boIndexLoad = TRUE;
-   lpbDataBuffer.Create("gamefiles\\T4CGameFile.vsb"); // steph gamefiles au lieu de Game Files
-	GetFromBuffer3(&dwNbIndex, 4);
-
-	IndexInfo = new VSBINDEXINFO [dwNbIndex];
-
-	BYTE wIDLenght;
-
-	for (UINT i = 0; i < dwNbIndex; i++) {
-      GetFromBuffer3(&wIDLenght, 1);
-		IndexInfo[i].lpszID = new TCHAR [wIDLenght + 1];
-		IndexInfo[i].lpszID[wIDLenght] = 0;
-		GetFromBuffer3(IndexInfo[i].lpszID, wIDLenght);
-		GetFromBuffer3(&IndexInfo[i].dwOffset, 4);
-		GetFromBuffer3(&IndexInfo[i].dwSize, 4);
-		GetFromBuffer3(&IndexInfo[i].wHertz, 2);
-		GetFromBuffer3(&IndexInfo[i].bBits, 1);
-		IndexInfo[i].dwCount = 0;
-		IndexInfo[i].lpvsbInfo = 0;
-	}
+    // Lazy one-shot initialization, as before. Rust reads the encrypted
+    // index directly through the same file handle used later for PCM chunks.
+    if (boIndexLoad)
+        return;
+    boIndexLoad = TRUE;
+    if (!lpbDataBuffer.Create("gamefiles\\T4CGameFile.vsb"))
+    {
+        t5c::render::TraceRenderLaunch("resource-index", "VSB archive unavailable");
+        return;
+    }
+    T5cResourceIndex index(lpbDataBuffer.ReadVsbIndex());
+    if (!index.Valid() || !index.Count())
+    {
+        t5c::render::TraceRenderLaunch("resource-index", "Rust VSB index rejected");
+        lpbDataBuffer.Release();
+        return;
+    }
+    VSBINDEXINFO* entries = new (std::nothrow) VSBINDEXINFO[index.Count()]();
+    if (!entries)
+        return;
+    for (size_t i = 0; i < index.Count(); ++i)
+    {
+        T5cSoundIndexEntry entry;
+        if (index.Get(i, entry))
+        {
+            const size_t len = strlen(reinterpret_cast<const char*>(entry.name));
+            entries[i].lpszID = new (std::nothrow) TCHAR[len + 1];
+            if (entries[i].lpszID)
+            {
+                memcpy(entries[i].lpszID, entry.name, len + 1);
+                entries[i].dwOffset = entry.offset;
+                entries[i].dwSize = entry.size;
+                entries[i].wHertz = entry.rate;
+                entries[i].bBits = entry.bits;
+                continue;
+            }
+        }
+        // Never publish a partly constructed legacy cache.
+        for (size_t j = 0; j <= i; ++j)
+            delete[] entries[j].lpszID;
+        delete[] entries;
+        lpbDataBuffer.Release();
+        return;
+    }
+    IndexInfo = entries;
+    dwNbIndex = static_cast<DWORD>(index.Count());
+    qwOffset = index.VsbEnd();
+    char trace[128] = {};
+    _snprintf_s(trace, sizeof(trace), _TRUNCATE, "Rust VSB index parsed: %u records",
+        static_cast<unsigned>(dwNbIndex));
+    t5c::render::TraceRenderLaunch("resource-index", trace);
 }
 
 DWORD VSBDataBase::LoadWave( 
@@ -88,8 +125,13 @@ DWORD VSBDataBase::LoadWave(
 	EnterCriticalSection( &csThreadLock );
 	
 	if (!boIndexLoad) LoadIndex();
+    if (!lplpvsbInfo || !lpszID) {
+        LeaveCriticalSection(&csThreadLock);
+        return 0xFFFFFFFF;
+    }
+    *lplpvsbInfo = NULL;
 	
-	signed int Offset = -1; // Offset of the ID.
+	DWORD Offset = 0xFFFFFFFF; // Offset of the ID.
 	DWORD      dwIdxPos = 0;				  // Index Position.
 	
 	for (DWORD Index = 0; Index < dwNbIndex; Index++) {
@@ -102,7 +144,7 @@ DWORD VSBDataBase::LoadWave(
 		}
 	}
 
-   if (Offset == -1) {
+   if (Offset == 0xFFFFFFFF) {
 	// Cannot find the Sprite ID
       LeaveCriticalSection( &csThreadLock );
 		LOG << "Error With Sound ID : " << lpszID << ".\r\nDebug Info -----\r\n NbIndex [" << dwNbIndex << "] \r\n";
@@ -143,8 +185,14 @@ DWORD VSBDataBase::LoadChunck(
 ) {
    EnterCriticalSection( &csThreadLock );
 	
-   qwOffset = IndexInfo[dwIdxPos].dwOffset + dwOffLoad;
-
+   if (!IndexInfo || dwIdxPos >= dwNbIndex ||
+       dwOffLoad > IndexInfo[dwIdxPos].dwSize ||
+       dwMaxLoad > IndexInfo[dwIdxPos].dwSize - dwOffLoad)
+   {
+      LeaveCriticalSection(&csThreadLock);
+      return 0xFFFFFFFF;
+   }
+   qwOffset = static_cast<QWORD>(IndexInfo[dwIdxPos].dwOffset) + dwOffLoad;
    GetFromBuffer3(lpBuffer, dwMaxLoad);
 
 	LeaveCriticalSection( &csThreadLock );

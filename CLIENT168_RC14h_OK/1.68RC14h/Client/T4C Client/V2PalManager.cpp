@@ -2,6 +2,7 @@
 #include "V2PalManager.h"
 #include <string>
 #include "RustZlib.h"
+#include "RustResourceIndex.h"
 #include <new>
 #include "MD5\MD5Checksum.h"
 
@@ -72,26 +73,38 @@ CV2PalManager::CV2PalManager()
       return;
    }
 
-   for(UINT i=0;i<ulTailleUnpack;i++)
-      pchData[i] ^= 0x66;
-
-   m_dwNbrPalette = (ulTailleUnpack/sizeof(PalInfo));
-   m_pV2Palette = new PalInfo[m_dwNbrPalette];
-
-   BYTE *pchDataTmp = pchData;
-   for(int i=0;i<m_dwNbrPalette;i++) // DaP ajout de int
+   static_assert(sizeof(PalInfo) == sizeof(T5cPaletteIndexEntry), "legacy palette record");
+   T5cResourceIndex index(t5c_index_parse(pchData, ulTailleUnpack, 1));
+   delete[] pchData;
+   delete[] pCompressed;
+   delete[] pstrMD5;
+   if (!index.Valid() || !index.Count())
    {
-      pchDataTmp = pchData+(i*sizeof(PalInfo));
-      memcpy(&m_pV2Palette[i],pchDataTmp,sizeof(PalInfo));
-      if (m_pV2Palette[i].lpszID[strlen(m_pV2Palette[i].lpszID)-1] == 'P')
-			m_pV2Palette[i].lpszID[strlen(m_pV2Palette[i].lpszID)-1] = 0;
+      t5c::render::TraceRenderLaunch("resource-index", "Rust palette index rejected");
+      return;
    }
-   
-   delete []pchData;
-   delete []pCompressed;
-   delete []pstrMD5;
 
-     
+   m_pV2Palette = new (std::nothrow) PalInfo[index.Count()];
+   if (!m_pV2Palette)
+      return;
+   for (size_t i = 0; i < index.Count(); ++i)
+   {
+      T5cPaletteIndexEntry entry;
+      if (!index.Get(i, entry))
+      {
+         delete[] m_pV2Palette;
+         m_pV2Palette = NULL;
+         return;
+      }
+      memcpy(m_pV2Palette[i].lpszID, entry.name, sizeof(entry.name));
+      memcpy(m_pV2Palette[i].lpSpritePal, entry.colors, sizeof(entry.colors));
+   }
+   m_dwNbrPalette = static_cast<UINT>(index.Count());
+   char trace[128] = {};
+   _snprintf_s(trace, sizeof(trace), _TRUNCATE, "Rust palette index parsed: %u records, %u skipped",
+       m_dwNbrPalette, static_cast<unsigned>(index.Skipped()));
+   t5c::render::TraceRenderLaunch("resource-index", trace);
+
    //m_plRefPal.LoadPalette("Bright1"); // DaP désactivation (semble empêcher le lancement du jeu)
    
 
@@ -139,7 +152,7 @@ LPBYTE CV2PalManager::GetPal(const char *lpszID, int PalNb)
 			else 
 			{
 				string strTemp(m_pV2Palette[i].lpszID);
-				if (atoi(strTemp.substr(strlen(strTemp.c_str())-2, 2).c_str()) == PalNb)  
+				if (strTemp.size() >= 2 && atoi(strTemp.substr(strTemp.size()-2, 2).c_str()) == PalNb)  
 				{
 					strcpy(Temp, m_pV2Palette[i].lpszID);
 					Temp[strlen(Temp)-2] = 0;

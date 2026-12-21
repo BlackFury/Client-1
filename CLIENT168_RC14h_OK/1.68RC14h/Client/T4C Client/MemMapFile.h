@@ -26,6 +26,8 @@ public:
     bool Contains(QWORD offset, DWORD size) const;
     bool TryRead(void* ptr, DWORD size, QWORD offset);
     void CpyMemory(void* ptr, DWORD size, QWORD offset);
+    // The Rust parser borrows the open VSB reader and returns an owned index.
+    void* ReadVsbIndex();
 };
 
 #endif
