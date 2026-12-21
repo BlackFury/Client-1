@@ -1,86 +1,85 @@
-//#include "pch.h"
 #include <windows.h>
 #include "MemMapFile.h"
 #include "App.h"
-/*#include "c2.h"
-#include "PowerDebug.h"
+#include "RenderLaunch.h"
+#include "RustArchive.h"
+#include <stdint.h>
 
-#include "Global.h"
-
-*/
-
-MemMapFile::MemMapFile(void) 
+MemMapFile::MemMapFile(void)
+    : m_archive(NULL), m_qwFileSize(0), m_dwRelativeOffset(0), m_bXOR(true)
 {
-   m_pfFile = NULL;
-   m_bXOR   = true;
-   XOR.CreateRandom(0, 255, 666666);
 }
 
-MemMapFile::~MemMapFile(void) 
+MemMapFile::~MemMapFile(void)
 {
-	Release();
+    Release();
 }
 
-bool MemMapFile::Create(LPTSTR FileName,bool bXOR) 
+bool MemMapFile::Create(LPTSTR FileName, bool bXOR)
 {
-   m_dwRelativeOffset = 0;
-   m_bXOR = bXOR;
-   if(!m_bXOR)
-      m_dwRelativeOffset = 4;
-	m_pfFile = fopen(FileName, "rb");
-	if (!m_pfFile) 
-   {
-		return false;
-	}
-   fseek(m_pfFile, 0, SEEK_END);
-   m_qwFileSize = ftell(m_pfFile);
-   fseek(m_pfFile, 0, SEEK_SET);
-   m_OldOffset = 0;
-   return true;
+    Release();
+    if (!FileName || !*FileName)
+        return false;
+
+    // Existing filenames are narrow Windows paths. Preserve their system
+    // code-page interpretation before passing UTF-16 to Rust.
+    wchar_t path[MAX_PATH] = {};
+    const int count = MultiByteToWideChar(CP_ACP, 0, FileName, -1, path, MAX_PATH);
+    if (count <= 1)
+        return false;
+
+    uint64_t physicalSize = 0;
+    m_archive = t5c_archive_open(reinterpret_cast<const uint16_t*>(path),
+        static_cast<size_t>(count - 1), bXOR ? 1 : 0, &physicalSize);
+    if (!m_archive)
+        return false;
+    m_qwFileSize = physicalSize;
+    m_dwRelativeOffset = bXOR ? 0 : 4;
+    m_bXOR = bXOR;
+    return true;
 }
 
-void MemMapFile::Release(void) 
+void MemMapFile::Release(void)
 {
-   if (m_pfFile)
-      fclose(m_pfFile);
-   m_pfFile = NULL;
+    t5c_archive_close(m_archive);
+    m_archive = NULL;
+    m_qwFileSize = 0;
+    m_dwRelativeOffset = 0;
 }
 
-void MemMapFile::CpyMemory(void *ptr, DWORD dwSize, QWORD qwFileOffset) 
+bool MemMapFile::Contains(QWORD offset, DWORD size) const
 {
+    if (!m_archive || m_qwFileSize < m_dwRelativeOffset)
+        return false;
+    const QWORD logicalSize = m_qwFileSize - m_dwRelativeOffset;
+    return offset <= logicalSize && size <= logicalSize - offset;
+}
 
-   qwFileOffset+=m_dwRelativeOffset;
-   
-	if (qwFileOffset+(unsigned __int64)dwSize > m_qwFileSize) 
-   {
-		DebugBreak();
-		g_App.SetError(1, "Error in Database Index.");
-		g_App.Close("Error in Database Index.");
-		return;
-	}
-	
-	UINT i = 0;
+bool MemMapFile::TryRead(void* ptr, DWORD size, QWORD offset)
+{
+    if (!Contains(offset, size) || (size && !ptr))
+        return false;
+    if (!t5c_archive_read(m_archive, offset, static_cast<unsigned char*>(ptr), size))
+        return false;
 
-   if (m_qwFileSize >= (qwFileOffset+(QWORD)dwSize)) 
-   {
-      if (m_OldOffset != qwFileOffset) 
-      {
-         fseek(m_pfFile, qwFileOffset, SEEK_SET);
-      }
-      fread((LPBYTE)ptr, dwSize, 1, m_pfFile);
-      if(m_bXOR)
-      {
-         for (i = 0; i < dwSize; i++) 
-         {
-            ((LPBYTE)ptr)[i] = ((LPBYTE)ptr)[i] ^ XOR((qwFileOffset+i)/4096);
-         }
-      }
-      m_OldOffset = qwFileOffset+dwSize;
-   } 
-   else 
-   {
-      DebugBreak();
-      g_App.SetError(1, "Error in Database Index.");
-      g_App.Close("Error in Database Index.");
-   }
+    if (size)
+    {
+        static volatile LONG tracedDda = 0;
+        static volatile LONG tracedVsb = 0;
+        volatile LONG* traced = m_bXOR ? &tracedVsb : &tracedDda;
+        if (InterlockedCompareExchange(traced, 1, 0) == 0)
+            t5c::render::TraceRenderLaunch("archive", m_bXOR
+                ? "Rust VSB archive reader active (XOR)"
+                : "Rust DDA archive reader active (4-byte header skipped)");
+    }
+    return true;
+}
+
+void MemMapFile::CpyMemory(void* ptr, DWORD size, QWORD offset)
+{
+    if (TryRead(ptr, size, offset))
+        return;
+    t5c::render::TraceRenderLaunch("archive", "Rust archive read failed");
+    g_App.SetError(1, "Error in Database Index.");
+    g_App.Close("Error in Database Index.");
 }

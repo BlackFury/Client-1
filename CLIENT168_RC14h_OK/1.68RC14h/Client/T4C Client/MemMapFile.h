@@ -5,23 +5,27 @@
 #include "Random.H"
 #include <stdio.h>
 
-class MemMapFile 
+// The legacy database interface keeps its logical offsets. Rust owns the
+// open file and its buffered reads, size validation and XOR decoding.
+class MemMapFile
 {
-	private:
-	public:
-		RandomTable<4096> XOR;
-      FILE *m_pfFile;
-		QWORD m_qwFileSize;
-      int m_OldOffset;
-      bool m_bXOR;
-      int  m_dwRelativeOffset;
+private:
+    void* m_archive;
+    QWORD m_qwFileSize;
+    DWORD m_dwRelativeOffset;
+    bool m_bXOR;
 
-	public:
-		MemMapFile(void);
-		~MemMapFile(void);
-		bool Create(LPTSTR,bool bXOR = true);
-		void Release(void);
-      void CpyMemory(void *ptr, DWORD dwSize, QWORD qwFileOffset);
+    MemMapFile(const MemMapFile&) = delete;
+    MemMapFile& operator=(const MemMapFile&) = delete;
+
+public:
+    MemMapFile(void);
+    ~MemMapFile(void);
+    bool Create(LPTSTR, bool bXOR = true);
+    void Release(void);
+    bool Contains(QWORD offset, DWORD size) const;
+    bool TryRead(void* ptr, DWORD size, QWORD offset);
+    void CpyMemory(void* ptr, DWORD size, QWORD offset);
 };
 
 #endif

@@ -104,3 +104,20 @@ input coordinates are unchanged. The selected asset is recorded in T5C-render.lo
 The two PCX phases first search historical names (`ISP800.PCX` at startup,
 `LOAD800.PCX` when entering the world), and then numeric-only custom names.
 The selected filename and phase are logged separately.
+
+
+## Resource archive reader (Rust)
+
+The historical MemMapFile adapter now owns an opaque Rust file handle rather
+than a C stdio handle. The Rust reader performs buffered read-only I/O, checks
+64-bit logical ranges and exact reads, and preserves both archive conventions:
+DDA graphics skip the four-byte prefix; VSB audio uses the original 4096-page
+XOR key table at absolute offsets with a 16 MiB period. There is no C++ fallback.
+The first successful nonempty read of each mode appears in T5C-render.log as
+"Rust DDA archive reader active (4-byte header skipped)" or
+"Rust VSB archive reader active (XOR)". Existing C++ ownership and game-resource
+indexes, zlib decompression and VSB creation remain unchanged. The next step
+is to migrate decompression separately; do not convert the DDA archives yet.
+The Win32 CI test compares every XOR page to the native C++ RandomTable and
+checks DDA offsets, random/sequential reads, EOF rejection and file integrity.
+No server or protocol change.

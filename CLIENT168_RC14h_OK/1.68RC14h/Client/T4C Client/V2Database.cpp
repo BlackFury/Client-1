@@ -441,11 +441,9 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 	// reader expects an in-range offset and a live file handle.
 	MemMapFile& file = m_pDataBuffer[ii->dwDataFileIndex];
 	const unsigned long long maxSpan = static_cast<size_t>(-1) / 2;
-	const unsigned long long offset = file.m_pfFile ?
-		static_cast<unsigned long long>(dwDataCompIndex) + file.m_dwRelativeOffset : 0;
-	bool ok = dwDataCompIndex >= 0 && file.m_pfFile && packed && capacity &&
-		packed <= maxSpan && capacity <= maxSpan && offset <= file.m_qwFileSize &&
-		packed <= file.m_qwFileSize - offset &&
+	bool ok = dwDataCompIndex >= 0 && packed && capacity &&
+		packed <= maxSpan && capacity <= maxSpan &&
+		file.Contains(static_cast<QWORD>(dwDataCompIndex), packed) &&
 		(compressed || packed <= capacity) &&
 		(!expand || (width && height && stride <= 65535 &&
 			static_cast<unsigned long long>(stride) * height <= maxSpan &&
@@ -462,15 +460,15 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 		ok = packedData != NULL;
 		if (ok)
 		{
-			file.CpyMemory(packedData, packed, dwDataCompIndex);
-			ok = uncompress(sprite.Data.lpbChunck, &sprite.Header.dwDataUnpack,
+			ok = file.TryRead(packedData, packed, dwDataCompIndex) &&
+				uncompress(sprite.Data.lpbChunck, &sprite.Header.dwDataUnpack,
 				packedData, packed) == Z_OK;
 			delete[] packedData;
 		}
 	}
 	else if (ok)
 	{
-		file.CpyMemory(sprite.Data.lpbChunck, packed, dwDataCompIndex);
+		ok = file.TryRead(sprite.Data.lpbChunck, packed, dwDataCompIndex);
 		// Only the bytes actually read are initialized.
 		sprite.Header.dwDataUnpack = packed;
 	}
