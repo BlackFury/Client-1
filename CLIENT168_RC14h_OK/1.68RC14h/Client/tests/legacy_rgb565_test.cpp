@@ -287,14 +287,14 @@ int main() {
     DDBLTFX mirror = {};
     mirror.dwSize = sizeof(mirror);
     mirror.dwDDFX = DDBLTFX_MIRRORLEFTRIGHT;
-    DDBLTFX fill = {};
-    fill.dwSize = sizeof(fill);
-    fill.dwFillColor = 0x55aa;
+    DDBLTFX contourFill = {};
+    contourFill.dwSize = sizeof(contourFill);
+    contourFill.dwFillColor = 0x55aa;
     for (int i = 0; i < 64; ++i) {
         Surface* temporary = nullptr;
         assert(SUCCEEDED(NativeRgb565Surface::Create(desc, &temporary, nullptr)));
         assert(SUCCEEDED(temporary->Blt(nullptr, surface, nullptr, DDBLT_WAIT | DDBLT_DDFX, &mirror)));
-        assert(SUCCEEDED(other->Blt(nullptr, nullptr, nullptr, DDBLT_WAIT | DDBLT_COLORFILL, &fill)));
+        assert(SUCCEEDED(other->Blt(nullptr, nullptr, nullptr, DDBLT_WAIT | DDBLT_COLORFILL, &contourFill)));
         assert(SUCCEEDED(DrawLockedSpriteContourRgb565(temporary, other, contour, contour,
             0, 0xffff, SpriteContourMode::CopyAndOutline)));
         assert(t5c::diagnostics::Read(t5c::diagnostics::State().surfaceBorrows) == 0);
