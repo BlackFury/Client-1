@@ -3,6 +3,7 @@ use std::slice;
 mod vorbis;
 mod archive;
 mod resource_index;
+mod resource_cache;
 mod zlib;
 mod indexed;
 mod nck;

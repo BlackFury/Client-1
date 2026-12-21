@@ -1,5 +1,5 @@
 //! Legacy index parsing: byte-exact formats, no native struct casts on disk.
-//! C++ retains lookup/caching semantics and takes copies of the validated entries.
+//! Rust retains validated entries and name lookup; native consumers borrow metadata.
 use crate::archive;
 use std::ffi::c_void;
 use std::collections::HashMap;

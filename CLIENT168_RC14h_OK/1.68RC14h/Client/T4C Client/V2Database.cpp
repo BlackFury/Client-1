@@ -17,6 +17,7 @@
 #include "RustSpriteNck.h"
 #include "RenderLaunch.h"
 #include <new>
+#include <limits.h>
 
 // The decoder and indexed sprite converter share one Rust static library.
 extern "C" int __cdecl t5c_indexed_blit_rgb16(
@@ -30,6 +31,17 @@ extern "C" int __cdecl t5c_indexed_blit_rgb16(
 
 namespace
 {
+    void DestroyNativeSprite(LPV2SPRITEINFO sprite)
+    {
+        if (!sprite) return;
+        delete[] sprite->Data.lpbChunck;
+        sprite->Data.lpbChunck = NULL;
+        if (sprite->Data.lpDDSurface && !g_boQuitApp)
+            sprite->Data.lpDDSurface->Release();
+        sprite->Data.lpDDSurface = NULL;
+        delete sprite;
+    }
+
 	// DirectDraw retains ownership of the surface; the Rust call is synchronous.
 	void BlitIndexedSprite(LPDIRECTDRAWSURFACE surface, const BYTE* pixels, size_t pixelsLen,
 		const BYTE* palette, size_t width, size_t height)
@@ -103,7 +115,6 @@ CV2Database::CV2Database()
 	m_dwLastFileindexLoaded = -1;
 
 	m_bIndexLoaded = FALSE;
-    m_cache = NULL;
 
 	InitializeCriticalSection(&csThreadLock);
 }
@@ -111,7 +122,8 @@ CV2Database::CV2Database()
 // Destructor ////////////////////////////////////////////////////////////////////////////
 CV2Database::~CV2Database()
 {
-	DeleteCriticalSection(&csThreadLock);
+    Release();
+    DeleteCriticalSection(&csThreadLock);
 
 	for (int i = 0; i < NB_FILES; i++)
 	{
@@ -122,69 +134,53 @@ CV2Database::~CV2Database()
 		delete[] m_pDataBuffer;
 	m_pDataBuffer = NULL;
 
-	// Delete IndexInfo
-	Release();
 }
 
 void CV2Database::Release(void)
 {
-    if (m_cache)
+    EnterCriticalSection(&csThreadLock);
+    if (m_nativeCache.Valid())
     {
-        for (size_t i = 0; i < m_resourceIndex.Count(); ++i)
+        T5cCacheStats stats = {};
+        if (m_nativeCache.Stats(stats))
         {
-            LPDATAHEADER ii = &m_cache[i];
-            if (ii->lpSpriteInfo)
-            {
-                if (ii->lpSpriteInfo->Data.lpbChunck)
-                    delete[] ii->lpSpriteInfo->Data.lpbChunck;
-                else if (ii->lpSpriteInfo->Data.lpDDSurface && !g_boQuitApp)
-                    ii->lpSpriteInfo->Data.lpDDSurface->Release();
-                delete ii->lpSpriteInfo;
-            }
+            char trace[256] = {};
+            _snprintf_s(trace, sizeof(trace), _TRUNCATE,
+                "Rust sprite cache shutdown: acquired=%llu released=%llu cancelled=%llu published=%llu evicted=%llu live_refs=%llu resident=%llu",
+                static_cast<unsigned long long>(stats.acquisitions),
+                static_cast<unsigned long long>(stats.releases),
+                static_cast<unsigned long long>(stats.cancellations),
+                static_cast<unsigned long long>(stats.publications),
+                static_cast<unsigned long long>(stats.evictions),
+                static_cast<unsigned long long>(stats.references),
+                static_cast<unsigned long long>(stats.resident));
+            t5c::render::TraceRenderLaunch("resource-cache", trace);
         }
-        delete[] m_cache;
-        m_cache = NULL;
+        // AppManagement calls this after its consumers have stopped.
+        for (size_t i = 0, count = m_resourceIndex.Count(); i < count; ++i)
+            while (void* object = m_nativeCache.Take(i, true))
+                DestroyNativeSprite(static_cast<LPV2SPRITEINFO>(object));
+        m_nativeCache.Reset();
     }
     m_resourceIndex.Reset();
+    LeaveCriticalSection(&csThreadLock);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
 // Release an Object into the Database.
-// 
 //////////////////////////////////////////////////////////////////////////////////////////
 void CV2Database::Release(LPCTSTR lpszID)
 {
-	EnterCriticalSection(&csThreadLock);
-
-    LPDATAHEADER ii = FindEntry(lpszID);
-    if (!ii)
+    EnterCriticalSection(&csThreadLock);
+    const size_t ordinal = FindEntry(lpszID);
+    if (ordinal != static_cast<size_t>(-1) && m_nativeCache.Release(ordinal))
     {
-        LeaveCriticalSection(&csThreadLock);
-        return;
+        // Rust transfers ownership only at zero references, exactly once
+        // per native object (including older representations of this ID).
+        while (void* object = m_nativeCache.Take(ordinal))
+            DestroyNativeSprite(static_cast<LPV2SPRITEINFO>(object));
     }
-
-	if (ii->dwCount)
-	{
-		ii->dwCount--;
-	}
-
-	if (!ii->dwCount && ii->lpSpriteInfo)
-	{
-		if (ii->lpSpriteInfo->Data.lpbChunck)
-		{
-			delete[] ii->lpSpriteInfo->Data.lpbChunck;
-			ii->lpSpriteInfo->Data.lpbChunck = NULL;
-		}
-		else if (ii->lpSpriteInfo->Data.lpDDSurface && !g_boQuitApp)
-		{
-			ii->lpSpriteInfo->Data.lpDDSurface->Release();
-			ii->lpSpriteInfo->Data.lpDDSurface = NULL;
-		}
-		delete ii->lpSpriteInfo;
-		ii->lpSpriteInfo = NULL;
-	}
-
-	LeaveCriticalSection(&csThreadLock);
+    LeaveCriticalSection(&csThreadLock);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -193,7 +189,7 @@ void CV2Database::Release(LPCTSTR lpszID)
 //////////////////////////////////////////////////////////////////////////////////////////
 void  CV2Database::LoadIndex()
 {
-    if (m_bIndexLoaded || m_cache) return;
+    if (m_bIndexLoaded || m_nativeCache.Valid()) return;
 	// load temporary index files...
 	char   strChksumMd5[33];
 	char   *pstrMD5Part2 = &strChksumMd5[16];
@@ -272,21 +268,13 @@ void  CV2Database::LoadIndex()
         return;
     }
 
-    // One stable native slot per record ordinal, with no second string map.
-    // Rust returns the last matching ordinal for duplicate sprite IDs.
-    LPDATAHEADER cache = new (std::nothrow) DATAHEADER[index.Count()]();
-    if (!cache)
-        return;
-    for (size_t i = 0; i < index.Count(); ++i)
+    // Metadata remains in the Rust index; native object addresses and
+    // usage counts live in a separate Rust cache with the same ordinals.
+    T5cResourceCache cache(index.Count());
+    if (!cache.Valid())
     {
-        T5cSpriteIndexEntry entry;
-        if (!index.Get(i, entry))
-        {
-            delete[] cache;
-            return;
-        }
-        cache[i].dwFileOffset = entry.offset;
-        cache[i].dwDataFileIndex = entry.file;
+        t5c::render::TraceRenderLaunch("resource-cache", "Rust sprite cache allocation failed");
+        return;
     }
 
     char trace[160] = {};
@@ -296,7 +284,10 @@ void  CV2Database::LoadIndex()
         static_cast<unsigned>(index.Unique()));
     t5c::render::TraceRenderLaunch("resource-index", trace);
     m_resourceIndex.Swap(index);
-    m_cache = cache;
+    m_nativeCache.Swap(cache);
+    _snprintf_s(trace, sizeof(trace), _TRUNCATE, "Rust sprite cache ready: %u slots",
+        static_cast<unsigned>(m_resourceIndex.Count()));
+    t5c::render::TraceRenderLaunch("resource-cache", trace);
 
 
 	//load data memory map file...
@@ -341,96 +332,90 @@ bool CV2Database::HasSprite(LPCTSTR lpszID)
     if (!lpszID || !*lpszID) return false;
     EnterCriticalSection(&csThreadLock);
     if (!m_bIndexLoaded) LoadIndex();
-    const bool found = FindEntry(lpszID) != NULL;
+    const bool found = FindEntry(lpszID) != static_cast<size_t>(-1);
     LeaveCriticalSection(&csThreadLock);
     return found;
 }
 
 DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DWORD dwRelativeIndex,
-	LPBYTE  lpPal, int iPalIndex)
+    LPBYTE lpPal, int iPalIndex)
 {
-	EnterCriticalSection(&csThreadLock);
+    if (!lplpSpriteInfo) return 0;
+    EnterCriticalSection(&csThreadLock);
+    *lplpSpriteInfo = NULL;
+    if (!m_bIndexLoaded) LoadIndex();
 
-	if (!m_bIndexLoaded)
-		LoadIndex();
-
-    LPDATAHEADER ii = FindEntry(lpszID);
-    if (!ii || !lplpSpriteInfo)
+    const size_t ordinal = FindEntry(lpszID);
+    void* current = NULL;
+    if (ordinal == static_cast<size_t>(-1) || !m_nativeCache.Acquire(ordinal, current))
     {
         LeaveCriticalSection(&csThreadLock);
         return 0;
     }
+    LPV2SPRITEINFO cached = static_cast<LPV2SPRITEINFO>(current);
+    // Keep the historical representation selection, including palette
+    // variants. Rust retains any replaced object until all ID users release.
+    if ((iPalIndex == 0 && cached && cached->Data.lpbChunck) || (iPalIndex == 1 && cached))
+    {
+        *lplpSpriteInfo = cached;
+        LeaveCriticalSection(&csThreadLock);
+        return 1;
+    }
 
-	ii->dwCount++; // Increment Usage Count
+    T5cSpriteIndexEntry entry;
+    LPV2SPRITEINFO sprite = new (std::nothrow) V2SPRITEINFO();
+    DATAHEADER nativeMetadata = {};
+    bool loaded = false;
+    if (sprite && m_resourceIndex.Get(ordinal, entry) && entry.file < NB_FILES &&
+        entry.offset <= static_cast<unsigned int>(INT_MAX - sizeof(V2SPRITEHEADER)) &&
+        m_pDataBuffer[entry.file].TryRead(&sprite->Header, sizeof(V2SPRITEHEADER), entry.offset))
+    {
+        nativeMetadata.dwFileOffset = entry.offset;
+        nativeMetadata.dwDataFileIndex = entry.file;
+        sprite->Header.dwCompType ^= 0xAAAA;
+        sprite->Header.flag1 ^= 0x1458;
+        sprite->Header.dwWidth ^= 0x1234;
+        sprite->Header.dwHeight ^= 0x6242;
+        sprite->Header.shOffX1 ^= 0x2355;
+        sprite->Header.shOffY1 ^= 0xF6C3;
+        sprite->Header.shOffX2 ^= 0xAAF3;
+        sprite->Header.shOffY2 ^= 0xAAAA;
+        sprite->Header.ushTransparency ^= 0x4321;
+        sprite->Header.ushTransColor ^= 0x1234;
+        sprite->Header.dwDataUnpack ^= 0xDDCCBBAA;
+        sprite->Header.dwDataPack ^= 0xAABBCCDD;
 
-	if ((iPalIndex == 0 && ii->lpSpriteInfo && ii->lpSpriteInfo->Data.lpbChunck) || (iPalIndex == 1 && ii->lpSpriteInfo))
-	{
-		*lplpSpriteInfo = ii->lpSpriteInfo; // This Graphics is already loaded in memory.
-	}
-	else
-	{
-		*lplpSpriteInfo = new V2SPRITEINFO;
+        const int dwOffsetData = static_cast<int>(entry.offset + sizeof(V2SPRITEHEADER));
+        switch (sprite->Header.dwCompType)
+        {
+        case COMP_DD:
+            loaded = LoadSprite_DD(&sprite, &nativeMetadata, dwOffsetData);
+            break;
+        case COMP_NCK:
+            loaded = LoadSprite_NCK(&sprite, &nativeMetadata, lpszID, lpPal, iPalIndex, dwOffsetData);
+            break;
+        case COMP_ZIP:
+            loaded = LoadSprite_ZIP(&sprite, &nativeMetadata, lpszID, lpPal, iPalIndex, dwOffsetData);
+            break;
+        case COMP_NULL:
+            loaded = true;
+            break;
+        default:
+            break;
+        }
+    }
 
-		//get the data buffer
-		m_pDataBuffer[ii->dwDataFileIndex].CpyMemory(&(*lplpSpriteInfo)->Header, sizeof(V2SPRITEHEADER), ii->dwFileOffset);
-
-		(*lplpSpriteInfo)->Header.dwCompType ^= 0xAAAA;
-		(*lplpSpriteInfo)->Header.flag1 ^= 0x1458;
-		(*lplpSpriteInfo)->Header.dwWidth ^= 0x1234;
-		(*lplpSpriteInfo)->Header.dwHeight ^= 0x6242;
-		(*lplpSpriteInfo)->Header.shOffX1 ^= 0x2355;
-		(*lplpSpriteInfo)->Header.shOffY1 ^= 0xF6C3;
-		(*lplpSpriteInfo)->Header.shOffX2 ^= 0xAAF3;
-		(*lplpSpriteInfo)->Header.shOffY2 ^= 0xAAAA;
-		(*lplpSpriteInfo)->Header.ushTransparency ^= 0x4321;
-		(*lplpSpriteInfo)->Header.ushTransColor ^= 0x1234;
-		(*lplpSpriteInfo)->Header.dwDataUnpack ^= 0xDDCCBBAA;
-		(*lplpSpriteInfo)->Header.dwDataPack ^= 0xAABBCCDD;
-
-		int dwOffsetData = ii->dwFileOffset + sizeof(V2SPRITEHEADER);
-
-		// Type of Sprite Format
-		switch ((*lplpSpriteInfo)->Header.dwCompType)
-		{
-		case COMP_DD:  // Raw Format.
-			if (!LoadSprite_DD(lplpSpriteInfo, ii, dwOffsetData))
-			{
-				delete *lplpSpriteInfo;
-				*lplpSpriteInfo = NULL;
-				--ii->dwCount;
-				LeaveCriticalSection(&csThreadLock);
-				return 0;
-			}
-			break;
-		case COMP_NCK: // No Color Key Format.
-			if (!LoadSprite_NCK(lplpSpriteInfo, ii, lpszID, lpPal, iPalIndex, dwOffsetData))
-			{
-				delete *lplpSpriteInfo;
-				*lplpSpriteInfo = NULL;
-				--ii->dwCount;
-				LeaveCriticalSection(&csThreadLock);
-				return 0; // The sprite caller already handles missing assets.
-			}
-			break;
-		case COMP_ZIP:
-			if (!LoadSprite_ZIP(lplpSpriteInfo, ii, lpszID, lpPal, iPalIndex, dwOffsetData))
-			{
-				delete *lplpSpriteInfo;
-				*lplpSpriteInfo = NULL;
-				--ii->dwCount;
-				LeaveCriticalSection(&csThreadLock);
-				return 0;
-			}
-			break;
-		case COMP_NULL:
-			ii->lpSpriteInfo = *lplpSpriteInfo;
-			(*lplpSpriteInfo)->Data.lpbChunck = 0;
-			(*lplpSpriteInfo)->Data.lpDDSurface = 0;
-			break;
-		}
-	}
-	LeaveCriticalSection(&csThreadLock);
-	return 1;
+    if (!loaded || !m_nativeCache.Publish(ordinal, sprite))
+    {
+        // A failed decode/publication never replaces a live cache entry.
+        DestroyNativeSprite(sprite);
+        m_nativeCache.Cancel(ordinal);
+        LeaveCriticalSection(&csThreadLock);
+        return 0;
+    }
+    *lplpSpriteInfo = sprite;
+    LeaveCriticalSection(&csThreadLock);
+    return 1;
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -515,7 +500,6 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 		return false;
 	}
 
-	ii->lpSpriteInfo = *lplpSpriteInfo;
 	return true;
 }
 
@@ -613,7 +597,6 @@ bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 		}
 	}
 
-	ii->lpSpriteInfo = *lplpSpriteInfo;
 	return true;
 }
 
@@ -665,7 +648,6 @@ bool CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii,
 		delete[](*lplpSpriteInfo)->Data.lpbChunck;
 	(*lplpSpriteInfo)->Data.lpbChunck = NULL;
 
-	ii->lpSpriteInfo = *lplpSpriteInfo;
 	return true;
 }
 
@@ -726,20 +708,19 @@ void CV2Database::LoadSpriteUnpack_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEAD
 		pchUnpackData, unpackedSize, lpPal, wWidth, wHeight);
 }
 
-LPDATAHEADER CV2Database::FindEntry(LPCTSTR lpszID) const
+size_t CV2Database::FindEntry(LPCTSTR lpszID) const
 {
-    const size_t ordinal = m_resourceIndex.Find(lpszID);
-    return m_cache && ordinal < m_resourceIndex.Count() ? &m_cache[ordinal] : NULL;
+    return m_nativeCache.Valid() ? m_resourceIndex.Find(lpszID) : static_cast<size_t>(-1);
 }
 
 void CV2Database::GetOffsetAndDB(LPSTR lpszID, long &dwOffset, char &bDB)
 {
     EnterCriticalSection(&csThreadLock);
-    if (!m_bIndexLoaded)
-        LoadIndex();
-    LPDATAHEADER ii = FindEntry(lpszID);
-    dwOffset = ii ? ii->dwFileOffset : 0;
-    bDB = ii ? static_cast<char>(ii->dwDataFileIndex) : 0;
+    if (!m_bIndexLoaded) LoadIndex();
+    T5cSpriteIndexEntry entry;
+    const bool found = m_resourceIndex.Get(FindEntry(lpszID), entry);
+    dwOffset = found ? entry.offset : 0;
+    bDB = found ? static_cast<char>(entry.file) : 0;
     LeaveCriticalSection(&csThreadLock);
 }
 

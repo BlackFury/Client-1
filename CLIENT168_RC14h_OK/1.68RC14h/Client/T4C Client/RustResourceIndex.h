@@ -43,7 +43,7 @@ extern "C" {
 }
 
 // Rust owns the parsed index and named lookup for its entire lifetime.
-// Native objects remain in C++ cache slots at the original record ordinals.
+// A separate Rust cache tracks native addresses and counts at these ordinals.
 class T5cResourceIndex {
     void* handle_;
     T5cResourceIndex(const T5cResourceIndex&) = delete;

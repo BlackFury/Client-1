@@ -4,6 +4,7 @@
 // Include File.
 #include "V2Sprite.h"
 #include "RustResourceIndex.h"
+#include "RustResourceCache.h"
 #pragma warning( disable : 4786 )
 #include <map>
 #include <functional>
@@ -102,8 +103,8 @@ typedef class CV2Database
 	private:
 		CRITICAL_SECTION csThreadLock;
         T5cResourceIndex m_resourceIndex;
-        LPDATAHEADER m_cache;
-        LPDATAHEADER FindEntry(LPCTSTR lpszID) const; 
+        T5cResourceCache m_nativeCache;
+        size_t FindEntry(LPCTSTR lpszID) const; 
 
 	public:
       

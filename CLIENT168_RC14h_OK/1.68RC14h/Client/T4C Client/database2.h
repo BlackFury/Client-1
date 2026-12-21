@@ -3,6 +3,7 @@
 
 #include "MemMapFile.h"
 #include "RustResourceIndex.h"
+#include "RustResourceCache.h"
 
 typedef struct _VSBINFO {
    WORD wHertz;
@@ -24,7 +25,6 @@ class VSBDataBase {
    public:
       BOOL boIndexLoad;
       MemMapFile lpbDataBuffer;
-      VSBINDEXINFO *IndexInfo;
       DWORD dwNbIndex;
       QWORD qwOffset;
       CRITICAL_SECTION csThreadLock;
@@ -37,6 +37,7 @@ class VSBDataBase {
       void Release(int);
    private:
       T5cResourceIndex m_resourceIndex;
+      T5cResourceCache m_nativeCache;
 };
 // Unique Global
 extern VSBDataBase ug_Database2_44444;

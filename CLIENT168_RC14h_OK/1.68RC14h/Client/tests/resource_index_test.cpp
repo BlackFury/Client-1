@@ -8,6 +8,9 @@
 #include "Random.h"
 #include "RustArchive.h"
 #include "RustResourceIndex.h"
+#include "RustResourceCache.h"
+#include <thread>
+#include <atomic>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
@@ -56,9 +59,83 @@ static void* OpenVSB(const wchar_t* path)
     return t5c_archive_open(reinterpret_cast<const uint16_t*>(path), wcslen(path), 1, &size);
 }
 
+// A real native allocation crosses the ABI as an opaque address and is
+// destroyed only after Rust returns it. This mirrors sprite and VSB objects.
+struct NativeFixture {
+    int value;
+    int* destroyed;
+    NativeFixture(int n, int* count) : value(n), destroyed(count) {}
+    ~NativeFixture() { ++*destroyed; }
+};
+
+static int TestNativeCache()
+{
+    T5cResourceCache cache(3);
+    CHECK(cache.Valid());
+    int destroyed = 0;
+    void* current = reinterpret_cast<void*>(1);
+    CHECK(!cache.Acquire(3, current) && !current);
+    CHECK(cache.Acquire(0, current) && !current);
+    NativeFixture* a = new NativeFixture(11, &destroyed);
+    CHECK(cache.Publish(0, a));
+    CHECK(cache.Acquire(0, current) && current == a);
+    CHECK(static_cast<NativeFixture*>(current)->value == 11);
+    // Simulate a change in sprite representation while an old user lives.
+    NativeFixture* b = new NativeFixture(22, &destroyed);
+    CHECK(cache.Publish(0, b));
+    CHECK(cache.Acquire(0, current) && current == b);
+    cache.Cancel(0); // failed load after acquisition
+    CHECK(!cache.Release(0));
+    CHECK(!cache.Take(0) && destroyed == 0 && a->value == 11 && b->value == 22);
+    CHECK(cache.Release(0));
+    CHECK(cache.Take(0) == b);
+    delete b;
+    CHECK(cache.Take(0) == a);
+    delete a;
+    CHECK(!cache.Take(0) && destroyed == 2);
+    CHECK(cache.Release(0) && !cache.Take(0)); // excess release
+
+    // Model simultaneous sound references: object is first published under
+    // the database lock, then several consumers acquire and release it.
+    NativeFixture* sound = new NativeFixture(33, &destroyed);
+    CHECK(cache.Acquire(1, current) && !current && cache.Publish(1, sound));
+    std::atomic<bool> parity(true);
+    std::vector<std::thread> consumers;
+    for (int i = 0; i < 4; ++i)
+        consumers.emplace_back([&] {
+            for (int n = 0; n < 100; ++n)
+            {
+                void* ptr = NULL;
+                if (!cache.Acquire(1, ptr) || ptr != sound || cache.Release(1))
+                    parity = false;
+            }
+        });
+    for (auto& worker : consumers) worker.join();
+    CHECK(parity && !cache.Take(1) && sound->value == 33);
+    CHECK(cache.Release(1) && cache.Take(1) == sound);
+    delete sound;
+
+    // Ordered shutdown can drain a still-referenced resource exactly once.
+    NativeFixture* shutdown = new NativeFixture(44, &destroyed);
+    CHECK(cache.Acquire(2, current) && cache.Publish(2, shutdown));
+    CHECK(!cache.Take(2) && cache.Take(2, true) == shutdown);
+    delete shutdown;
+    CHECK(!cache.Take(2, true) && destroyed == 4);
+    T5cCacheStats stats = {};
+    CHECK(cache.Stats(stats));
+    CHECK(stats.references == 0 && stats.resident == 0);
+    CHECK(stats.acquisitions == 405 && stats.cancellations == 1 &&
+          stats.releases == 403 && stats.publications == 4 && stats.evictions == 4);
+    T5cResourceCache invalid;
+    CHECK(!invalid.Acquire(0, current) && !invalid.Stats(stats));
+    puts("Rust native resource cache ABI: shared references, variant lifetime, failed load, concurrent sound references, shutdown, exactly-once native destruction OK");
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     CHECK(argc == 2);
+    CHECK(TestNativeCache() == 0);
     CHECK(SetCurrentDirectoryW(argv[1]));
 
     std::vector<LegacySprite> old(4);

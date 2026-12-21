@@ -20,48 +20,49 @@ VSBDataBase::VSBDataBase(void) {
    boIndexLoad = FALSE;
    qwOffset = 0;
    dwNbIndex = 0;
-   IndexInfo = NULL;
 	InitializeCriticalSection( &csThreadLock );
 }
 
-VSBDataBase::~VSBDataBase(void) {
-   DeleteCriticalSection( &csThreadLock );
-
-	lpbDataBuffer.Release();
-
-   if (IndexInfo) {
-      for (UINT i = 0; i < dwNbIndex; i++) {
-         if (IndexInfo[i].lpszID) 
-         {
-            delete[] IndexInfo[i].lpszID;
-            IndexInfo[i].lpszID = NULL;
-         }
-         if (IndexInfo[i].lpvsbInfo)
-         {
-            delete IndexInfo[i].lpvsbInfo;
-            IndexInfo[i].lpvsbInfo = NULL;
-         }
-      }
-      delete [] IndexInfo;
-      IndexInfo = NULL;
-   }
+VSBDataBase::~VSBDataBase(void)
+{
+    if (m_nativeCache.Valid())
+    {
+        T5cCacheStats stats = {};
+        if (m_nativeCache.Stats(stats))
+        {
+            char trace[256] = {};
+            _snprintf_s(trace, sizeof(trace), _TRUNCATE,
+                "Rust VSB cache shutdown: acquired=%llu released=%llu cancelled=%llu published=%llu evicted=%llu live_refs=%llu resident=%llu",
+                static_cast<unsigned long long>(stats.acquisitions),
+                static_cast<unsigned long long>(stats.releases),
+                static_cast<unsigned long long>(stats.cancellations),
+                static_cast<unsigned long long>(stats.publications),
+                static_cast<unsigned long long>(stats.evictions),
+                static_cast<unsigned long long>(stats.references),
+                static_cast<unsigned long long>(stats.resident));
+            t5c::render::TraceRenderLaunch("resource-cache", trace);
+        }
+        for (size_t i = 0; i < dwNbIndex; ++i)
+            while (void* object = m_nativeCache.Take(i, true))
+                delete static_cast<LPVSBINFO>(object);
+        m_nativeCache.Reset();
+    }
+    m_resourceIndex.Reset();
+    lpbDataBuffer.Release();
+    DeleteCriticalSection(&csThreadLock);
 }
 
-void VSBDataBase::Release(int dwIndexPos) 
+void VSBDataBase::Release(int dwIndexPos)
 {
-   if (!IndexInfo || dwIndexPos < 0 || static_cast<DWORD>(dwIndexPos) >= dwNbIndex)
-      return;
-   if (IndexInfo[dwIndexPos].dwCount)
-      IndexInfo[dwIndexPos].dwCount--;
-
-   if (!IndexInfo[dwIndexPos].dwCount && IndexInfo[dwIndexPos].lpvsbInfo)  
-   {
-      if (IndexInfo[dwIndexPos].lpvsbInfo) 
-      {
-         delete IndexInfo[dwIndexPos].lpvsbInfo;
-         IndexInfo[dwIndexPos].lpvsbInfo = 0;
-      }
-   } 
+    // Recursive when the existing sound filter already owns this lock.
+    EnterCriticalSection(&csThreadLock);
+    if (dwIndexPos >= 0 && static_cast<DWORD>(dwIndexPos) < dwNbIndex &&
+        m_nativeCache.Release(static_cast<size_t>(dwIndexPos)))
+    {
+        while (void* object = m_nativeCache.Take(static_cast<size_t>(dwIndexPos)))
+            delete static_cast<LPVSBINFO>(object);
+    }
+    LeaveCriticalSection(&csThreadLock);
 }
 
 void VSBDataBase::LoadIndex(void) {
@@ -82,34 +83,15 @@ void VSBDataBase::LoadIndex(void) {
         lpbDataBuffer.Release();
         return;
     }
-    VSBINDEXINFO* entries = new (std::nothrow) VSBINDEXINFO[index.Count()]();
-    if (!entries)
-        return;
-    for (size_t i = 0; i < index.Count(); ++i)
+    T5cResourceCache cache(index.Count());
+    if (!cache.Valid())
     {
-        T5cSoundIndexEntry entry;
-        if (index.Get(i, entry))
-        {
-            const size_t len = strlen(reinterpret_cast<const char*>(entry.name));
-            entries[i].lpszID = new (std::nothrow) TCHAR[len + 1];
-            if (entries[i].lpszID)
-            {
-                memcpy(entries[i].lpszID, entry.name, len + 1);
-                entries[i].dwOffset = entry.offset;
-                entries[i].dwSize = entry.size;
-                entries[i].wHertz = entry.rate;
-                entries[i].bBits = entry.bits;
-                continue;
-            }
-        }
-        // Never publish a partly constructed legacy cache.
-        for (size_t j = 0; j <= i; ++j)
-            delete[] entries[j].lpszID;
-        delete[] entries;
+        t5c::render::TraceRenderLaunch("resource-cache", "Rust VSB cache allocation failed");
         lpbDataBuffer.Release();
         return;
     }
-    IndexInfo = entries;
+    // Rust retains sound names and metadata; no second C++ index array.
+    m_nativeCache.Swap(cache);
     dwNbIndex = static_cast<DWORD>(index.Count());
     qwOffset = index.VsbEnd();
     m_resourceIndex.Swap(index);
@@ -117,57 +99,51 @@ void VSBDataBase::LoadIndex(void) {
     _snprintf_s(trace, sizeof(trace), _TRUNCATE, "Rust VSB index parsed: %u records, %u unique IDs (Rust lookup active)",
         static_cast<unsigned>(dwNbIndex), static_cast<unsigned>(m_resourceIndex.Unique()));
     t5c::render::TraceRenderLaunch("resource-index", trace);
+    _snprintf_s(trace, sizeof(trace), _TRUNCATE, "Rust VSB cache ready: %u slots", static_cast<unsigned>(dwNbIndex));
+    t5c::render::TraceRenderLaunch("resource-cache", trace);
 }
 
-DWORD VSBDataBase::LoadWave( 
- LPTSTR    lpszID,	  // ID of the Object
- LPVSBINFO *lplpvsbInfo  // Ptr of a CV2Sprite Type
-) {
-	EnterCriticalSection( &csThreadLock );
-	
-	if (!boIndexLoad) LoadIndex();
-    if (!lplpvsbInfo || !lpszID) {
+DWORD VSBDataBase::LoadWave(LPTSTR lpszID, LPVSBINFO *lplpvsbInfo)
+{
+    if (!lplpvsbInfo) return 0xFFFFFFFF;
+    *lplpvsbInfo = NULL;
+    if (!lpszID) return 0xFFFFFFFF;
+    EnterCriticalSection(&csThreadLock);
+    if (!boIndexLoad) LoadIndex();
+
+    const size_t ordinal = m_resourceIndex.Find(lpszID);
+    T5cSoundIndexEntry entry;
+    void* current = NULL;
+    if (ordinal >= dwNbIndex || !m_resourceIndex.Get(ordinal, entry) ||
+        entry.offset == 0xFFFFFFFF || !m_nativeCache.Acquire(ordinal, current))
+    {
         LeaveCriticalSection(&csThreadLock);
+        LOG << "Error With Sound ID : " << lpszID << ".\r\n";
         return 0xFFFFFFFF;
     }
-    *lplpvsbInfo = NULL;
-	
-    // Rust retains the first matching record's original ordinal.
-    const size_t ordinal = m_resourceIndex.Find(lpszID);
-    const DWORD dwIdxPos = static_cast<DWORD>(ordinal);
-    const DWORD Offset = IndexInfo && ordinal < dwNbIndex
-        ? IndexInfo[ordinal].dwOffset : 0xFFFFFFFF;
 
-   if (Offset == 0xFFFFFFFF) {
-	// Cannot find the Sprite ID
-      LeaveCriticalSection( &csThreadLock );
-		LOG << "Error With Sound ID : " << lpszID << ".\r\nDebug Info -----\r\n NbIndex [" << dwNbIndex << "] \r\n";
-   	for (DWORD Index = 0; Index < dwNbIndex; Index++) {
-         LOG << IndexInfo[Index].lpszID << "\r\n";
-		}
-      return 0xFFFFFFFF;
-	}
-
-   // Increment Usage Count
-	IndexInfo[dwIdxPos].dwCount++;
-	
-	if (IndexInfo[dwIdxPos].lpvsbInfo) {
-	// This Graphics is already loaded in memory.
-		*lplpvsbInfo = IndexInfo[dwIdxPos].lpvsbInfo;
-		LOG << "Get OLD Sound\r\n";
-	} else {
-      *lplpvsbInfo = new VSBINFO;
-
-      qwOffset = Offset;
-
-      (*lplpvsbInfo)->wHertz = IndexInfo[dwIdxPos].wHertz;
-      (*lplpvsbInfo)->bBits = IndexInfo[dwIdxPos].bBits;
-      (*lplpvsbInfo)->dwSize = IndexInfo[dwIdxPos].dwSize;
-		IndexInfo[dwIdxPos].lpvsbInfo = *lplpvsbInfo;
-   } 
-	LeaveCriticalSection( &csThreadLock );
-
-   return dwIdxPos;
+    LPVSBINFO info = static_cast<LPVSBINFO>(current);
+    if (!info)
+    {
+        info = new (std::nothrow) VSBINFO;
+        if (info)
+        {
+            info->wHertz = entry.rate;
+            info->bBits = entry.bits;
+            info->dwSize = entry.size;
+        }
+        if (!info || !m_nativeCache.Publish(ordinal, info))
+        {
+            delete info;
+            m_nativeCache.Cancel(ordinal);
+            LeaveCriticalSection(&csThreadLock);
+            return 0xFFFFFFFF;
+        }
+        qwOffset = entry.offset;
+    }
+    *lplpvsbInfo = info;
+    LeaveCriticalSection(&csThreadLock);
+    return static_cast<DWORD>(ordinal);
 }
 
 DWORD VSBDataBase::LoadChunck( 
@@ -179,14 +155,14 @@ DWORD VSBDataBase::LoadChunck(
 ) {
    EnterCriticalSection( &csThreadLock );
 	
-   if (!IndexInfo || dwIdxPos >= dwNbIndex ||
-       dwOffLoad > IndexInfo[dwIdxPos].dwSize ||
-       dwMaxLoad > IndexInfo[dwIdxPos].dwSize - dwOffLoad)
+   T5cSoundIndexEntry entry;
+   if (dwIdxPos >= dwNbIndex || !m_resourceIndex.Get(dwIdxPos, entry) ||
+       dwOffLoad > entry.size || dwMaxLoad > entry.size - dwOffLoad)
    {
       LeaveCriticalSection(&csThreadLock);
       return 0xFFFFFFFF;
    }
-   qwOffset = static_cast<QWORD>(IndexInfo[dwIdxPos].dwOffset) + dwOffLoad;
+   qwOffset = static_cast<QWORD>(entry.offset) + dwOffLoad;
    GetFromBuffer3(lpBuffer, dwMaxLoad);
 
 	LeaveCriticalSection( &csThreadLock );

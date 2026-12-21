@@ -163,9 +163,10 @@ duplicates resolve to their first (sound handles retain the original ordinal).
 A byte-folding table from the native CRT preserves legacy identifier comparison
 without Unicode conversion. Palette lookup preserves the reverse scan, strict
 longest prefix, and numbered suffix rules, with the original default palette.
-The duplicate C++ sprite name map is removed; native sprite and sound objects
-and reference counts remain in C++ cache slots, indexed by Rust ordinals.
-Native palette bytes are kept alive in the C++ palette cache. On lookup failure
+The duplicate C++ sprite and VSB metadata arrays and name maps are removed.
+Sprite and VSB metadata remain in Rust indexes; Rust caches own opaque native
+object addresses and reference counts at those same ordinals. The C++ native
+objects and the native palette byte buffers remain in their original layouts. On lookup failure
 the existing missing-resource behavior is retained.
 
 T5C-render.log records "Rust DDA index parsed", "Rust palette index parsed",
@@ -178,7 +179,7 @@ reads. No format, resource files, server or network protocol changes.
 CI compares the Rust lookup against historical C++ stricmp/strnicmp and
 GetPal behavior, including duplicate names, reverse ties, numbered palettes,
 missing names, case folding, and long VSB names. All three index log lines
-now include "Rust lookup active". Native cache object ownership is unchanged.
+now include "Rust lookup active".
 
 
 ## Software cursor ownership (SDL3 / Win32)
@@ -193,3 +194,27 @@ restore the native cursor. T5C-render.log records "software cursor owns
 game client" and "native cursor restored" when ownership changes. CI
 exercises focus/edge/overlap policy, unexpected native-cursor restoration,
 and real SDL3 hide/show state on the external Win32 HWND.
+
+## Native sprite and VSB resource cache (Rust)
+
+Rust owns stable ordinal slots, checked reference counts, cached native object
+addresses, and the decision to release. C++ holds its existing database lock
+through acquisition/decode/publication or release/eviction and remains solely
+responsible for constructing and destroying native sprite and sound objects;
+Rust never dereferences or deletes foreign addresses. A failed load cancels
+only its own acquisition and never replaces an existing cached object.
+The legacy sprite cache selects representations using the same palette rules
+as before. Replaced representations remain alive until the last reference to
+their resource ID, then all addresses are transferred once for native
+destruction. Forced draining happens only during ordered shutdown; the
+existing shutdown surface-release guard stays in place. VSB PCM chunk reads
+keep the same encrypted archive handle and original sound ordinal. Ogg
+overrides and the native audio playback buffer manager are unchanged.
+
+The startup logs include "Rust sprite cache ready" and, if VSB is opened,
+"Rust VSB cache ready"; shutdown statistics report references, publications,
+cancellations and evictions before force-draining. CI tests Rust reference
+counting, variant lifetime, rollback, invalid slots, overflow and shutdown;
+a Win32 test publishes real C++ allocations, exercises concurrent sound
+references, and checks exactly-once native destruction. Check repeated sprite
+loading, equipment palettes, combat, zone changes, VSB-only sounds and exit.

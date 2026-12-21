@@ -369,6 +369,10 @@ jobs:
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing Rust resource index symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms Rust resource index integration.'
+          foreach ($symbol in @('t5c_cache_create','t5c_cache_acquire','t5c_cache_publish','t5c_cache_cancel','t5c_cache_release','t5c_cache_take','t5c_cache_stats','t5c_cache_free')) {
+            if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing Rust resource cache symbol: $symbol" }
+          }
+          Write-Host 'T4C.exe linker map confirms Rust native resource cache integration.' 
 
 
           # Fail the build if either binary imports an obsolete graphics/input/audio DLL.
