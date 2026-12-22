@@ -82,6 +82,7 @@ mod tests {
     fn render(device:&wgpu::Device,queue:&wgpu::Queue,input:&[u8],
               src:[u32;2],pitch:usize,dst:[u32;2],format:wgpu::TextureFormat,
               overlay:bool,full_sprite:Option<Option<(u32,u32)>>,allow_packed:bool) -> Vec<u8> {
+        eprintln!("GPU parity render {format:?}, overlay={overlay}, full_sprite={full_sprite:?}, packed={allow_packed}");
         let pipe=NativeFramePipeline::new(device,format).expect("packed frame pipeline");
         let texture=device.create_texture(&wgpu::TextureDescriptor {
             label:Some("native RGB565 test input"),
@@ -164,6 +165,7 @@ mod tests {
             eprintln!("No headless graphics adapter; shader and native eligibility tests still executed.");
             return;
         };
+        eprintln!("Native RGB565 parity adapter: {:?}",adapter.get_info().backend);
         let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label:Some("T5C native RGB565 parity device"),
             required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults(),

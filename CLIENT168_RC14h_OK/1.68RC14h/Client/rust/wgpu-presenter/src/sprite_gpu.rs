@@ -245,12 +245,14 @@ mod tests {
             eprintln!("No headless graphics adapter; shader and CPU parity tests still executed.");
             return;
         };
+        eprintln!("Ordered sprite parity adapter: {:?}",adapter.get_info().backend);
         let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label:Some("T5C sprite test"),required_features:wgpu::Features::empty(),
             required_limits:wgpu::Limits::downlevel_defaults(),
         },None)).expect("headless device");
         let mut layer=SpriteLayer::new(&device,wgpu::TextureFormat::Rgba8Unorm,true).unwrap();
         assert!(layer.packed.is_some(),"{}",layer.packed_status());
+        eprintln!("Ordered sprite pipelines ready.");
         // 2x2 sprite: red, transparent green, blue, white; crop its left column,
         // render at fractional scale (4x2 logical frame -> 6x3 output).
         let sprite=[0x00,0xf8,0xe0,0x07,0x1f,0x00,0xff,0xff];

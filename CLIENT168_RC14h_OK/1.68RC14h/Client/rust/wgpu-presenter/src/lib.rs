@@ -461,7 +461,7 @@ mod windows_presenter {
 mod shader_tests {
     #[test]
     fn presentation_shader_is_valid_wgsl() {
-        for shader in [include_str!("frame.wgsl"),include_str!("sprite.wgsl"),include_str!("packed_frame.wgsl")] {
+        for shader in [include_str!("frame.wgsl"),include_str!("sprite.wgsl"),include_str!("packed_frame.wgsl"),include_str!("packed_sprite.wgsl")] {
             let module = naga::front::wgsl::parse_str(shader).expect("parse WGSL");
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module).expect("validate WGSL");
