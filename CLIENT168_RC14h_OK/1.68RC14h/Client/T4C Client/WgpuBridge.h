@@ -26,6 +26,8 @@ class WgpuBridge {
         int, int, int, int, int, int, unsigned, unsigned, unsigned, unsigned);
     typedef int (__cdecl *QueueRgbaFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
         int, int, int, int, int, int, unsigned);
+    typedef int (__cdecl *WorldProbeFn)(void*,const unsigned char*,const unsigned char*,const unsigned char*,
+        size_t,unsigned,unsigned,unsigned,unsigned,unsigned,void*);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -47,6 +49,8 @@ class WgpuBridge {
     bool nativeSpriteEnabled_;
     bool spriteEnabled_;
     DestroyFn destroy_;
+    WorldProbeFn worldProbe_;
+    bool worldProbeFailed_;
     HWND hwnd_;
     bool borderless_;
     LONG_PTR oldStyle_;
@@ -76,6 +80,7 @@ class WgpuBridge {
         uploadSprite_ = reinterpret_cast<UploadSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_upload_sprite"));
         queueSprite_ = reinterpret_cast<QueueSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_queue_sprite"));
         queueRgba_ = reinterpret_cast<QueueRgbaFn>(GetProcAddress(dll_, "t5c_wgpu_queue_rgba_sprite"));
+        worldProbe_ = reinterpret_cast<WorldProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_probe"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -142,7 +147,7 @@ class WgpuBridge {
 
 public:
     WgpuBridge() : active_(0), dll_(NULL), presenter_(NULL), create_(NULL), upload_(NULL),
-        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), queueRgba_(NULL), nativeSpriteEnabled_(false), spriteEnabled_(true), destroy_(NULL), hwnd_(NULL), borderless_(false), oldStyle_(0) {
+        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), queueRgba_(NULL), nativeSpriteEnabled_(false), spriteEnabled_(true), destroy_(NULL), worldProbe_(NULL), worldProbeFailed_(false), hwnd_(NULL), borderless_(false), oldStyle_(0) {
         InitializeCriticalSection(&lock_);
     }
 
@@ -307,6 +312,19 @@ public:
             return false;
         }
         t5c::diagnostics::FramePresented();
+        return true;
+    }
+
+    bool ProbeWorld(const unsigned char* before,const unsigned char* sprite,const unsigned char* after,
+                    size_t len,unsigned w,unsigned h,bool keyed,unsigned low,unsigned high,void* result) {
+        if (!InterlockedCompareExchange(&active_,0,0)) return false;
+        Guard guard(lock_);
+        if (!presenter_ || !worldProbe_ || worldProbeFailed_) return false;
+        if (!worldProbe_(presenter_,before,sprite,after,len,w,h,keyed?1u:0u,low,high,result)) {
+            worldProbeFailed_=true;
+            Log("world offscreen probe disabled after failure; normal presenter remains active");
+            return false;
+        }
         return true;
     }
 

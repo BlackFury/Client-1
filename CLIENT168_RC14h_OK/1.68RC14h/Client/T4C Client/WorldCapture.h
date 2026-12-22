@@ -3,6 +3,9 @@
 #include "WorldCaptureAbi.h"
 #include "V2Sprite.h"
 #include "RenderLaunch.h"
+#include <vector>
+
+#include "WorldProbeAbi.h"
 
 namespace t5c { namespace world_capture {
 
@@ -49,6 +52,7 @@ public:
             s.named,s.phaseMask,s.badPhases,s.phaseCounts[0],s.phaseCounts[1],s.phaseCounts[2],s.phaseCounts[3],s.phaseCounts[4],
             s.phaseCounts[5],s.phaseCounts[6],s.phaseCounts[7],s.phaseCounts[8],s.phaseCounts[9],s.digest);
         t5c::render::TraceRenderLaunch("world-capture",msg);
+        FinishProbe();
     }
     FrameScope(const FrameScope&)=delete;
     FrameScope& operator=(const FrameScope&)=delete;
@@ -81,6 +85,39 @@ public:
         }
         t5c_world_capture_record(current->handle_,&c);
     }
+    // Called at the exact legacy RAW BltFast branch after all legacy geometry
+    // corrections/clipping. Never suppress the CPU draw; keep its HRESULT.
+    static HRESULT RawBlt(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
+                          RECT& destination,RECT& sourceRect,bool keyed,bool simple) {
+        const DWORD flags=DDBLTFAST_WAIT | (keyed ? DDBLTFAST_SRCCOLORKEY : 0);
+        auto* current=Active();
+        if (!simple || !current || current->probeAttempt_ || !target || target!=current->preLight_ ||
+            !source || source==target || !ProbeEnabled()) {
+            return target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+        }
+        const auto w=static_cast<long long>(destination.right)-destination.left;
+        const auto h=static_cast<long long>(destination.bottom)-destination.top;
+        if (w<=0 || h<=0 || w>512 || h>512 || destination.left<0 || destination.top<0 ||
+            sourceRect.left<0 || sourceRect.top<0 ||
+            static_cast<long long>(sourceRect.right)-sourceRect.left!=w ||
+            static_cast<long long>(sourceRect.bottom)-sourceRect.top!=h) {
+            return target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+        }
+        current->probeAttempt_=true;
+        current->probeDest_=destination;
+        current->probeSource_=sourceRect;
+        current->probeKeyed_=keyed;
+        current->probeKey_.dwColorSpaceLowValue=current->probeKey_.dwColorSpaceHighValue=0;
+        bool captured=(!keyed || source->GetColorKey(DDCKEY_SRCBLT,&current->probeKey_)==DD_OK) &&
+            CopyRegion(target,destination,current->probeBefore_) &&
+            CopyRegion(source,sourceRect,current->probeSprite_);
+        const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+        if (captured && result==DD_OK) {
+            current->probeReady_=CopyRegion(target,destination,current->probeAfter_);
+        }
+        return result;
+    }
+
 private:
     static FrameScope*& Active() {
         static thread_local FrameScope* current=nullptr;
@@ -96,6 +133,65 @@ private:
         }();
         return enabled;
     }
+    static bool ProbeEnabled() {
+        // Reuse the already opt-in world diagnostic; 0 keeps metadata alone.
+        static const bool enabled=!t5c::render::EnvEquals("T5C_WORLD_GPU_PROBE","0");
+        return enabled;
+    }
+    static bool CopyRegion(LPDIRECTDRAWSURFACE surface,const RECT& r,std::vector<unsigned char>& output) {
+        DDPIXELFORMAT format={};
+        format.dwSize=sizeof(format);
+        if (!surface || r.left<0 || r.top<0 || r.right<=r.left || r.bottom<=r.top ||
+            surface->GetPixelFormat(&format)!=DD_OK || format.dwRGBBitCount!=16 ||
+            format.dwRBitMask!=0xf800 || format.dwGBitMask!=0x07e0 || format.dwBBitMask!=31) return false;
+        const unsigned width=static_cast<unsigned>(r.right-r.left);
+        const unsigned height=static_cast<unsigned>(r.bottom-r.top);
+        if (width>512 || height>512) return false;
+        // Allocate before locking. No allocation or GPU operation under lock.
+        try { output.resize(static_cast<size_t>(width)*height*2); }
+        catch (...) { return false; }
+        DDSURFACEDESC d={};
+        d.dwSize=sizeof(d);
+        if (surface->Lock(NULL,&d,DDLOCK_WAIT|DDLOCK_READONLY,NULL)!=DD_OK) return false;
+        const bool ok=d.lpSurface && d.lPitch>0 && d.dwWidth<=8192 && d.dwHeight<=8192 &&
+            static_cast<unsigned>(r.right)<=d.dwWidth && static_cast<unsigned>(r.bottom)<=d.dwHeight &&
+            static_cast<unsigned>(d.lPitch)>=d.dwWidth*2;
+        if (ok) {
+            const auto* base=static_cast<const unsigned char*>(d.lpSurface);
+            for (unsigned y=0;y<height;++y) {
+                memcpy(output.data()+static_cast<size_t>(y)*width*2,
+                       base+(static_cast<size_t>(r.top)+y)*static_cast<size_t>(d.lPitch)+static_cast<size_t>(r.left)*2,
+                       static_cast<size_t>(width)*2);
+            }
+        }
+        const HRESULT unlocked=surface->Unlock(d.lpSurface);
+        return ok && unlocked==DD_OK;
+    }
+    void FinishProbe() {
+        if (!ProbeEnabled()) return;
+        char msg[512]={};
+        if (!complete_ || !probeReady_) {
+            sprintf_s(msg,sizeof(msg),"sample=%llu skipped=%s; CPU world unchanged",frame_,
+                !complete_ ? "incomplete-frame" : (probeAttempt_ ? "snapshot-or-blit-rejected" : "no-eligible-RAW-blit"));
+        } else {
+            t5c::render::WorldProbeResult result={};
+            const unsigned w=static_cast<unsigned>(probeDest_.right-probeDest_.left);
+            const unsigned h=static_cast<unsigned>(probeDest_.bottom-probeDest_.top);
+            const auto tick=GetTickCount64();
+            const bool ok=t5c::render::ProbeWorldRgb565(probeBefore_.data(),probeSprite_.data(),probeAfter_.data(),
+                probeBefore_.size(),w,h,probeKeyed_,probeKey_.dwColorSpaceLowValue,probeKey_.dwColorSpaceHighValue,result);
+            if (ok) {
+                sprintf_s(msg,sizeof(msg),
+                    "sample=%llu mode=offscreen-prelight-RAW destination=(%ld,%ld) source=(%ld,%ld) size=%ux%u keyed=%u pixels=%u cpu_changed=%u transparent=%u mismatches=%u parity=%s elapsed_ms=%llu; CPU world unchanged",
+                    frame_,probeDest_.left,probeDest_.top,probeSource_.left,probeSource_.top,w,h,probeKeyed_?1u:0u,
+                    w*h,result.cpuChanged,result.transparent,result.mismatches,result.mismatches?"FAIL":"PASS",
+                    static_cast<unsigned long long>(GetTickCount64()-tick));
+            } else {
+                sprintf_s(msg,sizeof(msg),"sample=%llu GPU unavailable/rejected; CPU world unchanged",frame_);
+            }
+        }
+        t5c::render::TraceRenderLaunch("world-gpu-probe",msg);
+    }
     static void CopyRectValue(std::int32_t (&out)[4],const RECT& r) {
         out[0]=r.left;out[1]=r.top;out[2]=r.right;out[3]=r.bottom;
     }
@@ -104,6 +200,10 @@ private:
     LPDIRECTDRAWSURFACE preLight_=nullptr,backBuffer_=nullptr;
     unsigned long long frame_=0,start_=0;
     bool complete_=false;
+    bool probeAttempt_=false,probeReady_=false,probeKeyed_=false;
+    RECT probeDest_={},probeSource_={};
+    DDCOLORKEY probeKey_={};
+    std::vector<unsigned char> probeBefore_,probeSprite_,probeAfter_;
 };
 }}
 #endif

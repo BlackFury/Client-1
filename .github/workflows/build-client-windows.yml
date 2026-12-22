@@ -423,6 +423,9 @@ jobs:
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing ordered world capture symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms ordered world sprite capture integration.' 
+          if ($map -notmatch 'ProbeWorldRgb565') { throw 'Missing C++ world GPU probe bridge.' }
+          Write-Host 'T4C.exe linker map confirms the live world GPU probe bridge.'
+
 
 
 
@@ -500,6 +503,13 @@ jobs:
           $bytes = [IO.File]::ReadAllBytes($dll)
           $pe = [BitConverter]::ToInt32($bytes, 0x3c)
           if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x14c) { throw 'Expected an x86 PE DLL.' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC/*/bin/Hostx64/x86/dumpbin.exe') | Select-Object -First 1 -ExpandProperty FullName
+          if (!$dumpbin) { throw 'dumpbin.exe not found.' }
+          $exports = & $dumpbin /nologo /exports $dll | Out-String
+          if ($LASTEXITCODE -or $exports -notmatch '\bt5c_wgpu_world_probe\b') { throw 'Missing world GPU probe DLL export.' }
+
           New-Item -ItemType Directory -Path 'wgpu-package' | Out-Null
           Copy-Item -LiteralPath $dll,$lock -Destination 'wgpu-package'
       - uses: actions/upload-artifact@v4

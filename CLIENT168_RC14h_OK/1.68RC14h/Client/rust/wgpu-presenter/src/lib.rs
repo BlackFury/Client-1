@@ -4,6 +4,8 @@ mod sprite_layer;
 mod native_frame;
 #[cfg(target_os = "windows")]
 mod sprite_gpu;
+#[cfg(target_os = "windows")]
+mod world_probe;
 
 #[cfg(target_os = "windows")]
 mod windows_presenter {
@@ -37,6 +39,7 @@ mod windows_presenter {
         presented_native_frame: bool,
         frame: Option<FrameTexture>,
         sprites: Option<SpriteLayer>,
+        world_probe: Option<super::world_probe::WorldProbe>,
         presented_sprite: bool,
         presented_rgba_sprite: bool,
         presented_packed_sprite: bool,
@@ -166,7 +169,7 @@ mod windows_presenter {
             };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
             Ok(Self { surface, device, queue, config, bind_layout, pipeline, native_pipeline,
-                presented_native_frame: false, frame: None, sprites,
+                presented_native_frame: false, frame: None, sprites, world_probe: None,
                 presented_sprite: false, presented_rgba_sprite: false, presented_packed_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
@@ -421,6 +424,35 @@ mod windows_presenter {
         ffi_result(result)
     }
 
+    // Independent offscreen world region. The caller owns all three tightly
+    // packed RGB565 snapshots; this ABI never mutates the presentation frame.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_world_probe(
+        handle:*mut c_void,before:*const u8,sprite:*const u8,after:*const u8,len:usize,
+        w:u32,h:u32,keyed:u32,lo:u32,hi:u32,out:*mut super::world_probe::ProbeResult,
+    ) -> i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            if handle.is_null() || before.is_null() || sprite.is_null() || after.is_null() ||
+                out.is_null() || (out as usize)%std::mem::align_of::<super::world_probe::ProbeResult>()!=0 ||
+                keyed>1 || super::world_probe::required_bytes(w,h)!=Some(len) {
+                return Err("invalid world probe ABI arguments".into());
+            }
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            if p.failed.load(Ordering::Acquire) || p.native_pipeline.is_none() {
+                return Err("world probe requires working native RGB565 device".into());
+            }
+            if p.world_probe.is_none() {
+                p.world_probe=Some(super::world_probe::WorldProbe::new(&p.device)?);
+            }
+            let result=p.world_probe.as_mut().ok_or("missing world probe")?.compare(
+                &p.device,&p.queue,unsafe {std::slice::from_raw_parts(before,len)},
+                unsafe {std::slice::from_raw_parts(sprite,len)},unsafe {std::slice::from_raw_parts(after,len)},
+                w,h,if keyed==1 {Some((lo,hi))} else {None})?;
+            unsafe {out.write(result)};
+            Ok(())
+        })))
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_present(handle: *mut c_void, w: u32, h: u32) -> i32 {
         ffi_result(catch_unwind(AssertUnwindSafe(|| {
@@ -450,6 +482,8 @@ mod windows_presenter {
                 assert_eq!(t5c_wgpu_upload_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0),0);
                 assert_eq!(t5c_wgpu_queue_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0,1),0);
                 assert_eq!(t5c_wgpu_queue_rgba_sprite(ptr::null_mut(),ptr::null(),0,1,1,4,0,0,0,0,1,1,0),0);
+                assert_eq!(t5c_wgpu_world_probe(ptr::null_mut(),ptr::null(),ptr::null(),ptr::null(),0,1,1,0,0,0,ptr::null_mut()),0);
+                assert_eq!(std::mem::size_of::<super::super::world_probe::ProbeResult>(),12);
                 t5c_wgpu_destroy(ptr::null_mut());
             }
             assert!(t5c_wgpu_create(ptr::null_mut(), ptr::null_mut(), 640, 480).is_null());

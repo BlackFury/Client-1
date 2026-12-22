@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "IDirectXDraw.h"
 #include "WgpuBridge.h"
+#include "WorldProbeAbi.h"
 #include "LegacyRgb565Surface.h"
 #include "NativeRgb565Surface.h"
 #include <vector>
@@ -122,6 +123,11 @@ bool PresentRgb565WithGdi(HWND hwnd, LPDIRECTDRAWSURFACE surface) {
     const HRESULT unlocked = surface->Unlock(desc.lpSurface);
     return ok && SUCCEEDED(unlocked);
 }
+}
+
+bool t5c::render::ProbeWorldRgb565(const unsigned char* before,const unsigned char* sprite,const unsigned char* after,
+    size_t len,unsigned width,unsigned height,bool keyed,unsigned low,unsigned high,WorldProbeResult& result) {
+    return wgpuPresentation.ProbeWorld(before,sprite,after,len,width,height,keyed,low,high,&result);
 }
 
 IDirectXDraw::IDirectXDraw(void) {

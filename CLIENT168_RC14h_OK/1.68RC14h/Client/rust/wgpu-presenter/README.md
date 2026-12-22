@@ -483,3 +483,33 @@ The world-capture log records logical resolution, sample number, completion,
 retained/dropped commands, raw/NCK/other counts, prelight/backbuffer/other
 targets, candidate counts, effects, per-phase distribution, invalid phase
 transitions and order digest. No network/protocol changes.
+
+
+### Offscreen pre-light GPU world sprite parity
+
+The December 22 world capture observed 421 V2Sprite draws across 28 sampled
+updates, 420 of them on the pre-light surface. 71 were conservative
+RAW/NCK candidates. The next step is deliberately separate from final-layer
+HUD and cursor sprites: compare one actual non-mirrored, unscaled, plain RAW
+BltFast per sampled frame using the exact already-clipped source/destination
+rectangles and surface color key. Copy the region before the CPU blit, its
+source pixels and the same destination region afterward; all surface locks
+are released before GPU work. After a complete update, the presenter composes
+the base and RAW sprite into an independent temporary RGBA8Unorm offscreen
+texture using native R16Uint upload and shader keying. A padded GPU readback
+is compared pixel-for-pixel against the CPU RGB565 result expanded to RGBA8.
+The existing CPU world, lighting, zoom, HUD, presentation and protocol remain
+authoritative. No screenshot or raw pixel file is written.
+
+Use the same opt-in T5C_WORLD_CAPTURE=1 diagnostic. If the launcher loses the
+environment variable, use setx T5C_WORLD_CAPTURE 1 and start a fresh launcher.
+Set T5C_WORLD_GPU_PROBE=0 for metadata-only capture, or T5C_WORLD_CAPTURE=0 to
+disable both on the next launch. Normal launch defaults to no diagnostics.
+The log contains world-gpu-probe lines: geometry, keyed/opaque mode, examined
+pixels, actual CPU changes, transparent count, mismatches and PASS/FAIL.
+Skipped frames and unavailable/rejected GPU paths are explicit. An unsupported
+native packed path is not a pass; a probe ABI failure disables further GPU
+probes in that process without disabling the normal presenter. A successful
+probe verifies only its sampled region and operation, not the complete world.
+The bounded GPU readback is diagnostic (up to 250 ms of polling, plus driver
+and allocation time); it is not the eventual no-readback render path.

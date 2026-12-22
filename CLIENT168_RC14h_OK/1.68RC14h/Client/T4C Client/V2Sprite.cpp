@@ -1341,7 +1341,10 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                         ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::CopyAndOutline);
                   }
                   else
-                     ToBlit->BltFast(destRect.left, destRect.top, lpSpriteSurface, &sourceRect, DDBLTFAST_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLTFAST_SRCCOLORKEY : NULL));
+                     t5c::world_capture::FrameScope::RawBlt(ToBlit,lpSpriteSurface,destRect,sourceRect,
+                        m_lpV2SpriteInfo->Header.ushTransparency!=0,
+                        !bSemiTrans && chAlphaLevel==255 && wTransOption<=3 &&
+                        (FX->dwFX & ~FX_NOCORRECTION)==0 && Clip && !Wrap);
                }
             } 
          }
