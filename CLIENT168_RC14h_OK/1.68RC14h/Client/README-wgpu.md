@@ -1,0 +1,309 @@
+# T5C experimental presentation bridge
+
+This Win32 DLL presents the completed native RGB565 CPU frame using Rust/wgpu
+(DX12 or Vulkan). It is **not** yet a GPU sprite renderer. SDL3 wraps the existing
+Win32 game window; SDL3 now provides gameplay mouse and keyboard state by default.
+Win32 character input and virtual-key shortcuts remain unchanged.
+The legacy logical game frame and original window coordinate mapping remain intact.
+
+Build on Windows: `cargo test --release --target i686-pc-windows-msvc` and
+`cargo build --release --target i686-pc-windows-msvc` in this directory.
+
+Copy t5c_wgpu_presenter.dll alongside T4C.exe. Both wgpu launchers always use
+windowed RGB565 work surfaces regardless of the legacy Windowed checkbox.
+Run Lancer-T5C-wgpu-fenetre.cmd to test the bridge, or
+Lancer-T5C-wgpu-plein-ecran.cmd for the experimental borderless mode, without
+changing the desktop resolution. The borderless option only applies when the
+render-frame and selected monitor share exactly the same aspect ratio. The
+borderless launcher automatically selects a matching supported logical frame
+(1280x720 for 16:9, 1280x800 for 16:10, 1024x768 for 4:3) on the primary
+monitor. An unsupported ratio leaves the client windowed, without distortion.
+Existing window placement determines the final monitor.
+The GPU scales the legacy frame; the world is **not rendered at native resolution**
+yet. Windowed mode otherwise preserves the existing client stretch/cursor mapping.
+
+The regular executable now uses wgpu by default (windowed); the supplied
+launchers select windowed or borderless explicitly. The frame, sprites, terrain,
+temporary surfaces and cursor use Rust-owned RGB565 buffers through a local C++
+compatibility surface interface. No DirectDraw device, SDK header or import library
+is needed by the renderer. GDI text surfaces are lazily promoted to matching RGB565
+DIBs; if the presenter fails, a GDI fallback uses those same native pixels.
+Disable XP compatibility and reduced-color mode when testing. T5C-render.log records
+startup, actual adapter backend, first presented frame and any fallback.
+The C++ startup/bridge traces fall back to %TEMP%\T5C-render.log if the game
+directory is not writable.
+The legacy keyed sprite alpha blend now calls a Rust raster module shared by
+both Sprite and CV2Sprite. Its first successful call is logged as
+"Rust RGB565 alpha blend active". The keyed lightening and edge-glow routines now also use Rust and record
+"Rust RGB16 sprite glow active". The NCK decoder and normal/mirrored packed
+NCK drawing also use Rust. The native surface path is logged as
+"native Rust RGB565 surfaces active; no DirectDraw backend". Individual GPU sprite drawing remains future work. No network, world data, character, or server changes.
+
+The packaged SDL3 3.2.28 x86 DLL is loaded from the executable directory.
+SDL3 is required: missing or incompatible DLLs are rejected before the launcher
+connects. Both gameplay input modules use SDL3; legacy DirectInput code,
+headers, import library and optional backends have been removed from the client.
+The host attaches to the existing HWND on its owner thread independent of the
+wgpu presenter, provides drawable size, and observes SDL3 resize/focus/close
+and input events. Win32 text and virtual-key macro dispatch are deliberately
+retained to preserve AZERTY, accents and existing shortcut semantics.
+The existing gameplay action engine consumes synchronized mouse/keyboard
+snapshots. NumLock is sampled from SDL modifiers. The log markers "SDL3 input
+ready; no DirectInput backend", "SDL3 mouse worker active", "SDL3 keyboard
+active" and "SDL3 pressed key state consumed" confirm selection and use.
+The previous T5C_SDL3, T5C_SDL3_MOUSE and T5C_SDL3_KEYBOARD opt-outs have been
+retired. Use the regular windowed or borderless launcher; old rescue/historical
+launchers can be deleted. Automatic native GDI graphics fallback remains
+available if wgpu fails, without disabling SDL3 input. There are no server changes.
+The caption is T5C - Le Jugement Ultime.
+Audio: the T3 sound manager now submits PCM to one SDL3 playback device.
+The existing VSB and WAV sources are unchanged in format; the playback engine
+does not depend on either container. SDL3 mixes independent effect voices and
+resamples mono/stereo 8/16-bit PCM. Music uses a bounded half-second refill queue.
+Volume retains the old decibel scale, zero stops playback, and a restarted loop
+starts at its beginning. Lack of an audio device permits the existing muted
+startup path. T5C-render.log records the selected SDL audio driver, first effect
+and music submission, queue errors and ordered audio teardown. DirectSound no
+longer ships in the client. The SDL and video/audio subsystem lifetimes are
+independent; the audio worker is joined before the device is closed.
+Ogg Vorbis is now a real optional PCM source, decoded in Rust (Lewton 0.10.2,
+pinned Cargo.lock). When the game asks for a sound ID, it first tries
+`gamefiles/audio/s-<lowercase sound id>.ogg` (spaces remain, unsafe bytes are
+escaped as ~hh). Missing or invalid overrides use the existing VSB lookup.
+PCM is signed 16-bit mono/stereo; the compressed file is limited to 32 MiB,
+validated for Ogg page integrity and a single logical stream. Streaming tracks
+decode by packet with exact restart at loop boundaries and a bounded SDL3 queue.
+A decode error after selection stops the affected voice; the VSB remains usable
+by removing the override and restarting the client. The original VSB and its
+startup integrity check are still required. Logs identify selection and actual
+PCM delivery (`Rust Ogg Vorbis source selected`, `Rust Ogg Vorbis PCM supplied`).
+
+Optional conversion (Python 3.8+ and FFmpeg with libvorbis on PATH):
+- Double-click `Convertir-musiques-T5C.cmd` from the client directory to convert
+  the known stereo music tracks from the installed decompressed VSB. The converter
+  handles the historical 4 KiB page XOR still applied by DecriptVSB,
+  and recognizes unencrypted development archives as a fallback.
+- Or run `py -3 Convertir-audio-T5C.py --id "Sadness Music"` for only that track.
+- `--list` lists IDs; for other effects give the known channel count explicitly
+  (`--id "..." --channels 1`). The VSB index lacks channel metadata.
+- Supply `--ffmpeg C:\path\ffmpeg.exe` if needed. The tool verifies sample
+  rate, channels and EOS frame count, never modifies the VSB and skips existing
+  .ogg files. Delete only the generated override to revert to VSB.
+  Conversion is lossy (Vorbis quality 5); keep original resources as masters.
+  The decoder's open/read/loop/reject and SDL3 playback are exercised by
+  generated sine-wave fixtures, not the game's copyrighted audio assets.
+  Third-party audio crate license texts are in Rust-audio-licenses/.
+The legacy optional CD/MCI path and the existing VSB decompression logic have
+not been migrated. No changes to the server or protocol.
+
+If the target logical height has no loading PCX or character-menu background,
+the client tries alternative installed variants (including 800). Backgrounds are
+center-cropped to cover the logical frame without stretching; the game UI and
+input coordinates are unchanged. The selected asset is recorded in T5C-render.log.
+
+The two PCX phases first search historical names (`ISP800.PCX` at startup,
+`LOAD800.PCX` when entering the world), and then numeric-only custom names.
+The selected filename and phase are logged separately.
+
+The initial character-to-world transition presents the world loading artwork
+before requesting entry, then uses the same pack-aware PNG/PCX resolver
+during world setup. It retains the last loading frame until the game drawing
+thread can produce its first world frame, with a minimum visibility budget of
+one second from the first presentation (no artificial wait if no artwork could
+be loaded). The ready signal from the server remains unchanged; no packet
+handler is delayed to satisfy the visibility budget. The transition is logged
+under `world-loading` in T5C-render.log. Subsequent map changes do not use
+this initial-entry visibility budget.
+
+
+
+## Resource archive reader (Rust)
+
+The historical MemMapFile adapter now owns an opaque Rust file handle rather
+than a C stdio handle. The Rust reader performs buffered read-only I/O, checks
+64-bit logical ranges and exact reads, and preserves both archive conventions:
+DDA graphics skip the four-byte prefix; VSB audio uses the original 4096-page
+XOR key table at absolute offsets with a 16 MiB period. There is no C++ fallback.
+The first successful nonempty read of each mode appears in T5C-render.log as
+"Rust DDA archive reader active (4-byte header skipped)" or
+"Rust VSB archive reader active (XOR)". Existing C++ ownership and game-resource
+lookup/cache ownership and VSB creation remain unchanged. The original DDA archives remain
+compatible; their decompression is now handled by the Rust module below.
+The Win32 CI test compares every XOR page to the native C++ RandomTable and
+checks DDA offsets, random/sequential reads, EOF rejection and file integrity.
+No server or protocol change.
+
+
+## Resource decompression (Rust)
+
+All active zlib uncompress call sites in T4C.exe (launcher configuration reads,
+zone/radar/GPS maps, DDA index, palettes, sprite outer/inner streams) now use
+the pure Rust miniz_oxide 0.8.9 decoder. It verifies the RFC1950 Adler-32,
+bounds output to the supplied capacity and preserves the exact decoded size,
+including acceptance of trailing padding. No legacy zlib static objects are
+linked into T4C.exe; CI checks its linker map. The original library remains
+linked solely in the comparison test and the independently built legacy
+T4CLauncher.dll. No resource format or protocol changes. Rust-resource-licenses/
+contains the new dependency licenses.
+
+Failed decoding is rejected before map/sprite copies; malformed launcher
+configuration falls back to default settings (16 MiB per config buffer limit).
+The first successful decode of each category is traced as
+"Rust zlib decompression active: ..." in T5C-render.log. The Win32 test compares
+against the original native library on generated data with all tested levels,
+exact and larger output buffers, trailing padding, truncated/checksum-damaged
+streams and insufficient capacity. Test in-game login, character selection,
+maps/minimap, transitions, sprites/palettes and gameplay as usual.
+
+
+## Resource index parsing (Rust)
+
+The DID sprite index (332-byte records, XOR 0x99) and DPD palette index
+(832-byte records, XOR 0x66) are parsed in Rust after existing compressed-file
+checksum / MD5 checks. Rust decodes fixed fields using explicit little-endian
+reads, preserves the original ACP identifier bytes and palette RGB data,
+removes one trailing uppercase P from palette IDs, and retains record order.
+Invalid fixed-layout records (unterminated names, invalid DDA file index,
+empty palette ID) are skipped and counted; a truncated record layout is
+rejected. The VSB index is read directly through the encrypted Rust archive
+handle, validates the count and every payload range against the complete index
+and physical file size, and preserves duplicate IDs and entry order. The
+Rust index now retains a case-insensitive name lookup for the lifetime of the
+database. DDA duplicates resolve to their last original record ordinal; VSB
+duplicates resolve to their first (sound handles retain the original ordinal).
+A byte-folding table from the native CRT preserves legacy identifier comparison
+without Unicode conversion. Palette lookup preserves the reverse scan, strict
+longest prefix, and numbered suffix rules, with the original default palette.
+The duplicate C++ sprite and VSB metadata arrays and name maps are removed.
+Sprite and VSB metadata remain in Rust indexes; Rust caches own opaque native
+object addresses and reference counts at those same ordinals. The C++ native
+objects and the native palette byte buffers remain in their original layouts. On lookup failure
+the existing missing-resource behavior is retained.
+
+T5C-render.log records "Rust DDA index parsed", "Rust palette index parsed",
+and "Rust VSB index parsed" with entry counts; check for skipped or rejected
+records on installed resources. CI exercises synthetic legacy C++ record
+layouts and a VSB encoded with the original RandomTable over multiple 4KiB
+pages, including duplicate IDs, exact RGB bytes, malformed inputs and PCM
+reads. No format, resource files, server or network protocol changes.
+
+CI compares the Rust lookup against historical C++ stricmp/strnicmp and
+GetPal behavior, including duplicate names, reverse ties, numbered palettes,
+missing names, case folding, and long VSB names. All three index log lines
+now include "Rust lookup active".
+
+
+## Software cursor ownership (SDL3 / Win32)
+
+Once the game software cursor is initialized, SDL3 hides its native cursor
+only while the pointer is over the visible foreground HWND client itself,
+not the title bar, a native dialog/child, a covered window or another
+monitor. The HWND owner handles HTCLIENT in either window mode and
+reconciles SDL/native cursor visibility after polling events; no game
+worker changes the Win32 cursor display counter. Focus loss and shutdown
+restore the native cursor. T5C-render.log records "software cursor owns
+game client" and "native cursor restored" when ownership changes. CI
+exercises focus/edge/overlap policy, unexpected native-cursor restoration,
+and real SDL3 hide/show state on the external Win32 HWND.
+
+## Native sprite and VSB resource cache (Rust)
+
+Rust owns stable ordinal slots, checked reference counts, cached native object
+addresses, and the decision to release. C++ holds its existing database lock
+through acquisition/decode/publication or release/eviction and remains solely
+responsible for constructing and destroying native sprite and sound objects;
+Rust never dereferences or deletes foreign addresses. A failed load cancels
+only its own acquisition and never replaces an existing cached object.
+The legacy sprite cache selects representations using the same palette rules
+as before. Replaced representations remain alive until the last reference to
+their resource ID, then all addresses are transferred once for native
+destruction. Forced draining happens only during ordered shutdown; the
+existing shutdown surface-release guard stays in place. VSB PCM chunk reads
+keep the same encrypted archive handle and original sound ordinal. Ogg
+overrides and the native audio playback buffer manager are unchanged.
+
+The startup logs include "Rust sprite cache ready" and, if VSB is opened,
+"Rust VSB cache ready"; shutdown statistics report references, publications,
+cancellations and evictions before force-draining. CI tests Rust reference
+counting, variant lifetime, rollback, invalid slots, overflow and shutdown;
+a Win32 test publishes real C++ allocations, exercises concurrent sound
+references, and checks exactly-once native destruction. Check repeated sprite
+loading, equipment palettes, combat, zone changes, VSB-only sounds and exit.
+
+
+## DDA sprite decoding (Rust)
+
+The sprite loader decodes the 28-byte little-endian DDA header and its
+historical field XOR constants in Rust. It converts the fixed-width metadata
+to the existing native sprite header only after successful parsing. Signed
+anchors, flags, palette indices, compression kinds and packed/unpacked
+lengths retain their original semantics. The Rust archive reader also
+decodes the outer payload directly into caller-owned storage for DD, NCK
+and ZIP, keeping the exact 180-pixel raw/zlib threshold and 4-byte DDA
+archive prefix. The nested ZIP indexed payload is decoded in Rust with
+checked aligned row sizes and a bounded output; the NCK indexed expander
+and direct drawing paths are unchanged. The compatibility renderer still
+creates native surfaces, maps palettes and consumes the existing sprite
+objects. No format, network or server changes.
+
+CI compares synthetic DDA records against the original C++ XOR and zlib,
+including signed offsets, raw/zlib threshold, NCK and nested ZIP pixels,
+prefix, trailing capacity, malformed records and guarded output. The client
+logs "Rust DDA sprite header decoder active", "Rust DDA sprite payload
+decoder active" and, for expanded ZIP resources, "Rust ZIP indexed decoder
+active". Check sprite alignment, animations, equipment, transparency, zone
+changes and exit in-game.
+
+
+## T5C resource packs (first visual and audio providers)
+
+Native resources are ordinary files. The Rust resolver reads
+`mods/enabled.txt` once per client process, with one pack directory ID per
+line, first entry highest priority. Only explicitly enabled packs are
+considered. IDs are ASCII letters/digits/hyphens/underscores (lowercase
+directory names); blank/comment lines and invalid/duplicate IDs are ignored.
+The manifest is bounded; missing manifest means no mods. Restart the client
+after changing the load order.
+
+Example:
+
+```
+mods/
+  enabled.txt           # e.g. my-pack, then another-pack on next line
+  my-pack/
+    screens/startup.png
+    screens/world.png
+    audio/s-test effect.ogg
+assets/
+  screens/startup.png
+  screens/world.png
+  audio/s-test effect.ogg
+gamefiles/audio/s-test effect.ogg  # previous converter output
+```
+
+Priority: every enabled pack in manifest order, then native `assets/`,
+then the historical PCX loading screen or converted Ogg/VSB sound. Missing
+or invalid PNG/Ogg candidates do not block fallback. The Ogg IDs follow the
+existing converter's escaped naming convention. These are sound effects
+using the VSB/Ogg source; other native music paths are not overridden yet.
+No collision, world geometry, gameplay, network or server changes.
+
+The PNG decoder uses the pinned standard Rust PNG crate, normalizing RGB,
+RGBA, grayscale and indexed images to straight RGBA, including 16-bit
+source normalization and palette alpha. The old 16-bit presentation path
+receives a centered aspect-preserving crop composited against black. The
+current Win32 implementation bounds decoded sides to 4096 (and encoded
+files to 64 MiB); native RGBA textures and x64 are future steps, not required
+for the initial pack provider. Animated PNGs are not yet supported.
+The initial integration affects startup/world loading screens, not world
+sprites or character selection artwork.
+
+The distributed `mods/t5c-test/screens` directory contains two original
+diagnostic PNGs, disabled by default. To test, copy `mods/enabled.example.txt`
+to `mods/enabled.txt` (or append `t5c-test` to an existing list), restart,
+and verify the blue startup screen and orange world screen. Remove the ID
+to revert. Look for "PNG screen selected" in T5C-render.log. The normal
+historical resource files remain necessary while conversion continues.
+CI verifies real Rust PNG pixels in the native ImageTarget contract, mod
+precedence, malformed fallback, native assets, and Ogg source selection
+through the existing SDL3 playback test.

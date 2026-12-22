@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "RenderBackend.h"
+#include "WorldLoadingVisibility.h"
 #pragma warning( disable : 4291 )
 
 #define uMinus(a, b) (b > a ? (0) : (a - b))
@@ -368,9 +369,12 @@ UINT WINAPI DrawThread(LPVOID pParam)
    DWORD tLastTick = 0;
    float FramePerSecond=0;//BLBLBL initialisation à 0
    
-   while (!g_Var.inGame)
+   // Wait for the existing server ready signal, then allow the loading artwork
+   // to remain readable. Do not hold any game/render lock while waiting.
+   while (!g_boQuitApp && (!g_Var.inGame ||
+          t5c::render::WorldLoading().RemainingMs(GetTickCount64()) != 0))
    {
-      Sleep(50);
+      Sleep(10);
    }
 
    int dwCode = 0;
@@ -854,7 +858,10 @@ UINT WINAPI DrawThread(LPVOID pParam)
          }
 
          DXDFlip();
-         
+         if (t5c::render::WorldLoading().Finish()) {
+            t5c::render::TraceRenderLaunch("world-loading", "first world frame presented; loading screen released");
+         }
+
          if (stShow) 
          {
             Objects.Lock(121);
@@ -1029,10 +1036,8 @@ void TFCSocket::MainThread(void) {
             //++NMNMNM [ Load Savegame Settings]
             g_SaveGame.bLoad(Player.Account,Player.Name);			
             
-            SEND_PACKET(Send);
-			LOG << "* PAK 13 Ask to PutPlayerIngame \r\n";
-
-            Sleep(250);
+            // Prepare and present the loading screen before requesting the
+            // world: a fast server response must not race the initial image.
 
             GamaPal[0].LoadPalette("Bright1");
             GamaPal[1].LoadPalette("Bright2");
@@ -1045,33 +1050,32 @@ void TFCSocket::MainThread(void) {
             GamaPal[8].LoadPalette("Bright9");
             GamaPal[9].LoadPalette("Bright10");
 
-            //Change le loading ICI...
             g_GameMusic.Stop();
-            DXDClear();
-            DXDFlip();   
-            /*DXDClear();*/ //BLBLBL 23 mars 09 : viré ces trucs en doublon
-
             g_Pal.SetCurrentPal(GamaPal[g_SaveGame.GetOptionsParam()->dwBrightness-1].GetPalette());
             g_Pal.SetVisiblePal(GamaPal[g_SaveGame.GetOptionsParam()->dwBrightness-1].GetPalette());
 
-	 
+            t5c::render::WorldLoading().Reset();
             IDirectXImage diLoading;
-            try 
+            try
             {
-               if (diLoading.LoadScreenImage(g_Global.GetScreenW(), g_Global.GetScreenH(), t5c::render::LoadingScreenKind::World)) 
+               if (diLoading.LoadScreenImage(g_Global.GetScreenW(), g_Global.GetScreenH(), t5c::render::LoadingScreenKind::World))
                {
                   DXDClear();
                   DXDBlt(diLoading);
                   DXDFlip();
-                  //DXDSetPalette(diLoading);
+                  t5c::render::WorldLoading().MarkPresented(GetTickCount64());
+                  t5c::render::TraceRenderLaunch("world-loading", "world screen presented before entry request");
                   diLoading.Release();
                }
-            } 
-            catch (...) 
+            }
+            catch (...)
             {
-               LOG << "* WRN = PCX\r\n"; // steph LOAD. retiré
-            };
- 
+               LOG << "* WRN = PCX\r\n";
+            }
+
+            SEND_PACKET(Send);
+            LOG << "* PAK 13 Ask to PutPlayerIngame \r\n";
+
             /*
             FILE *pf = fopen("C:\\!!!Nm_toto.txt","a+");
             fprintf(pf,"StartLoading1\n");

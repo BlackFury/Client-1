@@ -1,4 +1,5 @@
 #include "RenderBackend.h"
+#include "WorldLoadingVisibility.h"
 #include "IDirectXPcx.H"
 #include "RustAssetPacks.h"
 #include "NewInterface/HudMath.h"
@@ -89,6 +90,30 @@ extern "C" int T5C_RUST_CALL t5c_png_fit_rgb16(
 
 int main(int argc, char** argv) {
     assert(argc == 2);
+    // Initial world loading: missing art has no delay, a redraw or second
+    // phase does not restart the timer, and only the initial world frame ends it.
+    WorldLoadingVisibility visibility;
+    assert(visibility.RemainingMs(10) == 0);
+    assert(!visibility.Finish());
+    visibility.MarkPresented(0);
+    assert(visibility.RemainingMs(0) == 1000);
+    visibility.MarkPresented(300);
+    assert(visibility.RemainingMs(300) == 700);
+    assert(visibility.RemainingMs(999) == 1);
+    assert(visibility.RemainingMs(1000) == 0);
+    assert(visibility.RemainingMs(6000) == 0);
+    assert(visibility.Finish());
+    assert(!visibility.Finish());
+    assert(visibility.RemainingMs(6100) == 0);
+    visibility.MarkPresented(7000);
+    assert(visibility.RemainingMs(6999) == 1000);
+    assert(visibility.RemainingMs(7200) == 800);
+    visibility.Reset();
+    assert(visibility.RemainingMs(7200) == 0);
+    visibility.MarkPresented(8000);
+    assert(visibility.RemainingMs(8500) == 500);
+    assert(visibility.RemainingMs(10000) == 0);
+    std::puts("World loading first-frame visibility contracts passed.");
     const auto rgb565 = Rgb565Format();
     assert(IsRgb565(rgb565));
     assert(!IsRgb565({16, 0x7c00, 0x03e0, 0x001f, 0}));

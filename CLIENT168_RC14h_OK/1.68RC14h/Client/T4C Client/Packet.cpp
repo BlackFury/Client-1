@@ -26,6 +26,8 @@
 #include "PacketHandling.h"
 #include "Global.h"
 #include "ZoneDiagnostics.h"
+#include "RenderLaunch.h"
+#include "WorldLoadingVisibility.h"
 #include "FileLogger.h"
 #include "Puppet.h"
 
@@ -60,7 +62,7 @@ extern CSaveGame g_SaveGame;
 extern bool seraphDisplay;
 extern bool goodSeraph;
 
-static BOOL    g_bEnterGamePart2Complete = FALSE;
+static std::atomic<bool> g_bEnterGamePart2Complete{false};
 void    EntergamePart2(LPVOID pParam);
 bool boInterruptLogoff = FALSE;//BLBLBL antiplug variable
 bool boForceLogoff = FALSE;//BLBLBL antiplug variable
@@ -2067,10 +2069,7 @@ void HandlePacket(TFCPacket *Msg) {
 				
 				INGAME = TRUE;
 				if (!hDrawThread) {
-					DXDClear();
-					DXDFlip();
-					DXDClear();  //BLBLBL : 26 mars 2009 retiré les appels en doublon
-					DXDFlip();   //modif annulée
+					// Keep the loading image on screen until the first world frame.
 					hDrawThread = (HANDLE)_beginthreadex(NULL, 0, DrawThread, NULL, CREATE_SUSPENDED, &iDrawThreadID);
 					LOG << "* DRW = Begin Thread, 1\r\n";
 				}
@@ -4100,27 +4099,26 @@ Annex : stat values ( from Unit.h )
 			unsigned long Low = 0;
 			WantPreGame = false;
 			
-			//BLBLBL déplacé ici au lieu de //**//
+			// Reuse the same Rust PNG/PCX screen selection in the world setup phase.
 			IDirectXImage diLoading;
-			try 
+			bool hasLoadingImage = false;
+			try
 			{
-				// Load.PCX for 800 and 1024
-				// BL : used during the phase AFTER the menu as a background image behind the progress bar
-				char strLOADName[20];
-				sprintf(strLOADName,"%d.PCX", g_Global.GetScreenH()); // steph LOAD retiré // steph H ScreenH au lieu de ScreenW
-				if (diLoading.LoadImage(strLOADName,g_Global.GetScreenW(),g_Global.GetScreenH())) {
+				hasLoadingImage = diLoading.LoadScreenImage(g_Global.GetScreenW(), g_Global.GetScreenH(),
+					t5c::render::LoadingScreenKind::World) != FALSE;
+				if (hasLoadingImage) {
 					DXDClear();
 					DXDBlt(diLoading);
 					DXDFlip();
-					//DXDSetPalette(diLoading);
-					LOG << "* END = 0-2-c\r\n";
-					//diLoading.Release();
+					t5c::render::WorldLoading().MarkPresented(GetTickCount64());
+					t5c::render::TraceRenderLaunch("world-loading", "world setup uses same loading artwork");
 				}
-			} 
-			catch (...) 
+			}
+			catch (...)
 			{
-				LOG << "* WRN = PCX\r\n"; // steph LOAD. retiré
-			};
+				hasLoadingImage = false;
+				LOG << "* WRN = PCX\r\n";
+			}
 			//fin déplacement
 			
 			unsigned char ERR;
@@ -4197,7 +4195,7 @@ Annex : stat values ( from Unit.h )
 			
 			//**//
 			
-			g_bEnterGamePart2Complete = FALSE;
+			g_bEnterGamePart2Complete.store(false);
 			//::MessageBox(NULL,"Start Loadingpart2","",MB_OK);
 			_beginthread( EntergamePart2, 0, NULL );
 			
@@ -4218,13 +4216,14 @@ Annex : stat values ( from Unit.h )
 			VsfFX.lpClipRect->top    = g_Global.GetScreenH()-dwOffset;
 			VsfFX.lpClipRect->right  = VsfFX.lpClipRect->left + g_Var.vsfProgressB.GetWidth();
 			VsfFX.lpClipRect->bottom = VsfFX.lpClipRect->top  + g_Var.vsfProgressB.GetHeight();
-			while(!g_bEnterGamePart2Complete)
+			while(!g_bEnterGamePart2Complete.load())
 			{
 				
 				//BL : toutes les 100 ms on affiche l'image de fond puis on affiche par dessus la progress bar.
 				Sleep(100);
-				if(diLoading)
-					DXDBlt(diLoading);
+				if (!hasLoadingImage)
+					continue;
+				DXDBlt(diLoading);
 				
 				g_Var.vsfProgressB.DrawSpriteNSemiTrans(dwX,g_Global.GetScreenH()-dwOffset, &VsfFX,TRUE,200);
 				int dwXT =  (dwX+53)+(g_Var.wProgressCnt*7);
@@ -4236,11 +4235,11 @@ Annex : stat values ( from Unit.h )
 					g_Var.wProgressInc*=-1;
 				}
 			}
-			if(diLoading)
+			if(hasLoadingImage)
 				diLoading.Release();
 			
 			delete VsfFX.lpClipRect;
-			DXDClear();//BL : on efface l'écran après que tout ait été chargé correctement.
+			// Leave the most recently presented loading frame intact until DrawThread.
 			
 			//::MessageBox(NULL,"END Loadingpart2","",MB_OK);
 			
@@ -4912,10 +4911,7 @@ Annex : stat values ( from Unit.h )
 				
 				INGAME = TRUE;
 				if (!hDrawThread) {
-					DXDClear();
-					DXDFlip();
-					DXDClear(); //BLBLBL 26 mars 2009 : retiré les doublons
-					DXDFlip();  //modif annulée
+					// Keep the loading image on screen until the first world frame.
 					hDrawThread = (HANDLE)_beginthreadex(NULL, 0, DrawThread, NULL, CREATE_SUSPENDED, &iDrawThreadID);
 					LOG << "* DRW = Begin Thread, 1\r\n";
 				}
@@ -4984,7 +4980,7 @@ void EntergamePart2(LPVOID pParam)
 	Objects.GetMainObject()->SpriteNumber = 1;
 	Objects.Unlock(1001);
 	World.Unlock(73);
-	g_bEnterGamePart2Complete = TRUE;
+	g_bEnterGamePart2Complete.store(true);
 }  
 
 
