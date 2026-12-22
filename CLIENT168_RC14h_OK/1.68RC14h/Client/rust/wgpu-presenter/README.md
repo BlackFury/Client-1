@@ -352,3 +352,28 @@ a successful presentation that drew those commands. The indicators are
 transient, and only eligible raw sprites trigger the new GPU diagnostics.
 CI includes ordered CPU replay/capacity tests and a DX12 headless overlapping
 two-sprite pixel test with keyed holes and fractional scaling.
+
+## Native RGB565 frame textures
+
+For the standard 16-bit RGB565 backbuffer, the presenter now uploads the
+original little-endian 16-bit rows (including their real pitch) directly
+to an R16Uint texture. The shader expands the channels using the same
+integer rounding as the CPU reference, then handles the output format's
+sRGB transfer function. Nearest-neighbor coordinates and the existing
+ordered RGBA sprite pass remain unchanged. The visible frame requires
+two bytes per source pixel instead of four; no full-frame RGBA conversion
+is done on the CPU for this path.
+
+If the adapter doesn't support the native integer texture/pipeline, the
+input uses a different bit layout, or the row pitch is unusual, the existing
+CPU RGBA converter remains active. Set `T5C_GPU_RGB565=0` before launch to
+force that comparison path; this does not disable wgpu or GPU sprite layers.
+No C ABI or server changes. The world, HUD and lighting still use the
+legacy CPU renderer to generate the base RGB565 frame.
+
+CI runs the same GPU upload and shader against all 65,536 RGB565 values
+with padded rows, both linear and sRGB render targets, noninteger scaling
+and a color-keyed GPU sprite above the native texture. In game, look for
+"first native RGB565 frame decoded by GPU (no CPU RGBA expansion)" in
+T5C-render.log. Check dark scenes, gradients, text, menus, screen loading,
+and the cursor in fullscreen and windowed mode.

@@ -1,12 +1,14 @@
 mod pixels;
 mod sprite_layer;
 #[cfg(target_os = "windows")]
+mod native_frame;
+#[cfg(target_os = "windows")]
 mod sprite_gpu;
 
 #[cfg(target_os = "windows")]
 mod windows_presenter {
     use super::pixels::{self, PackedFormat, MAX_SIDE};
-    use super::{sprite_gpu::SpriteLayer, sprite_layer::{self, Placement}};
+    use super::{native_frame::{self, NativeFramePipeline}, sprite_gpu::SpriteLayer, sprite_layer::{self, Placement}};
     use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
     use std::{ffi::c_void, fs::OpenOptions, io::Write, num::NonZeroIsize, panic::{catch_unwind, AssertUnwindSafe}, ptr, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
@@ -21,6 +23,7 @@ mod windows_presenter {
         bind_group: wgpu::BindGroup,
         width: u32,
         height: u32,
+        packed: bool,
     }
 
     struct Presenter {
@@ -30,6 +33,8 @@ mod windows_presenter {
         config: wgpu::SurfaceConfiguration,
         bind_layout: wgpu::BindGroupLayout,
         pipeline: wgpu::RenderPipeline,
+        native_pipeline: Option<NativeFramePipeline>,
+        presented_native_frame: bool,
         frame: Option<FrameTexture>,
         sprites: Option<SpriteLayer>,
         presented_sprite: bool,
@@ -132,12 +137,26 @@ mod windows_presenter {
             if let Some(e) = pollster::block_on(device.pop_error_scope()) {
                 return Err(format!("pipeline validation: {e}"));
             }
+            let usages = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            let native_pipeline = if std::env::var("T5C_GPU_RGB565").ok().as_deref() == Some("0") {
+                log("native RGB565 texture path disabled; keeping CPU conversion");
+                None
+            } else if !adapter.get_texture_format_features(native_frame::FORMAT).allowed_usages.contains(usages) {
+                log("native RGB565 texture unsupported; keeping CPU conversion");
+                None
+            } else {
+                match NativeFramePipeline::new(&device, config.format) {
+                    Ok(p) => Some(p),
+                    Err(e) => { log(&format!("optional native RGB565 pipeline unavailable: {e}")); None }
+                }
+            };
             let sprites = match SpriteLayer::new(&device, config.format) {
                 Ok(layer) => Some(layer),
                 Err(e) => { log(&format!("optional sprite layer unavailable: {e}")); None }
             };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
-            Ok(Self { surface, device, queue, config, bind_layout, pipeline, frame: None, sprites,
+            Ok(Self { surface, device, queue, config, bind_layout, pipeline, native_pipeline,
+                presented_native_frame: false, frame: None, sprites,
                 presented_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
@@ -150,9 +169,15 @@ mod windows_presenter {
             if width > self.device.limits().max_texture_dimension_2d || height > self.device.limits().max_texture_dimension_2d {
                 return Err("frame exceeds texture limits".into());
             }
-            pixels::convert(input, width, height, pitch, fmt, &mut self.rgba)?;
-            if self.frame.as_ref().map(|f| (f.width, f.height)) != Some((width, height)) {
-                let format = if self.config.format.is_srgb() { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
+            let packed = self.native_pipeline.is_some() && native_frame::eligible(fmt, pitch);
+            // Keep the historical CPU format converter for all other layouts.
+            if !packed { pixels::convert(input, width, height, pitch, fmt, &mut self.rgba)?; }
+            if self.frame.as_ref().map(|f| (f.width, f.height, f.packed)) != Some((width, height, packed)) {
+                let (format, bind_layout) = if packed {
+                    (native_frame::FORMAT, &self.native_pipeline.as_ref().ok_or("native pipeline missing")?.bind_layout)
+                } else {
+                    (if self.config.format.is_srgb() { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm }, &self.bind_layout)
+                };
                 let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("T5C packed frame upload"),
                     size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -163,13 +188,17 @@ mod windows_presenter {
                 let view = texture.create_view(&Default::default());
                 let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("T5C frame bind group"),
-                    layout: &self.bind_layout,
+                    layout: bind_layout,
                     entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
                 });
-                self.frame = Some(FrameTexture { texture, bind_group, width, height });
-                log(&format!("source frame {width}x{height}, {} bpp", fmt.bits));
+                self.frame = Some(FrameTexture { texture, bind_group, width, height, packed });
+                let path = if packed {"native GPU RGB565"} else {"CPU conversion to RGBA"};
+                log(&format!("source frame {width}x{height}, {} bpp, {path}", fmt.bits));
             }
             let frame = self.frame.as_ref().ok_or("frame missing")?;
+            if packed {
+                return native_frame::upload(&self.queue, &frame.texture, input, width, height, pitch);
+            }
             self.queue.write_texture(
                 wgpu::ImageCopyTexture { texture: &frame.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
                 &self.rgba,
@@ -228,7 +257,10 @@ mod windows_presenter {
                     label: Some("T5C present"), color_attachments: &attachments,
                     depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
                 });
-                pass.set_pipeline(&self.pipeline);
+                let pipeline = if frame.packed {
+                    &self.native_pipeline.as_ref().ok_or("native frame pipeline missing")?.pipeline
+                } else { &self.pipeline };
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &frame.bind_group, &[]);
                 pass.draw(0..3, 0..1);
                 if let Some(layer) = &self.sprites {
@@ -237,6 +269,10 @@ mod windows_presenter {
             }
             self.queue.submit(Some(encoder.finish()));
             output.present();
+            if frame.packed && !self.presented_native_frame {
+                log("first native RGB565 frame decoded by GPU (no CPU RGBA expansion)");
+                self.presented_native_frame = true;
+            }
             if sprite_drawn > 0 && !self.presented_sprite {
                 log("first static RGBA sprite composed by GPU (color-keyed final layer)");
                 self.presented_sprite = true;
@@ -372,7 +408,7 @@ mod windows_presenter {
 mod shader_tests {
     #[test]
     fn presentation_shader_is_valid_wgsl() {
-        for shader in [include_str!("frame.wgsl"),include_str!("sprite.wgsl")] {
+        for shader in [include_str!("frame.wgsl"),include_str!("sprite.wgsl"),include_str!("packed_frame.wgsl")] {
             let module = naga::front::wgsl::parse_str(shader).expect("parse WGSL");
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module).expect("validate WGSL");
