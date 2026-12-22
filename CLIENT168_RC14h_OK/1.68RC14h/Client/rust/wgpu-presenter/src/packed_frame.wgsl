@@ -36,11 +36,11 @@ fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs_linear(in: VertexOut) -> vec4<f32> {
+fn fs_linear(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(sample_rgb565(in), 1.0);
 }
 
 @fragment
-fn fs_srgb(in: VertexOut) -> vec4<f32> {
+fn fs_srgb(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(srgb_to_linear(sample_rgb565(in)), 1.0);
 }
