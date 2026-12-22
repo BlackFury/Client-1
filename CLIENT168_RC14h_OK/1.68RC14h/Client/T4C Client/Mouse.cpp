@@ -21,6 +21,7 @@
 #include "UIMouseEvent.h"
 #include "SdlMouseInput.h"
 #include "RenderLaunch.h"
+#include "StaticSpriteOverlay.h"
 
 extern Global g_Global;
 
@@ -422,7 +423,7 @@ void CMouseCursor::SetCustomCursor(CV2Sprite *cc, int x, int y, bool corr ) {
    LeaveCriticalSection(&csInternal);
 }
 
-void CMouseCursor::DrawCursor(int x, int y) {
+void CMouseCursor::DrawCursor(int x, int y, t5c::render::StaticSpriteOverlay* overlay) {
     EnterCriticalSection(&csInternal);
     int xPos = x;
     int yPos = y;
@@ -435,6 +436,14 @@ void CMouseCursor::DrawCursor(int x, int y) {
     ZeroMemory(&fx, sizeof(V2SPRITEFX));
     RECT r = {0, 0, g_Global.GetScreenW(), g_Global.GetScreenH()};
     fx.lpClipRect = &r;
+    // The cursor is the final game-frame sprite. Only known static array
+    // entries are eligible; animations and custom drag cursors stay on CPU.
+    const auto drawCursorSprite = [&](int index) {
+        CV2Sprite* sprite = lplpCursor[index];
+        const bool isStatic = index >= 0 && index < 16 && index != 1 && index != 2;
+        if (overlay && isStatic && overlay->Capture(sprite, x+iXCor, y+iYCor, r)) return;
+        sprite->DrawSpriteN(x+iXCor, y+iYCor, &fx);
+    };
     if( !correction )
     {
         //fx.dwFX |= FX_NOCORRECTION;
@@ -508,7 +517,7 @@ void CMouseCursor::DrawCursor(int x, int y) {
         } 
         else 
         {
-            lplpCursor[Force]->DrawSpriteN( x + iXCor, y+iYCor, &fx );
+            drawCursorSprite(Force);
         }
         LeaveCriticalSection(&csInternal);
         return;
@@ -523,7 +532,7 @@ void CMouseCursor::DrawCursor(int x, int y) {
         if( mouseOwned )
         {
             // Only draw the hand icon when in the new interface
-            lplpCursor[0]->DrawSpriteN( x + iXCor, y+iYCor, &fx );            
+            drawCursorSprite(0);            
         }
         else
         {
@@ -552,7 +561,7 @@ void CMouseCursor::DrawCursor(int x, int y) {
                   dwType = 16;     // Door Cursor
                else if(dwType ==5) //item
                   dwType = 16;     // take item cursor...
-               lplpCursor[dwType]->DrawSpriteN( x + iXCor, y+iYCor, &fx );
+               drawCursorSprite(dwType);
                /*
                char strtoto[1000];
                sprintf(strtoto,"[33]Cursor Index == [%d][dwType]\n",Grid(((xPos+48-16)/xGridPixel),(yPos-8)/yGridPixel));
@@ -566,7 +575,7 @@ void CMouseCursor::DrawCursor(int x, int y) {
                 sprintf(strtoto,"[44]Cursor Index == [%d]\n",Grid(((xPos+48-16)/xGridPixel),(yPos-8)/yGridPixel));
                 OutputDebugString(strtoto);
                 */
-                lplpCursor[Grid(((xPos+48-16)/xGridPixel),(yPos-8)/yGridPixel)]->DrawSpriteN( x + iXCor, y+iYCor, &fx );
+                drawCursorSprite(Grid(((xPos+48-16)/xGridPixel),(yPos-8)/yGridPixel));
             }
         }
     }

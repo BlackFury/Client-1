@@ -7,6 +7,7 @@
 #include "RenderLaunch.h"
 #include "SdlWindowBridge.h"
 #include "ZoneDiagnostics.h"
+#include "StaticSpriteOverlay.h"
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -19,6 +20,8 @@ class WgpuBridge {
     typedef int (__cdecl *UploadFn)(void*, const unsigned char*, size_t, unsigned, unsigned,
                                     size_t, unsigned, unsigned, unsigned, unsigned);
     typedef int (__cdecl *PresentFn)(void*, unsigned, unsigned);
+    typedef int (__cdecl *UploadSpriteFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
+        int, int, int, int, int, int, unsigned, unsigned, unsigned);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -34,6 +37,8 @@ class WgpuBridge {
     CreateFn create_;
     UploadFn upload_;
     PresentFn present_;
+    UploadSpriteFn uploadSprite_;
+    bool spriteEnabled_;
     DestroyFn destroy_;
     HWND hwnd_;
     bool borderless_;
@@ -60,6 +65,8 @@ class WgpuBridge {
         create_ = reinterpret_cast<CreateFn>(GetProcAddress(dll_, "t5c_wgpu_create"));
         upload_ = reinterpret_cast<UploadFn>(GetProcAddress(dll_, "t5c_wgpu_upload"));
         present_ = reinterpret_cast<PresentFn>(GetProcAddress(dll_, "t5c_wgpu_present"));
+        // Optional additive ABI; older presenter DLLs remain supported.
+        uploadSprite_ = reinterpret_cast<UploadSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_upload_sprite"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -126,7 +133,7 @@ class WgpuBridge {
 
 public:
     WgpuBridge() : active_(0), dll_(NULL), presenter_(NULL), create_(NULL), upload_(NULL),
-        present_(NULL), destroy_(NULL), hwnd_(NULL), borderless_(false), oldStyle_(0) {
+        present_(NULL), uploadSprite_(NULL), spriteEnabled_(true), destroy_(NULL), hwnd_(NULL), borderless_(false), oldStyle_(0) {
         InitializeCriticalSection(&lock_);
     }
 
@@ -166,6 +173,10 @@ public:
             Log("using native GDI fallback: presenter DLL unavailable");
             return;
         }
+        char spriteOption[8] = {};
+        spriteEnabled_ = !(GetEnvironmentVariableA("T5C_GPU_SPRITES", spriteOption, sizeof(spriteOption)) == 1 &&
+            spriteOption[0] == '0') && uploadSprite_;
+        Log(spriteEnabled_ ? "static GPU sprite layer available" : "static GPU sprite layer disabled or unavailable");
         Log("initial wgpu drawable size supplied by SDL3");
         hwnd_ = hwnd;
         presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
@@ -180,10 +191,12 @@ public:
         t5c::diagnostics::StartWatchdog(hwnd);
     }
 
-    bool TryPresent(HWND hwnd, LPDIRECTDRAWSURFACE surface) {
+    bool TryPresent(HWND hwnd, LPDIRECTDRAWSURFACE surface,
+                    const t5c::render::StaticSpriteOverlay* sprite = nullptr) {
         if (!InterlockedCompareExchange(&active_, 0, 0)) return false;
         Guard guard(lock_);
         if (!presenter_ || hwnd != hwnd_) return false;
+        if (sprite && (!spriteEnabled_ || !uploadSprite_ || !sprite->Valid())) return false;
         RECT rect = {};
         if (IsIconic(hwnd) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0)
             return true; // do not present into a minimized/zero-sized surface
@@ -218,9 +231,44 @@ public:
         }
         // Never hold the surface lock during swap-chain acquisition/present.
         HRESULT unlockResult = surface->Unlock(desc.lpSurface);
-        if (!uploaded || unlockResult != DD_OK ||
-            !present_(presenter_, static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom))) {
+        if (!uploaded || unlockResult != DD_OK) {
             Disable("falling back to native GDI: upload or presentation failed");
+            return false;
+        }
+        if (sprite) {
+            // Upload the small sprite after the base upload, using the logical
+            // width (the historical RGB565 source may have padded columns).
+            DDSURFACEDESC sd = {};
+            sd.dwSize = sizeof(sd);
+            auto* src = sprite->Surface();
+            if (src->Lock(NULL, &sd, DDLOCK_WAIT | DDLOCK_READONLY, NULL) != DD_OK) {
+                spriteEnabled_ = false;
+                Log("static sprite source unavailable; replaying CPU layer");
+                return false;
+            }
+            bool staged = false;
+            const auto& g = sprite->Geometry();
+            const auto key = sprite->Key();
+            if (sd.lpSurface && sd.lPitch > 0 && sd.dwWidth >= sprite->Width() && sd.dwHeight >= sprite->Height() &&
+                static_cast<unsigned>(sd.lPitch) >= sprite->Width() * 2) {
+                const unsigned __int64 needed = static_cast<unsigned __int64>(sprite->Height()-1) *
+                    static_cast<unsigned>(sd.lPitch) + sprite->Width()*2;
+                if (needed <= static_cast<size_t>(-1)/2) {
+                    staged = uploadSprite_(presenter_, static_cast<const unsigned char*>(sd.lpSurface),
+                        static_cast<size_t>(needed), sprite->Width(), sprite->Height(), static_cast<size_t>(sd.lPitch),
+                        g.originX, g.originY, g.destination.left, g.destination.top,
+                        g.destination.right, g.destination.bottom, sprite->Keyed() ? 1u : 0u,
+                        key.dwColorSpaceLowValue, key.dwColorSpaceHighValue) != 0;
+                }
+            }
+            if (src->Unlock(sd.lpSurface) != DD_OK || !staged) {
+                spriteEnabled_ = false;
+                Log("static sprite upload failed; replaying CPU layer");
+                return false;
+            }
+        }
+        if (!present_(presenter_, static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom))) {
+            Disable("falling back to native GDI: presentation failed");
             return false;
         }
         t5c::diagnostics::FramePresented();

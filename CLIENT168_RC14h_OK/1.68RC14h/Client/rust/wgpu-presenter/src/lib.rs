@@ -1,8 +1,12 @@
 mod pixels;
+mod sprite_layer;
+#[cfg(target_os = "windows")]
+mod sprite_gpu;
 
 #[cfg(target_os = "windows")]
 mod windows_presenter {
     use super::pixels::{self, PackedFormat, MAX_SIDE};
+    use super::{sprite_gpu::SpriteLayer, sprite_layer::{self, Placement}};
     use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
     use std::{ffi::c_void, fs::OpenOptions, io::Write, num::NonZeroIsize, panic::{catch_unwind, AssertUnwindSafe}, ptr, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
@@ -27,6 +31,8 @@ mod windows_presenter {
         bind_layout: wgpu::BindGroupLayout,
         pipeline: wgpu::RenderPipeline,
         frame: Option<FrameTexture>,
+        sprites: Option<SpriteLayer>,
+        presented_sprite: bool,
         rgba: Vec<u8>,
         failed: Arc<AtomicBool>,
         missed_frames: u8,
@@ -124,12 +130,18 @@ mod windows_presenter {
             if let Some(e) = pollster::block_on(device.pop_error_scope()) {
                 return Err(format!("pipeline validation: {e}"));
             }
+            let sprites = match SpriteLayer::new(&device, config.format) {
+                Ok(layer) => Some(layer),
+                Err(e) => { log(&format!("optional sprite layer unavailable: {e}")); None }
+            };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
-            Ok(Self { surface, device, queue, config, bind_layout, pipeline, frame: None,
-                rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
+            Ok(Self { surface, device, queue, config, bind_layout, pipeline, frame: None, sprites,
+                presented_sprite: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
         fn upload(&mut self, input: &[u8], width: u32, height: u32, pitch: usize, fmt: PackedFormat) -> Result<(), String> {
+            // A new CPU frame begins a new sprite command lifetime.
+            if let Some(layer) = self.sprites.as_mut() { layer.reset(); }
             if self.failed.load(Ordering::Acquire) {
                 return Err("device failed".into());
             }
@@ -165,7 +177,19 @@ mod windows_presenter {
             Ok(())
         }
 
+        fn upload_sprite(&mut self, input: &[u8], w: u32, h: u32, pitch: usize,
+                         key: Option<(u32,u32)>, origin: [i32;2], clip: [i32;4]) -> Result<(),String> {
+            if self.failed.load(Ordering::Acquire) { return Err("device failed".into()); }
+            let frame = self.frame.as_ref().ok_or("frame missing")?;
+            let layer = self.sprites.as_mut().ok_or("sprite pipeline unavailable")?;
+            layer.reset();
+            let placement = Placement::new([frame.width,frame.height],[w,h],origin,clip)
+                .ok_or("invalid sprite placement")?;
+            layer.upload(&self.device,&self.queue,input,[w,h],pitch,key,placement)
+        }
+
         fn present(&mut self, width: u32, height: u32) -> Result<(), String> {
+            let placement = self.sprites.as_mut().and_then(SpriteLayer::take);
             if width == 0 || height == 0 { return Ok(()); }
             if self.failed.load(Ordering::Acquire) || width > self.device.limits().max_texture_dimension_2d || height > self.device.limits().max_texture_dimension_2d {
                 return Err("device failed or invalid output size".into());
@@ -192,6 +216,7 @@ mod windows_presenter {
             };
             let view = output.texture.create_view(&Default::default());
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("T5C present") });
+            let mut sprite_drawn = false;
             {
                 let attachments = [Some(wgpu::RenderPassColorAttachment {
                     view: &view, resolve_target: None,
@@ -204,9 +229,16 @@ mod windows_presenter {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &frame.bind_group, &[]);
                 pass.draw(0..3, 0..1);
+                if let (Some(layer),Some(place)) = (&self.sprites,placement) {
+                    sprite_drawn = layer.draw(&mut pass,place,[width,height]);
+                }
             }
             self.queue.submit(Some(encoder.finish()));
             output.present();
+            if sprite_drawn && !self.presented_sprite {
+                log("first static RGBA sprite composed by GPU (color-keyed final layer)");
+                self.presented_sprite = true;
+            }
             if !self.presented_first {
                 log(&format!("first frame presented at {width}x{height}"));
                 self.presented_first = true;
@@ -250,6 +282,27 @@ mod windows_presenter {
         })))
     }
 
+    // Called after the base frame upload. Borrowed source pixels are copied
+    // synchronously; the next present consumes this one-frame sprite command.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_upload_sprite(
+        handle: *mut c_void, input: *const u8, len: usize, w: u32, h: u32, pitch: usize,
+        x: i32, y: i32, left: i32, top: i32, right: i32, bottom: i32,
+        keyed: u32, low: u32, high: u32,
+    ) -> i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            if handle.is_null() || input.is_null() || keyed > 1 { return Err("invalid sprite/handle/key".into()); }
+            let presenter = unsafe { &mut *handle.cast::<Presenter>() };
+            // Reset even on a rejected replacement; never let a stale command survive.
+            if let Some(layer) = presenter.sprites.as_mut() { layer.reset(); }
+            let needed = sprite_layer::required_bytes(w,h,pitch).ok_or("invalid sprite geometry")?;
+            if len < needed { return Err("truncated sprite".into()); }
+            let input = unsafe { std::slice::from_raw_parts(input,needed) };
+            presenter.upload_sprite(input,w,h,pitch,if keyed==0 {None} else {Some((low,high))},
+                                    [x,y],[left,top,right,bottom])
+        })))
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_present(handle: *mut c_void, w: u32, h: u32) -> i32 {
         ffi_result(catch_unwind(AssertUnwindSafe(|| {
@@ -276,6 +329,7 @@ mod windows_presenter {
             unsafe {
                 assert_eq!(t5c_wgpu_upload(ptr::null_mut(), ptr::null(), 0, 1, 1, 2, 16, 0xf800, 0x07e0, 31), 0);
                 assert_eq!(t5c_wgpu_present(ptr::null_mut(), 1, 1), 0);
+                assert_eq!(t5c_wgpu_upload_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0),0);
                 t5c_wgpu_destroy(ptr::null_mut());
             }
             assert!(t5c_wgpu_create(ptr::null_mut(), ptr::null_mut(), 640, 480).is_null());
@@ -287,8 +341,10 @@ mod windows_presenter {
 mod shader_tests {
     #[test]
     fn presentation_shader_is_valid_wgsl() {
-        let module = naga::front::wgsl::parse_str(include_str!("frame.wgsl")).expect("parse WGSL");
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module).expect("validate WGSL");
+        for shader in [include_str!("frame.wgsl"),include_str!("sprite.wgsl")] {
+            let module = naga::front::wgsl::parse_str(shader).expect("parse WGSL");
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module).expect("validate WGSL");
+        }
     }
 }

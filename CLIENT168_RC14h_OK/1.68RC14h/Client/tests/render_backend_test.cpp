@@ -1,5 +1,6 @@
 #include "RenderBackend.h"
 #include "WorldLoadingVisibility.h"
+#include "SpriteOverlayGeometry.h"
 #include "IDirectXPcx.H"
 #include "RustAssetPacks.h"
 #include "NewInterface/HudMath.h"
@@ -114,6 +115,26 @@ int main(int argc, char** argv) {
     assert(visibility.RemainingMs(8500) == 500);
     assert(visibility.RemainingMs(10000) == 0);
     std::puts("World loading first-frame visibility contracts passed.");
+    // Source and destination remain one-to-one when clipped at either edge.
+    OverlayGeometry overlay = {};
+    assert(ClipStaticOverlay(-2,6,4,3,{0,0,10,8},overlay));
+    assert(overlay.originX == -2 && overlay.originY == 6);
+    assert(overlay.source.left == 2 && overlay.source.top == 0 &&
+           overlay.source.right == 4 && overlay.source.bottom == 2);
+    assert(overlay.destination.left == 0 && overlay.destination.top == 6 &&
+           overlay.destination.right == 2 && overlay.destination.bottom == 8);
+    assert(ClipStaticOverlay(8,-1,4,3,{0,0,10,8},overlay));
+    assert(overlay.source.left == 0 && overlay.source.top == 1 &&
+           overlay.source.right == 2 && overlay.source.bottom == 3);
+    assert(overlay.destination.left == 8 && overlay.destination.top == 0 &&
+           overlay.destination.right == 10 && overlay.destination.bottom == 2);
+    assert(!ClipStaticOverlay(10,0,4,3,{0,0,10,8},overlay));
+    assert(!ClipStaticOverlay(0,0,513,3,{0,0,10,8},overlay));
+    assert(!ClipStaticOverlay(-2147483647,0,4,3,{0,0,10,8},overlay));
+    assert(!ClipStaticOverlay(2147483647,0,4,3,{0,0,10,8},overlay));
+    assert(!ClipStaticOverlay(0,0,4,3,{0,0,0,8},overlay));
+    std::puts("Static sprite clipping and CPU replay geometry contracts passed.");
+
     const auto rgb565 = Rgb565Format();
     assert(IsRgb565(rgb565));
     assert(!IsRgb565({16, 0x7c00, 0x03e0, 0x001f, 0}));

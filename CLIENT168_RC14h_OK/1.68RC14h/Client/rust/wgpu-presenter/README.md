@@ -117,6 +117,26 @@ this initial-entry visibility budget.
 
 
 
+## First GPU sprite layer
+
+The game draw thread can now present eligible static cursor sprites as a
+separate RGBA texture. The RGB565 scene and its lighting are still rendered
+on the CPU; this final sprite layer is composed in the same wgpu render pass
+after the scene texture, with its own shader and color-key alpha. It preserves
+the logical sprite offset, clipping and nearest-neighbor frame scaling. The
+GPU texture is reused while the pixels remain unchanged; no GPU readback is
+needed. The layer is limited to one final raw sprite (up to 512x512), so it
+does not yet accelerate terrain or world objects. Animated combat cursors,
+custom/drag cursors, special glow/transparency modes and screenshots keep the
+historical CPU drawing path. If the optional presenter ABI or device fails,
+the retained exact clipped sprite is replayed on the CPU.
+
+The new layer is on by default when supported. Set `T5C_GPU_SPRITES=0` before
+launching to compare with CPU sprite composition while keeping wgpu for the
+frame. The first successful GPU sprite draw is recorded in T5C-render.log as
+"first static RGBA sprite composed by GPU (color-keyed final layer)".
+A previous presenter DLL without the optional export is still accepted.
+
 ## Resource archive reader (Rust)
 
 The historical MemMapFile adapter now owns an opaque Rust file handle rather

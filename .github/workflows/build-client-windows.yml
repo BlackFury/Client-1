@@ -475,7 +475,7 @@ jobs:
             cargo generate-lockfile --manifest-path $manifest
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          cargo test --locked --release --target i686-pc-windows-msvc --manifest-path $manifest
+          cargo test --locked --release --target i686-pc-windows-msvc --manifest-path $manifest -- --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --locked --release --target i686-pc-windows-msvc --manifest-path $manifest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

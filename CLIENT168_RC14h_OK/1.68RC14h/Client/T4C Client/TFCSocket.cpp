@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "RenderBackend.h"
 #include "WorldLoadingVisibility.h"
+#include "StaticSpriteOverlay.h"
 #pragma warning( disable : 4291 )
 
 #define uMinus(a, b) (b > a ? (0) : (a - b))
@@ -834,7 +835,9 @@ UINT WINAPI DrawThread(LPVOID pParam)
          }
          
          Mouse2.GetPosition(&x, &y);
-         CMouseCursor::GetInstance()->DrawCursor(x, y); // 1   
+         t5c::render::StaticSpriteOverlay finalSprite;
+         // Keep the historical screenshot path CPU-composited.
+         CMouseCursor::GetInstance()->DrawCursor(x, y, Custom.TakeScreenShot ? nullptr : &finalSprite);   
          x = (x+48-16)/32;
          y = (y-8)/16;
          
@@ -857,7 +860,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
             Custom.TakeScreenShot = FALSE;
          }
 
-         DXDFlip();
+         lpDXDirectDraw->FlipWithOverlay(finalSprite);
          if (t5c::render::WorldLoading().Finish()) {
             t5c::render::TraceRenderLaunch("world-loading", "first world frame presented; loading screen released");
          }
