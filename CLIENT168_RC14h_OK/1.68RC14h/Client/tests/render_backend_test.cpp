@@ -1,5 +1,6 @@
 #include "RenderBackend.h"
 #include "IDirectXPcx.H"
+#include "RustAssetPacks.h"
 #include "NewInterface/HudMath.h"
 
 #include <cassert>
@@ -76,6 +77,15 @@ extern "C" int T5C_RUST_CALL t5c_pcx_fit_rgb16(
     ++fitCalls;
     return t5c_pcx_blit_rgb16(input, inputSize, output, outputSize, width, height, pitch, red, green, blue);
 }
+
+// The portable contract has no Rust static library. The actual pack and PNG
+// integration is covered separately on Win32 with the real Rust ABI.
+extern "C" int T5C_RUST_CALL t5c_asset_candidate(
+    unsigned int, const unsigned char*, std::size_t, std::size_t,
+    unsigned char*, std::size_t) { return 0; }
+extern "C" int T5C_RUST_CALL t5c_png_fit_rgb16(
+    const unsigned char*, std::size_t, unsigned char*, std::size_t,
+    std::size_t, std::size_t, std::size_t, unsigned short, unsigned short, unsigned short) { return 0; }
 
 int main(int argc, char** argv) {
     assert(argc == 2);

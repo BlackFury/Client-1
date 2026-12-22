@@ -10,6 +10,7 @@ crate-type = ["staticlib"]
 [dependencies]
 lewton = "=0.10.2"
 miniz_oxide = "=0.8.9"
+png = "=0.17.16"
 
 [profile.release]
 panic = "abort"

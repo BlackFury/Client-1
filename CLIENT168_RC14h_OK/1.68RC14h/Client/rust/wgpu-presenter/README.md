@@ -242,3 +242,57 @@ logs "Rust DDA sprite header decoder active", "Rust DDA sprite payload
 decoder active" and, for expanded ZIP resources, "Rust ZIP indexed decoder
 active". Check sprite alignment, animations, equipment, transparency, zone
 changes and exit in-game.
+
+
+## T5C resource packs (first visual and audio providers)
+
+Native resources are ordinary files. The Rust resolver reads
+`mods/enabled.txt` once per client process, with one pack directory ID per
+line, first entry highest priority. Only explicitly enabled packs are
+considered. IDs are ASCII letters/digits/hyphens/underscores (lowercase
+directory names); blank/comment lines and invalid/duplicate IDs are ignored.
+The manifest is bounded; missing manifest means no mods. Restart the client
+after changing the load order.
+
+Example:
+
+```
+mods/
+  enabled.txt           # e.g. my-pack, then another-pack on next line
+  my-pack/
+    screens/startup.png
+    screens/world.png
+    audio/s-test effect.ogg
+assets/
+  screens/startup.png
+  screens/world.png
+  audio/s-test effect.ogg
+gamefiles/audio/s-test effect.ogg  # previous converter output
+```
+
+Priority: every enabled pack in manifest order, then native `assets/`,
+then the historical PCX loading screen or converted Ogg/VSB sound. Missing
+or invalid PNG/Ogg candidates do not block fallback. The Ogg IDs follow the
+existing converter's escaped naming convention. These are sound effects
+using the VSB/Ogg source; other native music paths are not overridden yet.
+No collision, world geometry, gameplay, network or server changes.
+
+The PNG decoder uses the pinned standard Rust PNG crate, normalizing RGB,
+RGBA, grayscale and indexed images to straight RGBA, including 16-bit
+source normalization and palette alpha. The old 16-bit presentation path
+receives a centered aspect-preserving crop composited against black. The
+current Win32 implementation bounds decoded sides to 4096 (and encoded
+files to 64 MiB); native RGBA textures and x64 are future steps, not required
+for the initial pack provider. Animated PNGs are not yet supported.
+The initial integration affects startup/world loading screens, not world
+sprites or character selection artwork.
+
+The distributed `mods/t5c-test/screens` directory contains two original
+diagnostic PNGs, disabled by default. To test, copy `mods/enabled.example.txt`
+to `mods/enabled.txt` (or append `t5c-test` to an existing list), restart,
+and verify the blue startup screen and orange world screen. Remove the ID
+to revert. Look for "PNG screen selected" in T5C-render.log. The normal
+historical resource files remain necessary while conversion continues.
+CI verifies real Rust PNG pixels in the native ImageTarget contract, mod
+precedence, malformed fallback, native assets, and Ogg source selection
+through the existing SDL3 playback test.

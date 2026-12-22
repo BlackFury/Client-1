@@ -5,6 +5,8 @@ mod archive;
 mod resource_index;
 mod resource_cache;
 mod sprite_resource;
+mod asset_packs;
+mod png_image;
 mod zlib;
 mod indexed;
 mod nck;

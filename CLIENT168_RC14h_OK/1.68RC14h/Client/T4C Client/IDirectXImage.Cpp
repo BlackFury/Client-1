@@ -63,6 +63,7 @@ void IDirectXImage::Release(void) {
 
 HRESULT IDirectXImage::LoadImage(LPCSTR filename, int width, int height)
 {
+    if (!filename) return FALSE;
     const char* extension = strrchr(filename, '.');
     if (!extension || _stricmp(extension, ".PCX") != 0 || width <= 0 || height <= 0 ||
         width > 4096 || height > 4096)
@@ -72,6 +73,23 @@ HRESULT IDirectXImage::LoadImage(LPCSTR filename, int width, int height)
         return FALSE;
 
     DirectDrawImageTarget target(lpImageSurface);
+    // Older call sites still request the original resolution-specific filename.
+    // Only the two loading screen families may receive a full-screen PNG.
+    const char* screen = NULL;
+    const char* digits = NULL;
+    if (_strnicmp(filename, "ISP", 3) == 0) { screen = "startup"; digits = filename + 3; }
+    else if (_strnicmp(filename, "LOAD", 4) == 0) { screen = "world"; digits = filename + 4; }
+    if (screen && digits < extension)
+    {
+        const char* pos = digits;
+        while (pos < extension && *pos >= '0' && *pos <= '9') ++pos;
+        std::string selected;
+        if (pos == extension && LoadPackScreen(screen, width, height, target, selected))
+        {
+            t5c::render::TraceRenderLaunch("asset-pack", ("PNG screen selected: " + selected).c_str());
+            return TRUE;
+        }
+    }
     // Preserve the TRUE/FALSE convention expected by the legacy callers.
     return LoadPcxImage(filename, width, height, target) ? TRUE : FALSE;
 }
@@ -85,10 +103,16 @@ HRESULT IDirectXImage::LoadScreenImage(int width, int height, t5c::render::Loadi
     }
 
     DirectDrawImageTarget target(lpImageSurface);
+    const char* phase = kind == t5c::render::LoadingScreenKind::Startup ? "startup" : "world";
+    std::string selected;
+    if (LoadPackScreen(phase, width, height, target, selected))
+    {
+        t5c::render::TraceRenderLaunch("asset-pack", ("PNG screen selected: " + selected).c_str());
+        return TRUE;
+    }
     const std::string filename = t5c::render::LoadPcxScreenVariant(kind, height, [&](const char* candidate) {
         return LoadPcxImage(candidate, width, height, target, true);
     });
-    const char* phase = kind == t5c::render::LoadingScreenKind::Startup ? "startup" : "world";
     char message[160] = {};
     if (!filename.empty())
         sprintf_s(message, sizeof(message), "%s loading image %s fitted to %dx%d in Rust", phase, filename.c_str(), width, height);

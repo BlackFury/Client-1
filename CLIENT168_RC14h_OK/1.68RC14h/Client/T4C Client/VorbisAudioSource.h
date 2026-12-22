@@ -3,6 +3,7 @@
 
 #include "T3Sound.h"
 #include "RenderLaunch.h"
+#include "RustAssetPacks.h"
 #include <cstdint>
 
 // Rust owns the opaque decoder and its compressed input. The surrounding
@@ -55,7 +56,29 @@ public:
     OpenResult OpenForSoundId(const char* id) {
         auto path = VorbisPath(id);
         Release();
-        return path.empty() ? OpenResult::Missing : OpenPath(path.c_str());
+        if (path.empty()) return OpenResult::Missing;
+        // The resolver uses the same escaped sound identifier as the existing
+        // converter, but checks explicitly enabled packs and native assets first.
+        const std::string name = path.substr(sizeof("gamefiles\\audio\\") - 1,
+            path.size() - (sizeof("gamefiles\\audio\\") - 1) - 4);
+        char candidate[512] = {};
+        bool rejected = false;
+        for (size_t i = 0; t5c::assets::Candidate(t5c::assets::Kind::Audio, name.c_str(), i, candidate, sizeof(candidate)); ++i)
+        {
+            const OpenResult result = OpenPath(candidate);
+            if (result == OpenResult::Ready)
+            {
+                t5c::render::TraceRenderLaunch("asset-pack", (std::string("Ogg sound selected: ") + candidate).c_str());
+                return result;
+            }
+            if (result == OpenResult::Invalid)
+            {
+                rejected = true;
+                t5c::render::TraceRenderLaunch("asset-pack", (std::string("Ogg sound rejected: ") + candidate).c_str());
+            }
+        }
+        const OpenResult legacy = OpenPath(path.c_str());
+        return legacy == OpenResult::Missing && rejected ? OpenResult::Invalid : legacy;
     }
 
     OpenResult OpenPath(const char* path) {

@@ -70,6 +70,19 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --locked --release --target i686-pc-windows-msvc --manifest-path 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/pcx/Cargo.toml'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test native resource pack resolver with real Rust PNG pixels
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86
+          if errorlevel 1 exit /b 1
+          cd /d "CLIENT168_RC14h_OK\1.68RC14h\Client"
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" "T4C Client\IDirectXPcx.Cpp" tests\asset_pack_test.cpp /Fe:"%RUNNER_TEMP%\t5c-asset-pack-test.exe" "rust\pcx\target\i686-pc-windows-msvc\release\t5c_client_pcx.lib" gdi32.lib advapi32.lib userenv.lib bcrypt.lib ntdll.lib ws2_32.lib dbghelp.lib synchronization.lib shell32.lib
+          if errorlevel 1 exit /b 1
+          mkdir "%RUNNER_TEMP%\t5c-asset-fixture"
+          "%RUNNER_TEMP%\t5c-asset-pack-test.exe" "%RUNNER_TEMP%\t5c-asset-fixture"
+          if errorlevel 1 exit /b 1
       - name: Test Rust archive reader against historical C++ XOR
         shell: cmd
         run: |
@@ -390,6 +403,11 @@ jobs:
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing Rust sprite resource symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms Rust DDA sprite resource decoder integration.'
+          foreach ($symbol in @('t5c_asset_candidate','t5c_png_fit_rgb16')) {
+            if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing native asset pack symbol: $symbol" }
+          }
+          Write-Host 'T4C.exe linker map confirms native resource pack and PNG integration.'
+
 
 
 
@@ -410,8 +428,8 @@ jobs:
           # Include license texts from the pinned statically linked crates.
           $metadata = cargo metadata --format-version 1 --locked --manifest-path 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/pcx/Cargo.toml' | ConvertFrom-Json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($crate in $metadata.packages | Where-Object { $_.name -in @('lewton','ogg','byteorder','tinyvec','tinyvec_macros','miniz_oxide','adler2') }) {
-            $licenseFolder = if ($crate.name -in @('miniz_oxide','adler2')) { 'package/Rust-resource-licenses' } else { 'package/Rust-audio-licenses' }
+          foreach ($crate in $metadata.packages | Where-Object { $_.name -in @('lewton','ogg','byteorder','tinyvec','tinyvec_macros','miniz_oxide','adler2','png','flate2','fdeflate','crc32fast','bitflags','cfg-if','simd-adler32') }) {
+            $licenseFolder = if ($crate.name -in @('miniz_oxide','adler2','png','flate2','fdeflate','crc32fast','bitflags','cfg-if','simd-adler32')) { 'package/Rust-resource-licenses' } else { 'package/Rust-audio-licenses' }
             $destination = Join-Path $licenseFolder "$($crate.name)-$($crate.version)"
             New-Item -ItemType Directory -Force -Path $destination | Out-Null
             $licenses = Get-ChildItem -LiteralPath (Split-Path $crate.manifest_path) -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|UNLICENSE|NOTICE)' }
@@ -494,6 +512,7 @@ jobs:
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-audio-T5C.py' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-musiques-T5C.cmd' package/
+          python3 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Generate-Test-Pack.py' package
       - uses: actions/upload-artifact@v4
         with:
           name: T5C-Client-Wgpu-Windows-Win32

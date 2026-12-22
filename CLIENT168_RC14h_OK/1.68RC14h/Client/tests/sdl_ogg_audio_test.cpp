@@ -14,6 +14,29 @@ int main(int argc, char** argv) {
     assert(VorbisPath("CON") == "gamefiles\\audio\\s-con.ogg");
     assert(VorbisPath("~2f") != VorbisPath("/"));
 
+    for (const char* dir : {"mods", "mods/high", "mods/high/audio", "mods/low", "mods/low/audio", "assets", "assets/audio"})
+        assert(CreateDirectoryA(dir, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS);
+    FILE* enabled = nullptr;
+    assert(fopen_s(&enabled, "mods/enabled.txt", "wb") == 0 && enabled);
+    fputs("high\nlow\n", enabled);
+    fclose(enabled);
+    FILE* broken = nullptr;
+    assert(fopen_s(&broken, "mods/high/audio/s-priority.ogg", "wb") == 0 && broken);
+    fputs("not ogg", broken);
+    fclose(broken);
+    assert(CopyFileA(argv[2], "mods/low/audio/s-priority.ogg", FALSE));
+    assert(CopyFileA(argv[3], "assets/audio/s-priority.ogg", FALSE));
+    assert(CopyFileA(argv[3], "assets/audio/s-native.ogg", FALSE));
+    VorbisAudioSource pack, native;
+    assert(pack.OpenForSoundId("Priority") == VorbisAudioSource::OpenResult::Ready);
+    assert(pack.GetWaveFormatEx()->nChannels == 1); // invalid high -> lower mod, not native
+    assert(native.OpenForSoundId("Native") == VorbisAudioSource::OpenResult::Ready);
+    assert(native.GetWaveFormatEx()->nChannels == 2);
+    assert(CopyFileA(argv[3], "mods/high/audio/s-priority.ogg", FALSE));
+    assert(pack.OpenForSoundId("Priority") == VorbisAudioSource::OpenResult::Ready);
+    assert(pack.GetWaveFormatEx()->nChannels == 2); // first valid wins
+    pack.Release(); native.Release();
+    puts("Mod Ogg source: enabled priority, malformed override fallback, native assets OK");
     VorbisAudioSource effect, music, missing;
     assert(missing.OpenForSoundId("missing") == VorbisAudioSource::OpenResult::Missing);
     FILE* invalid = nullptr;
