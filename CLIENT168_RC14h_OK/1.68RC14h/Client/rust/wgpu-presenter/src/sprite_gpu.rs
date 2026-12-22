@@ -14,6 +14,7 @@ struct Slot {
     uniform: wgpu::Buffer,
     placement: Placement,
     interface_sprite: bool,
+    native_rgba: bool,
 }
 
 // Device-owned ordered tail layer. Every command uses its own texture and
@@ -78,6 +79,18 @@ impl SpriteLayer {
                   interface_sprite: bool) -> Result<(),String> {
         if self.pending >= MAX_COMMANDS { return Err("sprite command limit reached".into()); }
         sprite_layer::convert_sprite(input,size[0],size[1],pitch,key,&mut self.scratch)?;
+        self.append_ready(device,queue,size,placement,interface_sprite,false)
+    }
+
+    pub fn append_rgba(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,input:&[u8],
+                       size:[u32;2],pitch:usize,placement:Placement,interface_sprite:bool)->Result<(),String> {
+        if self.pending>=MAX_COMMANDS { return Err("sprite command limit reached".into()); }
+        sprite_layer::copy_rgba(input,size[0],size[1],pitch,&mut self.scratch)?;
+        self.append_ready(device,queue,size,placement,interface_sprite,true)
+    }
+
+    fn append_ready(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,size:[u32;2],
+                    placement:Placement,interface_sprite:bool,native_rgba:bool)->Result<(),String> {
         let index = self.pending;
         if self.slots.get(index).map(|s|s.texture.size) != Some(size) {
             let uniform=device.create_buffer(&wgpu::BufferDescriptor {
@@ -99,7 +112,7 @@ impl SpriteLayer {
                     wgpu::BindGroupEntry {binding:1,resource:uniform.as_entire_binding()},
                 ],
             });
-            let slot=Slot {texture:Texture {texture,group,size,uploaded:Vec::new()},uniform,placement,interface_sprite};
+            let slot=Slot {texture:Texture {texture,group,size,uploaded:Vec::new()},uniform,placement,interface_sprite,native_rgba};
             if index == self.slots.len() { self.slots.push(slot); }
             else { self.slots[index]=slot; }
         }
@@ -118,6 +131,7 @@ impl SpriteLayer {
         // New buffers are uninitialized, so write placement on every append.
         queue.write_buffer(&slot.uniform,0,&placement.uniform());
         slot.interface_sprite=interface_sprite;
+        slot.native_rgba=native_rgba;
         self.pending+=1;
         Ok(())
     }
@@ -126,9 +140,10 @@ impl SpriteLayer {
     // skipped/failed present must not leak commands into subsequent frames.
     pub fn take(&mut self) -> usize { std::mem::take(&mut self.pending) }
 
-    pub fn draw<'a>(&'a self, pass:&mut wgpu::RenderPass<'a>, count:usize, output:[u32;2]) -> (usize,usize) {
+    pub fn draw<'a>(&'a self, pass:&mut wgpu::RenderPass<'a>, count:usize, output:[u32;2]) -> (usize,usize,usize) {
         let mut drawn=0;
         let mut ui=0;
+        let mut native=0;
         for slot in self.slots.iter().take(count) {
             let [x,y,w,h]=slot.placement.scissor(output);
             if w==0 || h==0 { continue; }
@@ -138,8 +153,9 @@ impl SpriteLayer {
             pass.draw(0..3,0..1);
             drawn+=1;
             if slot.interface_sprite { ui+=1; }
+            if slot.native_rgba { native+=1; }
         }
-        (drawn,ui)
+        (drawn,ui,native)
     }
 }
 
@@ -174,8 +190,13 @@ mod tests {
         let under_place=Placement::new([4,2],[2,2],[0,0],[0,0,4,2]).unwrap();
         layer.append(&device,&queue,&under,[2,2],4,None,under_place,true).unwrap();
         layer.append(&device,&queue,&sprite,[2,2],4,Some((0x07e0,0x07e0)),placement,false).unwrap();
+        // Native RGBA sits above both historical sprites: red with 128 alpha
+        // over blue, then a completely transparent pixel over black.
+        let rgba=[255,0,0,128,22,44,66,0];
+        let rgba_place=Placement::new([4,2],[2,1],[1,0],[0,0,4,2]).unwrap();
+        layer.append_rgba(&device,&queue,&rgba,[2,1],8,rgba_place,false).unwrap();
         let count=layer.take();
-        assert_eq!(count,2);
+        assert_eq!(count,3);
         assert_eq!(layer.take(),0);
         let target=device.create_texture(&wgpu::TextureDescriptor {
             label:Some("sprite parity target"),size:wgpu::Extent3d{width:6,height:3,depth_or_array_layers:1},
@@ -195,7 +216,7 @@ mod tests {
                 label:Some("sprite parity pass"),color_attachments:&attachments,depth_stencil_attachment:None,
                 timestamp_writes:None,occlusion_query_set:None,
             });
-            assert_eq!(layer.draw(&mut pass,count,[6,3]),(2,1));
+            assert_eq!(layer.draw(&mut pass,count,[6,3]),(3,1,1));
         }
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture{texture:&target,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
@@ -210,10 +231,11 @@ mod tests {
         let data=slice.get_mapped_range();
         // At noninteger scale boundary ties are implementation-sensitive;
         // check interior pixels. Transparent green reveals RED from the earlier
-        // sprite, WHITE overwrites the same red, BLUE remains next to both.
+        // sprite, WHITE overwrites the same red, native red blends over BLUE.
         assert_eq!(&data[0..4],&[255,0,0,255]);
         assert_eq!(&data[2*256..2*256+4],&[255,255,255,255]);
-        assert_eq!(&data[8..12],&[0,0,255,255]);
+        assert_eq!(&data[8..12],&[128,0,127,255]);
+        assert_eq!(&data[12..16],&[0,0,0,255]);
         assert_eq!(&data[2*256+12..2*256+16],&[0,0,0,255]);
         drop(data);
         read.unmap();
@@ -226,6 +248,6 @@ mod tests {
         layer.append(&device,&queue,&under,[2,2],4,None,under_place,true).unwrap();
         layer.reset();
         assert_eq!(layer.take(),0);
-        eprintln!("Headless GPU ordered sprite composition passed ({:?}).",adapter.get_info().backend);
+        eprintln!("Headless GPU ordered RGB565 + native RGBA alpha composition passed ({:?}).",adapter.get_info().backend);
     }
 }

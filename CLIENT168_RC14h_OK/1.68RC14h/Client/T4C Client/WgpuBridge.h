@@ -24,6 +24,8 @@ class WgpuBridge {
         int, int, int, int, int, int, unsigned, unsigned, unsigned);
     typedef int (__cdecl *QueueSpriteFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
         int, int, int, int, int, int, unsigned, unsigned, unsigned, unsigned);
+    typedef int (__cdecl *QueueRgbaFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
+        int, int, int, int, int, int, unsigned);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -41,6 +43,8 @@ class WgpuBridge {
     PresentFn present_;
     UploadSpriteFn uploadSprite_;
     QueueSpriteFn queueSprite_;
+    QueueRgbaFn queueRgba_;
+    bool nativeSpriteEnabled_;
     bool spriteEnabled_;
     DestroyFn destroy_;
     HWND hwnd_;
@@ -71,6 +75,7 @@ class WgpuBridge {
         // Optional additive ABI; older presenter DLLs remain supported.
         uploadSprite_ = reinterpret_cast<UploadSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_upload_sprite"));
         queueSprite_ = reinterpret_cast<QueueSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_queue_sprite"));
+        queueRgba_ = reinterpret_cast<QueueRgbaFn>(GetProcAddress(dll_, "t5c_wgpu_queue_rgba_sprite"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -137,7 +142,7 @@ class WgpuBridge {
 
 public:
     WgpuBridge() : active_(0), dll_(NULL), presenter_(NULL), create_(NULL), upload_(NULL),
-        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), spriteEnabled_(true), destroy_(NULL), hwnd_(NULL), borderless_(false), oldStyle_(0) {
+        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), queueRgba_(NULL), nativeSpriteEnabled_(false), spriteEnabled_(true), destroy_(NULL), hwnd_(NULL), borderless_(false), oldStyle_(0) {
         InitializeCriticalSection(&lock_);
     }
 
@@ -181,6 +186,9 @@ public:
         spriteEnabled_ = !(GetEnvironmentVariableA("T5C_GPU_SPRITES", spriteOption, sizeof(spriteOption)) == 1 &&
             spriteOption[0] == '0') && (queueSprite_ || uploadSprite_);
         Log(spriteEnabled_ ? "static GPU sprite layer available" : "static GPU sprite layer disabled or unavailable");
+        nativeSpriteEnabled_ = spriteEnabled_ && queueRgba_;
+        Log(nativeSpriteEnabled_ ? "native RGBA8 sprite ABI available" :
+            "native RGBA8 sprite ABI disabled or unavailable; historical cursor preserved");
         Log("initial wgpu drawable size supplied by SDL3");
         hwnd_ = hwnd;
         presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
@@ -242,6 +250,18 @@ public:
         }
         for (std::size_t i = 0; sprites && i < sprites->Size(); ++i) {
             const auto* sprite = &sprites->At(i);
+            const auto& png = sprite->Native();
+            if (nativeSpriteEnabled_ && png.pixels) {
+                const auto& g = sprite->NativeGeometry();
+                if (queueRgba_(presenter_,png.pixels,png.len,png.width,png.height,
+                    static_cast<size_t>(png.width)*4,g.originX,g.originY,g.destination.left,g.destination.top,
+                    g.destination.right,g.destination.bottom,0u)) continue;
+                // Rust rejected the staged tail, so retry this frame via exact
+                // historical cursor replay and disable only the PNG path.
+                nativeSpriteEnabled_ = false;
+                Log("native RGBA8 sprite staging failed; replaying historical cursor, PNG disabled");
+                return false;
+            }
             // Stage each sprite after the base upload, using the logical
             // width (the historical RGB565 source may have padded columns).
             DDSURFACEDESC sd = {};

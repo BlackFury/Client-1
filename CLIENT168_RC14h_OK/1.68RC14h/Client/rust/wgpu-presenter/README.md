@@ -377,3 +377,39 @@ and a color-keyed GPU sprite above the native texture. In game, look for
 "first native RGB565 frame decoded by GPU (no CPU RGBA expansion)" in
 T5C-render.log. Check dark scenes, gradients, text, menus, screen loading,
 and the cursor in fullscreen and windowed mode.
+
+## Native RGBA8 cursor sprite (PNG resource packs)
+
+The normal, unforced in-game cursor is the first sprite with an optional native
+PNG replacement. Put a PNG in `mods/<pack-id>/sprites/cursor.png` (enable that
+pack in `mods/enabled.txt`) or in `assets/sprites/cursor.png`. Priority is the
+existing manifest order, then native assets, then the unchanged historical
+cursor. Restart to reload. The file is decoded once into immutable Rust-owned
+straight RGBA8 pixels; no RGB565 intermediate or background-flattening occurs.
+The GPU composes it with the same ordered sprite pass, with full 8-bit alpha.
+Use the top-left of the PNG as its logical hotspot; image size is unchanged.
+Static PNGs up to 512x512 and 4 MiB are accepted; corrupt, oversized, animated
+or completely transparent candidates are skipped. The limits bound memory,
+not world or UI resolution. Attack, drag, custom and other cursors are not
+overridden. Screenshots, CPU replay, unsupported GPU/ABI and rejected
+commands deliberately use the historical cursor. `T5C_PNG_CURSOR=0` disables
+only the replacement; `T5C_GPU_SPRITES=0` disables all GPU sprite composition.
+
+The package contains a separate original turquoise diagnostic cursor at
+`mods/t5c-cursor-test/sprites/cursor.png`, disabled by default. Append
+`t5c-cursor-test` to `mods/enabled.txt` (preserving prior pack IDs), or copy
+`mods/enabled-cursor.example.txt` to `mods/enabled.txt` if no list exists.
+Remove that ID to undo. The existing screen test pack remains unchanged.
+
+Diagnostics in T5C-render.log (once per process or first successful draw):
+- `cursor-png: selected ... (WxH straight RGBA8; N rejected candidates)`
+  or no valid PNG / explicitly disabled. Selection is distinct from rendering.
+- `native RGBA8 sprite ABI available` or disabled/unavailable.
+- `first native RGBA8 PNG sprite composed by GPU (straight alpha, no RGB565 intermediate)`.
+- Native RGBA staging failure logs fallback and disables only the PNG path;
+  the ordinary wgpu and historical sprite render paths remain usable.
+
+CI covers pack precedence/invalid fallback, file limits, stable C ABI view,
+exact PNG RGBA bytes including partial alpha, and headless GPU composition of
+straight RGBA pixels over historical RGB565 sprites. The existing full-frame
+RGB565 exhaustive parity test still runs. No protocol/server changes.

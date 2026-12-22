@@ -38,6 +38,7 @@ mod windows_presenter {
         frame: Option<FrameTexture>,
         sprites: Option<SpriteLayer>,
         presented_sprite: bool,
+        presented_rgba_sprite: bool,
         presented_ui_sprite: bool,
         presented_sprite_batch: bool,
         rgba: Vec<u8>,
@@ -157,7 +158,7 @@ mod windows_presenter {
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
             Ok(Self { surface, device, queue, config, bind_layout, pipeline, native_pipeline,
                 presented_native_frame: false, frame: None, sprites,
-                presented_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
+                presented_sprite: false, presented_rgba_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
         fn upload(&mut self, input: &[u8], width: u32, height: u32, pitch: usize, fmt: PackedFormat) -> Result<(), String> {
@@ -218,6 +219,16 @@ mod windows_presenter {
             layer.append(&self.device,&self.queue,input,[w,h],pitch,key,placement,interface_sprite)
         }
 
+        fn upload_rgba_sprite(&mut self,input:&[u8],w:u32,h:u32,pitch:usize,
+                              origin:[i32;2],clip:[i32;4],interface_sprite:bool)->Result<(),String> {
+            if self.failed.load(Ordering::Acquire) { return Err("device failed".into()); }
+            let frame=self.frame.as_ref().ok_or("frame missing")?;
+            let layer=self.sprites.as_mut().ok_or("sprite pipeline unavailable")?;
+            let placement=Placement::new([frame.width,frame.height],[w,h],origin,clip)
+                .ok_or("invalid native RGBA sprite placement")?;
+            layer.append_rgba(&self.device,&self.queue,input,[w,h],pitch,placement,interface_sprite)
+        }
+
         fn present(&mut self, width: u32, height: u32) -> Result<(), String> {
             let sprite_count = self.sprites.as_mut().map_or(0,SpriteLayer::take);
             if width == 0 || height == 0 { return Ok(()); }
@@ -248,6 +259,7 @@ mod windows_presenter {
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("T5C present") });
             let mut sprite_drawn = 0;
             let mut ui_drawn = 0;
+            let mut rgba_drawn = 0;
             {
                 let attachments = [Some(wgpu::RenderPassColorAttachment {
                     view: &view, resolve_target: None,
@@ -264,7 +276,7 @@ mod windows_presenter {
                 pass.set_bind_group(0, &frame.bind_group, &[]);
                 pass.draw(0..3, 0..1);
                 if let Some(layer) = &self.sprites {
-                    (sprite_drawn,ui_drawn) = layer.draw(&mut pass,sprite_count,[width,height]);
+                    (sprite_drawn,ui_drawn,rgba_drawn) = layer.draw(&mut pass,sprite_count,[width,height]);
                 }
             }
             self.queue.submit(Some(encoder.finish()));
@@ -273,16 +285,20 @@ mod windows_presenter {
                 log("first native RGB565 frame decoded by GPU (no CPU RGBA expansion)");
                 self.presented_native_frame = true;
             }
-            if sprite_drawn > 0 && !self.presented_sprite {
+            if sprite_drawn > rgba_drawn && !self.presented_sprite {
                 log("first static RGBA sprite composed by GPU (color-keyed final layer)");
                 self.presented_sprite = true;
+            }
+            if rgba_drawn > 0 && !self.presented_rgba_sprite {
+                log("first native RGBA8 PNG sprite composed by GPU (straight alpha, no RGB565 intermediate)");
+                self.presented_rgba_sprite = true;
             }
             if ui_drawn > 0 && !self.presented_ui_sprite {
                 log("first interface indicator composed by GPU");
                 self.presented_ui_sprite = true;
             }
             if sprite_drawn > 1 && !self.presented_sprite_batch {
-                log(&format!("first ordered GPU sprite batch presented ({sprite_drawn} sprites, {ui_drawn} interface indicators)"));
+                log(&format!("first ordered GPU sprite batch presented ({sprite_drawn} sprites, {ui_drawn} interface indicators, {rgba_drawn} native RGBA)"));
                 self.presented_sprite_batch = true;
             }
             if !self.presented_first {
@@ -369,6 +385,28 @@ mod windows_presenter {
         unsafe { stage_sprite(handle,input,len,w,h,pitch,x,y,left,top,right,bottom,keyed,low,high,kind,false) }
     }
 
+    // Straight RGBA8 rows, not quantized or premultiplied. On rejection clear
+    // all staged commands so the C++ owner can replay the legacy tail safely.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_queue_rgba_sprite(
+        handle:*mut c_void,input:*const u8,len:usize,w:u32,h:u32,pitch:usize,
+        x:i32,y:i32,left:i32,top:i32,right:i32,bottom:i32,kind:u32,
+    ) -> i32 {
+        if handle.is_null() { return 0; }
+        let presenter=unsafe { &mut *handle.cast::<Presenter>() };
+        let result=catch_unwind(AssertUnwindSafe(|| {
+            if input.is_null() || kind>1 { return Err("invalid native RGBA sprite/kind".into()); }
+            let needed=sprite_layer::rgba_required_bytes(w,h,pitch).ok_or("invalid RGBA sprite geometry")?;
+            if len<needed { return Err("truncated RGBA sprite".into()); }
+            let input=unsafe { std::slice::from_raw_parts(input,needed) };
+            presenter.upload_rgba_sprite(input,w,h,pitch,[x,y],[left,top,right,bottom],kind==1)
+        }));
+        if !matches!(&result,Ok(Ok(()))) {
+            if let Some(layer)=presenter.sprites.as_mut() { layer.reset(); }
+        }
+        ffi_result(result)
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_present(handle: *mut c_void, w: u32, h: u32) -> i32 {
         ffi_result(catch_unwind(AssertUnwindSafe(|| {
@@ -397,6 +435,7 @@ mod windows_presenter {
                 assert_eq!(t5c_wgpu_present(ptr::null_mut(), 1, 1), 0);
                 assert_eq!(t5c_wgpu_upload_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0),0);
                 assert_eq!(t5c_wgpu_queue_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0,1),0);
+                assert_eq!(t5c_wgpu_queue_rgba_sprite(ptr::null_mut(),ptr::null(),0,1,1,4,0,0,0,0,1,1,0),0);
                 t5c_wgpu_destroy(ptr::null_mut());
             }
             assert!(t5c_wgpu_create(ptr::null_mut(), ptr::null_mut(), 640, 480).is_null());

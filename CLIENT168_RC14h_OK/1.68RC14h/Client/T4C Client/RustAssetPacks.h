@@ -17,8 +17,18 @@ extern "C" int T5C_ASSET_CALL t5c_png_fit_rgb16(
     std::size_t width, std::size_t height, std::size_t pitch,
     unsigned short red, unsigned short green, unsigned short blue);
 
+// Process-lifetime Rust-owned, straight RGBA8 cursor texture.
+struct T5CCursorRgbaView {
+    const unsigned char* pixels;
+    std::size_t len;
+    unsigned width, height;
+    const char* path;
+    unsigned rejected;
+};
+extern "C" int T5C_ASSET_CALL t5c_cursor_rgba(T5CCursorRgbaView* view);
+
 namespace t5c { namespace assets {
-enum class Kind : unsigned int { Screen = 0, Audio = 1 };
+enum class Kind : unsigned int { Screen = 0, Audio = 1, Sprite = 2 };
 inline bool Candidate(Kind kind, const char* name, std::size_t ordinal, char* path, std::size_t capacity)
 {
     return name && t5c_asset_candidate(static_cast<unsigned int>(kind),

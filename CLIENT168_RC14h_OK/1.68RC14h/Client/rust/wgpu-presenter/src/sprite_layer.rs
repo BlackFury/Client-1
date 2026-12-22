@@ -10,6 +10,23 @@ pub fn required_bytes(w: u32, h: u32, pitch: usize) -> Option<usize> {
     pixels::required_bytes(w, h, pitch, 16)
 }
 
+pub fn rgba_required_bytes(w:u32,h:u32,pitch:usize)->Option<usize> {
+    if w>MAX_SPRITE_SIDE || h>MAX_SPRITE_SIDE { return None; }
+    pixels::required_bytes(w,h,pitch,32)
+}
+
+// Straight RGBA8 from PNG, preserving every channel and alpha byte.
+pub fn copy_rgba(input:&[u8],w:u32,h:u32,pitch:usize,rgba:&mut Vec<u8>)->Result<(),&'static str> {
+    let n=rgba_required_bytes(w,h,pitch).ok_or("invalid RGBA sprite geometry")?;
+    if input.len()<n { return Err("truncated RGBA sprite"); }
+    let row=w as usize*4;
+    rgba.resize(row*h as usize,0);
+    for y in 0..h as usize {
+        rgba[y*row..(y+1)*row].copy_from_slice(&input[y*pitch..y*pitch+row]);
+    }
+    Ok(())
+}
+
 pub fn convert_sprite(input: &[u8], w: u32, h: u32, pitch: usize,
                       key: Option<(u32,u32)>, rgba: &mut Vec<u8>) -> Result<(), &'static str> {
     let n = required_bytes(w,h,pitch).ok_or("invalid sprite geometry")?;
@@ -83,6 +100,16 @@ mod tests {
         assert!(rgba.chunks_exact(4).all(|p| p[3]==255));
         assert!(convert_sprite(&input[..9],2,2,6,None,&mut rgba).is_err());
         assert!(required_bytes(513,1,1026).is_none());
+    }
+    #[test]
+    fn native_rgba_keeps_full_color_and_alpha_with_padded_rows() {
+        let input=[13,27,42,128,255,1,2,0,0xaa,0xbb,5,7,9,255,129,130,131,1];
+        let mut output=Vec::new();
+        copy_rgba(&input,2,2,10,&mut output).unwrap();
+        assert_eq!(output,[13,27,42,128,255,1,2,0,5,7,9,255,129,130,131,1]);
+        assert!(copy_rgba(&input[..17],2,2,10,&mut output).is_err());
+        assert!(rgba_required_bytes(513,1,513*4).is_none());
+        assert!(rgba_required_bytes(2,2,7).is_none());
     }
     #[test]
     fn clip_edges_and_fractional_scaling() {

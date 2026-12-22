@@ -9,8 +9,37 @@
 #include "V2Sprite.h"
 #include "OrderedOverlayQueue.h"
 #include "RenderLaunch.h"
+#include "RustAssetPacks.h"
+#include <cstdio>
 
 namespace t5c { namespace render {
+
+// Cached immutable view; no filesystem or decode operation on each frame.
+// Selection and failure diagnostics are deliberately emitted only once.
+inline const T5CCursorRgbaView& NativeCursorAsset() {
+    static const T5CCursorRgbaView view = []() {
+        T5CCursorRgbaView asset = {};
+        char option[8] = {};
+        if (GetEnvironmentVariableA("T5C_PNG_CURSOR",option,sizeof(option)) == 1 && option[0]=='0') {
+            TraceRenderLaunch("cursor-png", "native PNG cursor disabled by T5C_PNG_CURSOR=0; using historical cursor");
+            return asset;
+        }
+        if (t5c_cursor_rgba(&asset) && asset.pixels && asset.path && asset.width && asset.height) {
+            char message[384] = {};
+            sprintf_s(message,sizeof(message),"selected %s (%ux%u straight RGBA8; %u rejected candidates)",
+                asset.path,asset.width,asset.height,asset.rejected);
+            TraceRenderLaunch("cursor-png",message);
+        } else {
+            char message[160] = {};
+            sprintf_s(message,sizeof(message),"no valid PNG cursor (%u rejected candidates); using historical cursor",asset.rejected);
+            TraceRenderLaunch("cursor-png",message);
+            asset = {};
+        }
+        return asset;
+    }();
+    return view;
+}
+
 
 // Frame-local command; retains the source so a failed GPU presentation can
 // replay the *same* clipped legacy blit without sampling the cursor again.
@@ -19,11 +48,11 @@ class StaticSpriteOverlay {
 public:
     StaticSpriteOverlay() = default;
     ~StaticSpriteOverlay() { Reset(); }
-    void Reset() { if (surface_) surface_->Release(); surface_ = nullptr; }
+    void Reset() { if (surface_) surface_->Release(); surface_ = nullptr; native_ = {}; }
     StaticSpriteOverlay(const StaticSpriteOverlay&) = delete;
     StaticSpriteOverlay& operator=(const StaticSpriteOverlay&) = delete;
 
-    bool Capture(CV2Sprite* sprite, int x, int y, const RECT& clip, bool interfaceSprite) {
+    bool Capture(CV2Sprite* sprite, int x, int y, const RECT& clip, bool interfaceSprite, bool normalCursor) {
         if (surface_ || !sprite || !sprite->m_lpV2SpriteInfo) return false;
         const auto& info = *sprite->m_lpV2SpriteInfo;
         const auto& h = info.Header;
@@ -48,6 +77,17 @@ public:
         height_ = h.dwHeight;
         keyed_ = h.ushTransparency != 0;
         interface_ = interfaceSprite;
+        // The old sprite remains retained for an exact CPU replay if the
+        // new PNG cannot be staged. Its replacement uses the cursor's logical
+        // point as the top-left hotspot, not historical artwork offsets.
+        if (normalCursor) {
+            const auto& png = NativeCursorAsset();
+            if (png.pixels && png.width <= 512 && png.height <= 512 &&
+                ClipStaticOverlay(x,y,png.width,png.height,
+                    {static_cast<int>(clip.left),static_cast<int>(clip.top),static_cast<int>(clip.right),static_cast<int>(clip.bottom)},nativeGeometry_)) {
+                native_ = png;
+            }
+        }
         return true;
     }
 
@@ -59,6 +99,8 @@ public:
     bool InterfaceSprite() const { return interface_; }
     DDCOLORKEY Key() const { return key_; }
     const OverlayGeometry& Geometry() const { return geometry_; }
+    const T5CCursorRgbaView& Native() const { return native_; }
+    const OverlayGeometry& NativeGeometry() const { return nativeGeometry_; }
 
     HRESULT ReplayCpu(LPDIRECTDRAWSURFACE target) const {
         if (!target || !surface_) return E_INVALIDARG;
@@ -76,6 +118,8 @@ private:
     bool keyed_ = false, interface_ = false;
     DDCOLORKEY key_ = {};
     OverlayGeometry geometry_ = {};
+    T5CCursorRgbaView native_ = {};
+    OverlayGeometry nativeGeometry_ = {};
 };
 // Commands can only be deferred over other compatible tail sprites. Before
 // rendering any CPU-only operation, replay and clear the queue on the CPU.
@@ -83,9 +127,9 @@ class StaticSpriteBatch {
 public:
     std::size_t Size() const { return queue_.Size(); }
     const StaticSpriteOverlay& At(std::size_t i) const { return queue_.At(i); }
-    bool Capture(CV2Sprite* sprite, int x, int y, const RECT& clip, bool interfaceSprite) {
+    bool Capture(CV2Sprite* sprite, int x, int y, const RECT& clip, bool interfaceSprite, bool normalCursor) {
         return queue_.Append([&](StaticSpriteOverlay& entry) {
-            return entry.Capture(sprite,x,y,clip,interfaceSprite);
+            return entry.Capture(sprite,x,y,clip,interfaceSprite,normalCursor);
         });
     }
     void FlushCpu(LPDIRECTDRAWSURFACE target) {
@@ -98,7 +142,7 @@ public:
     void DrawOrQueue(CV2Sprite& sprite, int x, int y, V2SPRITEFX& fx,
                      LPDIRECTDRAWSURFACE target, bool defer, bool interfaceSprite) {
         if (defer && fx.lpClipRect && !fx.dwFX && !fx.lpWrapRect && !fx.lpDirectDrawSurface &&
-            Capture(&sprite,x,y,*fx.lpClipRect,interfaceSprite)) return;
+            Capture(&sprite,x,y,*fx.lpClipRect,interfaceSprite,false)) return;
         FlushCpu(target);
         sprite.DrawSpriteN(x,y,&fx);
     }

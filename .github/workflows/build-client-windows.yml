@@ -403,7 +403,7 @@ jobs:
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing Rust sprite resource symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms Rust DDA sprite resource decoder integration.'
-          foreach ($symbol in @('t5c_asset_candidate','t5c_png_fit_rgb16')) {
+          foreach ($symbol in @('t5c_asset_candidate','t5c_png_fit_rgb16','t5c_cursor_rgba')) {
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing native asset pack symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms native resource pack and PNG integration.'

@@ -6,16 +6,21 @@ const MAX_SIDE: usize = 4096;
 const MAX_RGBA: usize = MAX_SIDE * MAX_SIDE * 4;
 const MAX_FILE: usize = 64 * 1024 * 1024;
 
-struct RgbaImage { width: usize, height: usize, pixels: Vec<u8> }
+pub(crate) struct RgbaImage { pub width: usize, pub height: usize, pub pixels: Vec<u8> }
 
 fn decode_rgba(bytes: &[u8]) -> Option<RgbaImage> {
-    if bytes.len() > MAX_FILE { return None; }
-    let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: 96 * 1024 * 1024 });
+    decode_rgba_bounded(bytes,MAX_SIDE)
+}
+
+pub(crate) fn decode_rgba_bounded(bytes: &[u8], max_side:usize) -> Option<RgbaImage> {
+    if bytes.len() > MAX_FILE || max_side==0 || max_side>MAX_SIDE { return None; }
+    let decoder_limit=if max_side==MAX_SIDE {96*1024*1024} else {8*1024*1024};
+    let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: decoder_limit });
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
     let (width,height) = (info.width as usize, info.height as usize);
-    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE
+    if width == 0 || height == 0 || width > max_side || height > max_side
         || info.animation_control.is_some() { return None; }
     let size = reader.output_buffer_size();
     if size == 0 || size > MAX_RGBA { return None; }

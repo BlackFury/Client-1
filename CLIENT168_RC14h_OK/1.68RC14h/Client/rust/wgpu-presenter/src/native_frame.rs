@@ -127,7 +127,7 @@ mod tests {
             pass.set_bind_group(0,&binding,&[]);
             pass.draw(0..3,0..1);
             let result=layer.draw(&mut pass,count,dst);
-            assert_eq!(result,if overlay {(1,1)} else {(0,0)});
+            assert_eq!(result,if overlay {(1,1,0)} else {(0,0,0)});
         }
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture {texture:&target,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},

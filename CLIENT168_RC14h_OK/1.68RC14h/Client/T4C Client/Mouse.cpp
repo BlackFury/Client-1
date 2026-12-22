@@ -441,7 +441,7 @@ void CMouseCursor::DrawCursor(int x, int y, t5c::render::StaticSpriteBatch* over
     const auto drawCursorSprite = [&](int index) {
         CV2Sprite* sprite = lplpCursor[index];
         const bool isStatic = index >= 0 && index < 16 && index != 1 && index != 2;
-        if (overlay && isStatic && overlay->Capture(sprite, x+iXCor, y+iYCor, r, false)) return;
+        if (overlay && isStatic && overlay->Capture(sprite, x+iXCor, y+iYCor, r, false, index == 0 && !Force && !vsfCursor)) return;
         if (overlay) overlay->FlushCpu(lpDXDirectDraw->GetBackBufferDirect());
         sprite->DrawSpriteN(x+iXCor, y+iYCor, &fx);
     };
