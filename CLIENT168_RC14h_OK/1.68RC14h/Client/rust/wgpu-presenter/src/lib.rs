@@ -39,6 +39,7 @@ mod windows_presenter {
         sprites: Option<SpriteLayer>,
         presented_sprite: bool,
         presented_rgba_sprite: bool,
+        presented_packed_sprite: bool,
         presented_ui_sprite: bool,
         presented_sprite_batch: bool,
         rgba: Vec<u8>,
@@ -51,6 +52,7 @@ mod windows_presenter {
 
     impl Presenter {
         fn create(hwnd: *mut c_void, hinstance: *mut c_void, w: u32, h: u32) -> Result<Self, String> {
+            log(&format!("presenter build commit {}",option_env!("T5C_BUILD_COMMIT").unwrap_or("local/unknown")));
             if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
                 return Err("invalid initial window size".into());
             }
@@ -151,14 +153,21 @@ mod windows_presenter {
                     Err(e) => { log(&format!("optional native RGB565 pipeline unavailable: {e}")); None }
                 }
             };
-            let sprites = match SpriteLayer::new(&device, config.format) {
-                Ok(layer) => Some(layer),
+            let packed_sprites = if std::env::var("T5C_GPU_PACKED_SPRITES").ok().as_deref() == Some("0") {
+                log("native RGB565 sprites explicitly disabled by T5C_GPU_PACKED_SPRITES=0");
+                false
+            } else if !adapter.get_texture_format_features(wgpu::TextureFormat::R16Uint).allowed_usages.contains(usages) {
+                log("native RGB565 sprites unsupported by adapter (R16Uint texture usages)");
+                false
+            } else { true };
+            let sprites = match SpriteLayer::new(&device, config.format, packed_sprites) {
+                Ok(layer) => { log(layer.packed_status()); Some(layer) },
                 Err(e) => { log(&format!("optional sprite layer unavailable: {e}")); None }
             };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
             Ok(Self { surface, device, queue, config, bind_layout, pipeline, native_pipeline,
                 presented_native_frame: false, frame: None, sprites,
-                presented_sprite: false, presented_rgba_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
+                presented_sprite: false, presented_rgba_sprite: false, presented_packed_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
         fn upload(&mut self, input: &[u8], width: u32, height: u32, pitch: usize, fmt: PackedFormat) -> Result<(), String> {
@@ -260,6 +269,7 @@ mod windows_presenter {
             let mut sprite_drawn = 0;
             let mut ui_drawn = 0;
             let mut rgba_drawn = 0;
+            let mut packed_drawn = 0;
             {
                 let attachments = [Some(wgpu::RenderPassColorAttachment {
                     view: &view, resolve_target: None,
@@ -276,7 +286,7 @@ mod windows_presenter {
                 pass.set_bind_group(0, &frame.bind_group, &[]);
                 pass.draw(0..3, 0..1);
                 if let Some(layer) = &self.sprites {
-                    (sprite_drawn,ui_drawn,rgba_drawn) = layer.draw(&mut pass,sprite_count,[width,height]);
+                    (sprite_drawn,ui_drawn,rgba_drawn,packed_drawn) = layer.draw(&mut pass,sprite_count,[width,height]);
                 }
             }
             self.queue.submit(Some(encoder.finish()));
@@ -285,7 +295,11 @@ mod windows_presenter {
                 log("first native RGB565 frame decoded by GPU (no CPU RGBA expansion)");
                 self.presented_native_frame = true;
             }
-            if sprite_drawn > rgba_drawn && !self.presented_sprite {
+            if packed_drawn > 0 && !self.presented_packed_sprite {
+                log("first native RGB565 sprite composed by GPU (R16Uint, shader color key, no CPU RGBA expansion)");
+                self.presented_packed_sprite = true;
+            }
+            if sprite_drawn > rgba_drawn + packed_drawn && !self.presented_sprite {
                 log("first static RGBA sprite composed by GPU (color-keyed final layer)");
                 self.presented_sprite = true;
             }
@@ -298,7 +312,7 @@ mod windows_presenter {
                 self.presented_ui_sprite = true;
             }
             if sprite_drawn > 1 && !self.presented_sprite_batch {
-                log(&format!("first ordered GPU sprite batch presented ({sprite_drawn} sprites, {ui_drawn} interface indicators, {rgba_drawn} native RGBA)"));
+                log(&format!("first ordered GPU sprite batch presented ({sprite_drawn} sprites, {ui_drawn} interface indicators, {rgba_drawn} native RGBA, {packed_drawn} packed RGB565, {} CPU-expanded)",sprite_drawn-rgba_drawn-packed_drawn));
                 self.presented_sprite_batch = true;
             }
             if !self.presented_first {

@@ -81,7 +81,7 @@ mod tests {
 
     fn render(device:&wgpu::Device,queue:&wgpu::Queue,input:&[u8],
               src:[u32;2],pitch:usize,dst:[u32;2],format:wgpu::TextureFormat,
-              overlay:bool) -> Vec<u8> {
+              overlay:bool,full_sprite:Option<Option<(u32,u32)>>,allow_packed:bool) -> Vec<u8> {
         let pipe=NativeFramePipeline::new(device,format).expect("packed frame pipeline");
         let texture=device.create_texture(&wgpu::TextureDescriptor {
             label:Some("native RGB565 test input"),
@@ -108,8 +108,11 @@ mod tests {
             usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false,
         });
         // Use the actual ordered sprite pipeline above the native integer frame.
-        let mut layer=crate::sprite_gpu::SpriteLayer::new(device,format).unwrap();
-        if overlay {
+        let mut layer=crate::sprite_gpu::SpriteLayer::new(device,format,allow_packed).unwrap();
+        if let Some(key)=full_sprite {
+            let placement=crate::sprite_layer::Placement::new(src,src,[0,0],[0,0,src[0] as i32,src[1] as i32]).unwrap();
+            layer.append(device,queue,input,src,pitch,key,placement,true).unwrap();
+        } else if overlay {
             let placement=crate::sprite_layer::Placement::new(src,[2,1],[0,0],[0,0,src[0] as i32,src[1] as i32]).unwrap();
             layer.append(device,queue,&[0xe0,0x07,0x00,0xf8],[2,1],4,Some((0x07e0,0x07e0)),placement,true).unwrap();
         }
@@ -123,11 +126,13 @@ mod tests {
                 label:Some("native RGB565 parity pass"),color_attachments:&attachments,
                 depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
             });
-            pass.set_pipeline(&pipe.pipeline);
-            pass.set_bind_group(0,&binding,&[]);
-            pass.draw(0..3,0..1);
+            if full_sprite.is_none() {
+                pass.set_pipeline(&pipe.pipeline);
+                pass.set_bind_group(0,&binding,&[]);
+                pass.draw(0..3,0..1);
+            }
             let result=layer.draw(&mut pass,count,dst);
-            assert_eq!(result,if overlay {(1,1,0)} else {(0,0,0)});
+            assert_eq!(result,if overlay || full_sprite.is_some() {(1,1,0,if allow_packed {1} else {0})} else {(0,0,0,0)});
         }
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture {texture:&target,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
@@ -177,10 +182,28 @@ mod tests {
         let mut expected=Vec::new();
         pixels::convert(&input,width,height,pitch,RGB565,&mut expected).unwrap();
         for format in [wgpu::TextureFormat::Rgba8Unorm,wgpu::TextureFormat::Rgba8UnormSrgb] {
-            let actual=render(&device,&queue,&input,[width,height],pitch,[width,height],format,false);
+            let actual=render(&device,&queue,&input,[width,height],pitch,[width,height],format,false,None,true);
             assert_eq!(actual.len(),expected.len());
             for (i,(a,b)) in actual.chunks_exact(4).zip(expected.chunks_exact(4)).enumerate() {
                 assert_eq!(a,b,"RGB565 {i:#06x} in {format:?}");
+            }
+            // Same exhaustive data through the integer *sprite* pipeline;
+            // clear background exposes transparent holes and verifies that the
+            // key range is compared before unpacking, including 32-bit keys.
+            for key in [None,Some((0x1234,0xabcd)),Some((0x10000,0xffffffff)),Some((0x8000,0x1000))] {
+                let mut reference=Vec::new();
+                crate::sprite_layer::convert_sprite(&input,width,height,pitch,key,&mut reference).unwrap();
+                for pixel in reference.chunks_exact_mut(4) {
+                    if pixel[3]==0 { pixel.copy_from_slice(&[0,0,0,255]); }
+                }
+                let actual=render(&device,&queue,&input,[width,height],pitch,[width,height],format,false,Some(key),true);
+                assert_eq!(actual.len(),reference.len());
+                for (i,(a,b)) in actual.chunks_exact(4).zip(reference.chunks_exact(4)).enumerate() {
+                    assert_eq!(a,b,"packed sprite {i:#06x} in {format:?}, key {key:?}");
+                }
+                // Independent baseline through the retained CPU RGBA path.
+                let fallback=render(&device,&queue,&input,[width,height],pitch,[width,height],format,false,Some(key),false);
+                assert_eq!(fallback,actual,"packed/CPU sprite parity {format:?}, key {key:?}");
             }
             // 3x3 source, two deliberate padding bytes per row; first sprite
             // pixel is transparent, second red. Test nearest-neighbour scaling.
@@ -190,7 +213,7 @@ mod tests {
             let mut reference=Vec::new();
             pixels::convert(&small,3,3,8,RGB565,&mut reference).unwrap();
             reference[4..8].copy_from_slice(&[255,0,0,255]);
-            let actual=render(&device,&queue,&small,[3,3],8,[7,7],format,true);
+            let actual=render(&device,&queue,&small,[3,3],8,[7,7],format,true,None,true);
             for y in 0..7 {
                 for x in 0..7 {
                     let ix=(2*x+1)*3/14; let iy=(2*y+1)*3/14;
@@ -199,6 +222,6 @@ mod tests {
                 }
             }
         }
-        eprintln!("Native RGB565 GPU parity: all 65536 colors, linear + sRGB, padded rows, fractional scaling and sprite overlay passed ({:?}).",adapter.get_info().backend);
+        eprintln!("Native RGB565 GPU parity: all 65536 frame AND sprite colors, linear + sRGB, padded rows, key ranges and CPU fallback, fractional scaling and sprite overlay passed ({:?}).",adapter.get_info().backend);
     }
 }

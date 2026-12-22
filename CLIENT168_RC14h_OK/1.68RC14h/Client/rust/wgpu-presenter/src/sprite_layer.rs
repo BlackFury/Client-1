@@ -10,6 +10,19 @@ pub fn required_bytes(w: u32, h: u32, pitch: usize) -> Option<usize> {
     pixels::required_bytes(w, h, pitch, 16)
 }
 
+// Keep exact packed bytes in the slot cache; skip row padding (which may
+// contain arbitrary data). No expansion, color-key conversion or swizzle.
+pub fn copy_packed(input:&[u8],w:u32,h:u32,pitch:usize,packed:&mut Vec<u8>)->Result<(),&'static str> {
+    let n=required_bytes(w,h,pitch).ok_or("invalid packed sprite geometry")?;
+    if input.len()<n { return Err("truncated packed sprite"); }
+    let row=w as usize*2;
+    packed.resize(row*h as usize,0);
+    for y in 0..h as usize {
+        packed[y*row..(y+1)*row].copy_from_slice(&input[y*pitch..y*pitch+row]);
+    }
+    Ok(())
+}
+
 pub fn rgba_required_bytes(w:u32,h:u32,pitch:usize)->Option<usize> {
     if w>MAX_SPRITE_SIDE || h>MAX_SPRITE_SIDE { return None; }
     pixels::required_bytes(w,h,pitch,32)
@@ -74,6 +87,19 @@ impl Placement {
         bytes
     }
 
+    // The integer shader consumes the actual 32-bit legacy key range.
+    // Key comparison happens before channel expansion and sRGB decoding.
+    pub fn packed_uniform(self,key:Option<(u32,u32)>) -> [u8;48] {
+        let mut bytes=[0;48];
+        bytes[..32].copy_from_slice(&self.uniform());
+        if let Some((lo,hi))=key {
+            bytes[32..36].copy_from_slice(&lo.to_le_bytes());
+            bytes[36..40].copy_from_slice(&hi.to_le_bytes());
+            bytes[40..44].copy_from_slice(&1u32.to_le_bytes());
+        }
+        bytes
+    }
+
     // Conservative scissor around the logically clipped sprite. The shader
     // uses the same sampling coordinate as the frame for exact fractional scaling.
     pub fn scissor(self, output: [u32;2]) -> [u32;4] {
@@ -100,6 +126,20 @@ mod tests {
         assert!(rgba.chunks_exact(4).all(|p| p[3]==255));
         assert!(convert_sprite(&input[..9],2,2,6,None,&mut rgba).is_err());
         assert!(required_bytes(513,1,1026).is_none());
+    }
+    #[test]
+    fn packed_rows_and_key_uniform_are_exact() {
+        let mut output=Vec::new();
+        let pixels=[0x00,0xf8,0xe0,0x07,0xcd,0xab,0x1f,0x00,0xff,0xff];
+        copy_packed(&pixels,2,2,6,&mut output).unwrap();
+        assert_eq!(output,[0x00,0xf8,0xe0,0x07,0x1f,0x00,0xff,0xff]);
+        assert!(copy_packed(&pixels[..9],2,2,6,&mut output).is_err());
+        assert!(copy_packed(&pixels,513,1,1026,&mut output).is_err());
+        let p=Placement::new([2,2],[2,2],[0,0],[0,0,2,2]).unwrap();
+        let u=p.packed_uniform(Some((0x1234,0xffffffff)));
+        assert_eq!(&u[..32],&p.uniform());
+        assert_eq!(&u[32..],&[0x34,0x12,0,0,255,255,255,255,1,0,0,0,0,0,0,0]);
+        assert_eq!(&p.packed_uniform(None)[32..],&[0;16]);
     }
     #[test]
     fn native_rgba_keeps_full_color_and_alpha_with_padded_rows() {

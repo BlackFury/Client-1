@@ -413,3 +413,34 @@ CI covers pack precedence/invalid fallback, file limits, stable C ABI view,
 exact PNG RGBA bytes including partial alpha, and headless GPU composition of
 straight RGBA pixels over historical RGB565 sprites. The existing full-frame
 RGB565 exhaustive parity test still runs. No protocol/server changes.
+
+## Native RGB565 sprite textures
+
+Eligible ordered tail sprites (cursor and raw interface status indicators)
+now use two bytes per pixel in an R16Uint texture, without CPU RGBA expansion.
+Rust copies only visible row bytes into the bounded slot cache; the shader
+compares the original inclusive 32-bit color key before rounding RGB channels.
+sRGB and linear targets are handled independently. The slot cache also tracks
+texture format, so switching between a legacy sprite and a native PNG at the
+same size cannot reuse an incompatible texture/bind group. Key changes update
+the uniform even when the pixels are unchanged.
+
+If the adapter doesn't support R16Uint, or its optional pipeline fails
+validation, the existing RGBA conversion remains available. Set
+`T5C_GPU_PACKED_SPRITES=0` to compare with the previous sprite path without
+turning off wgpu, native framebuffer textures, or PNG alpha composition.
+No change to the C ABI, gameplay, protocol, input, or asset formats.
+This concerns the small ordered tail layer, not terrain, animated world sprites,
+or HUD operations still rendered into the CPU framebuffer.
+
+Diagnostics in T5C-render.log:
+- `presenter build commit <SHA>` identifies the compiled presenter from this CI.
+- `native RGB565 sprite pipeline ready (R16Uint; shader color key)` or fallback reason.
+- `first native RGB565 sprite composed by GPU (R16Uint, shader color key, no CPU RGBA expansion)`
+  is emitted after the first actual present using a packed sprite.
+- The batch trace separates packed RGB565, native RGBA and CPU-expanded counts.
+
+The headless test compares every RGB565 value as a frame and a sprite, on
+linear and sRGB render targets, against the preserved CPU path, including
+inclusive key ranges, inverted/out-of-range keys, padded rows, mixed PNG and
+packed composition, fractional scaling, clipping, and slot format changes.

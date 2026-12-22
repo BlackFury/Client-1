@@ -468,6 +468,7 @@ jobs:
       - name: Test pixels, shader and C ABI then build presenter DLL
         shell: pwsh
         run: |
+          $env:T5C_BUILD_COMMIT = '${{ github.sha }}'
           $crate = 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter'
           $manifest = Join-Path $crate 'Cargo.toml'
           $lock = Join-Path $crate 'Cargo.lock'
