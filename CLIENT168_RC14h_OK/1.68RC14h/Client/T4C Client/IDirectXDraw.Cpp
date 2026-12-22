@@ -281,14 +281,12 @@ void IDirectXDraw::Flip() {
     }
 }
 
-void IDirectXDraw::FlipWithOverlay(const t5c::render::StaticSpriteOverlay& sprite) {
+void IDirectXDraw::FlipWithOverlay(t5c::render::StaticSpriteBatch& sprites) {
     if (!lpBackBuffer) return;
-    if (sprite.Valid()) {
-        if (wgpuPresentation.TryPresent(siGethWnd(), lpBackBuffer, &sprite)) return;
-        // Exact CPU replay if the optional GPU ABI/device declines this sprite.
-        if (FAILED(sprite.ReplayCpu(lpBackBuffer))) {
-            t5c::render::TraceRenderLaunch("sprite", "CPU replay of static sprite failed");
-        }
+    if (sprites.Size()) {
+        if (wgpuPresentation.TryPresent(siGethWnd(), lpBackBuffer, &sprites)) return;
+        // Atomic fallback: replay the full retained tail before normal presentation.
+        sprites.FlushCpu(lpBackBuffer);
     }
     Flip();
 }

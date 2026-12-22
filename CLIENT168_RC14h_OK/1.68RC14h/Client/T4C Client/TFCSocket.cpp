@@ -717,6 +717,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
             DXDReleaseDC(hdc, 42);
          }
 
+         t5c::render::StaticSpriteBatch finalSprites;
+         auto* overlayTarget = lpDXDirectDraw->GetBackBufferDirect();
          if(g_Var.wDisplayDisk >0)
          {
             V2SPRITEFX VsfFX;
@@ -726,7 +728,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
             VsfFX.lpClipRect->top = 0;
             VsfFX.lpClipRect->right = g_Global.GetScreenW();
             VsfFX.lpClipRect->bottom = g_Global.GetScreenH();
-            g_Var.vsfDisk.DrawSpriteN(g_Global.GetScreenW()-g_Var.vsfDisk.GetWidth(),g_Global.GetScreenH()-g_Var.vsfDisk.GetHeight(), &VsfFX);
+            finalSprites.DrawOrQueue(g_Var.vsfDisk, g_Global.GetScreenW()-g_Var.vsfDisk.GetWidth(),
+                g_Global.GetScreenH()-g_Var.vsfDisk.GetHeight(), VsfFX, overlayTarget, !Custom.TakeScreenShot, true);
             delete VsfFX.lpClipRect;
             if(++g_Var.wDisplayDisk >5)
                g_Var.wDisplayDisk = 0;
@@ -741,7 +744,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
             VsfFX.lpClipRect->top = 0;
             VsfFX.lpClipRect->right = g_Global.GetScreenW();
             VsfFX.lpClipRect->bottom = g_Global.GetScreenH();
-            g_Var.vsfMap.DrawSpriteN(g_Global.GetScreenW()-g_Var.vsfMap.GetWidth(),g_Global.GetScreenH()-g_Var.vsfMap.GetHeight(), &VsfFX);
+            finalSprites.DrawOrQueue(g_Var.vsfMap, g_Global.GetScreenW()-g_Var.vsfMap.GetWidth(),
+                g_Global.GetScreenH()-g_Var.vsfMap.GetHeight(), VsfFX, overlayTarget, !Custom.TakeScreenShot, true);
             delete VsfFX.lpClipRect;
             if(++g_Var.wDisplayMap >5)
                g_Var.wDisplayMap = 0;
@@ -756,7 +760,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
             VsfFX.lpClipRect->top = 0;
             VsfFX.lpClipRect->right = g_Global.GetScreenW();
             VsfFX.lpClipRect->bottom = g_Global.GetScreenH();
-            g_Var.vsfNetwork.DrawSpriteN(g_Global.GetScreenW()-g_Var.vsfNetwork.GetWidth(),g_Global.GetScreenH()-g_Var.vsfNetwork.GetHeight(), &VsfFX);
+            finalSprites.DrawOrQueue(g_Var.vsfNetwork, g_Global.GetScreenW()-g_Var.vsfNetwork.GetWidth(),
+                g_Global.GetScreenH()-g_Var.vsfNetwork.GetHeight(), VsfFX, overlayTarget, !Custom.TakeScreenShot, true);
             delete VsfFX.lpClipRect;
          }
 
@@ -785,6 +790,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
          
          if(g_Var.wDisplayMapZone >0)
          {
+            // Legacy semi-transparency reads the already composed CPU frame.
+            finalSprites.FlushCpu(overlayTarget);
             V2SPRITEFX VsfFX;
             ZeroMemory(&VsfFX, sizeof(V2SPRITEFX));
             VsfFX.lpClipRect = new RECT;
@@ -830,14 +837,15 @@ UINT WINAPI DrawThread(LPVOID pParam)
             VsfFX.lpClipRect->top = 0;
             VsfFX.lpClipRect->right = g_Global.GetScreenW();
             VsfFX.lpClipRect->bottom = g_Global.GetScreenH();
-            g_Var.vsfCode[dwCode2-1].DrawSpriteN(0,g_Global.GetScreenH()-g_Var.vsfCode[dwCode2-1].GetHeight(), &VsfFX);
+            finalSprites.DrawOrQueue(g_Var.vsfCode[dwCode2-1], 0,
+                g_Global.GetScreenH()-g_Var.vsfCode[dwCode2-1].GetHeight(), VsfFX, overlayTarget, !Custom.TakeScreenShot, true);
             delete VsfFX.lpClipRect;
          }
          
          Mouse2.GetPosition(&x, &y);
-         t5c::render::StaticSpriteOverlay finalSprite;
          // Keep the historical screenshot path CPU-composited.
-         CMouseCursor::GetInstance()->DrawCursor(x, y, Custom.TakeScreenShot ? nullptr : &finalSprite);   
+         if (Custom.TakeScreenShot) finalSprites.FlushCpu(overlayTarget);
+         CMouseCursor::GetInstance()->DrawCursor(x, y, Custom.TakeScreenShot ? nullptr : &finalSprites);   
          x = (x+48-16)/32;
          y = (y-8)/16;
          
@@ -848,6 +856,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
 
          if(Custom.TakeScreenShot)
          {
+            finalSprites.FlushCpu(overlayTarget);
             VideoCapture *pCap = new VideoCapture;
             pCap->TakeDesktopSnapshot();
          
@@ -860,7 +869,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
             Custom.TakeScreenShot = FALSE;
          }
 
-         lpDXDirectDraw->FlipWithOverlay(finalSprite);
+         lpDXDirectDraw->FlipWithOverlay(finalSprites);
          if (t5c::render::WorldLoading().Finish()) {
             t5c::render::TraceRenderLaunch("world-loading", "first world frame presented; loading screen released");
          }

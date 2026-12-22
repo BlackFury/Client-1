@@ -7,6 +7,8 @@
 #include "LegacyRgb565Surface.h"
 #include "SpriteOverlayGeometry.h"
 #include "V2Sprite.h"
+#include "OrderedOverlayQueue.h"
+#include "RenderLaunch.h"
 
 namespace t5c { namespace render {
 
@@ -16,11 +18,12 @@ namespace t5c { namespace render {
 class StaticSpriteOverlay {
 public:
     StaticSpriteOverlay() = default;
-    ~StaticSpriteOverlay() { if (surface_) surface_->Release(); }
+    ~StaticSpriteOverlay() { Reset(); }
+    void Reset() { if (surface_) surface_->Release(); surface_ = nullptr; }
     StaticSpriteOverlay(const StaticSpriteOverlay&) = delete;
     StaticSpriteOverlay& operator=(const StaticSpriteOverlay&) = delete;
 
-    bool Capture(CV2Sprite* sprite, int x, int y, const RECT& clip) {
+    bool Capture(CV2Sprite* sprite, int x, int y, const RECT& clip, bool interfaceSprite) {
         if (surface_ || !sprite || !sprite->m_lpV2SpriteInfo) return false;
         const auto& info = *sprite->m_lpV2SpriteInfo;
         const auto& h = info.Header;
@@ -44,6 +47,7 @@ public:
         width_ = h.dwWidth;
         height_ = h.dwHeight;
         keyed_ = h.ushTransparency != 0;
+        interface_ = interfaceSprite;
         return true;
     }
 
@@ -52,6 +56,7 @@ public:
     unsigned Width() const { return width_; }
     unsigned Height() const { return height_; }
     bool Keyed() const { return keyed_; }
+    bool InterfaceSprite() const { return interface_; }
     DDCOLORKEY Key() const { return key_; }
     const OverlayGeometry& Geometry() const { return geometry_; }
 
@@ -68,9 +73,38 @@ public:
 private:
     LPDIRECTDRAWSURFACE surface_ = nullptr;
     unsigned width_ = 0, height_ = 0;
-    bool keyed_ = false;
+    bool keyed_ = false, interface_ = false;
     DDCOLORKEY key_ = {};
     OverlayGeometry geometry_ = {};
 };
+// Commands can only be deferred over other compatible tail sprites. Before
+// rendering any CPU-only operation, replay and clear the queue on the CPU.
+class StaticSpriteBatch {
+public:
+    std::size_t Size() const { return queue_.Size(); }
+    const StaticSpriteOverlay& At(std::size_t i) const { return queue_.At(i); }
+    bool Capture(CV2Sprite* sprite, int x, int y, const RECT& clip, bool interfaceSprite) {
+        return queue_.Append([&](StaticSpriteOverlay& entry) {
+            return entry.Capture(sprite,x,y,clip,interfaceSprite);
+        });
+    }
+    void FlushCpu(LPDIRECTDRAWSURFACE target) {
+        if (!queue_.Flush([&](const StaticSpriteOverlay& entry) {
+            return SUCCEEDED(entry.ReplayCpu(target));
+        })) TraceRenderLaunch("sprite", "CPU replay of ordered sprite layer failed");
+    }
+    // Only the explicit raw backbuffer blit is eligible. FX requiring
+    // different targets, wrapping, mirroring or blending are barriers.
+    void DrawOrQueue(CV2Sprite& sprite, int x, int y, V2SPRITEFX& fx,
+                     LPDIRECTDRAWSURFACE target, bool defer, bool interfaceSprite) {
+        if (defer && fx.lpClipRect && !fx.dwFX && !fx.lpWrapRect && !fx.lpDirectDrawSurface &&
+            Capture(&sprite,x,y,*fx.lpClipRect,interfaceSprite)) return;
+        FlushCpu(target);
+        sprite.DrawSpriteN(x,y,&fx);
+    }
+private:
+    OrderedOverlayQueue<StaticSpriteOverlay,8> queue_;
+};
+
 }} // namespace t5c::render
 #endif

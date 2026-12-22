@@ -22,6 +22,8 @@ class WgpuBridge {
     typedef int (__cdecl *PresentFn)(void*, unsigned, unsigned);
     typedef int (__cdecl *UploadSpriteFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
         int, int, int, int, int, int, unsigned, unsigned, unsigned);
+    typedef int (__cdecl *QueueSpriteFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
+        int, int, int, int, int, int, unsigned, unsigned, unsigned, unsigned);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -38,6 +40,7 @@ class WgpuBridge {
     UploadFn upload_;
     PresentFn present_;
     UploadSpriteFn uploadSprite_;
+    QueueSpriteFn queueSprite_;
     bool spriteEnabled_;
     DestroyFn destroy_;
     HWND hwnd_;
@@ -67,6 +70,7 @@ class WgpuBridge {
         present_ = reinterpret_cast<PresentFn>(GetProcAddress(dll_, "t5c_wgpu_present"));
         // Optional additive ABI; older presenter DLLs remain supported.
         uploadSprite_ = reinterpret_cast<UploadSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_upload_sprite"));
+        queueSprite_ = reinterpret_cast<QueueSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_queue_sprite"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -133,7 +137,7 @@ class WgpuBridge {
 
 public:
     WgpuBridge() : active_(0), dll_(NULL), presenter_(NULL), create_(NULL), upload_(NULL),
-        present_(NULL), uploadSprite_(NULL), spriteEnabled_(true), destroy_(NULL), hwnd_(NULL), borderless_(false), oldStyle_(0) {
+        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), spriteEnabled_(true), destroy_(NULL), hwnd_(NULL), borderless_(false), oldStyle_(0) {
         InitializeCriticalSection(&lock_);
     }
 
@@ -175,7 +179,7 @@ public:
         }
         char spriteOption[8] = {};
         spriteEnabled_ = !(GetEnvironmentVariableA("T5C_GPU_SPRITES", spriteOption, sizeof(spriteOption)) == 1 &&
-            spriteOption[0] == '0') && uploadSprite_;
+            spriteOption[0] == '0') && (queueSprite_ || uploadSprite_);
         Log(spriteEnabled_ ? "static GPU sprite layer available" : "static GPU sprite layer disabled or unavailable");
         Log("initial wgpu drawable size supplied by SDL3");
         hwnd_ = hwnd;
@@ -192,11 +196,12 @@ public:
     }
 
     bool TryPresent(HWND hwnd, LPDIRECTDRAWSURFACE surface,
-                    const t5c::render::StaticSpriteOverlay* sprite = nullptr) {
+                    const t5c::render::StaticSpriteBatch* sprites = nullptr) {
         if (!InterlockedCompareExchange(&active_, 0, 0)) return false;
         Guard guard(lock_);
         if (!presenter_ || hwnd != hwnd_) return false;
-        if (sprite && (!spriteEnabled_ || !uploadSprite_ || !sprite->Valid())) return false;
+        if (sprites && (!spriteEnabled_ || !sprites->Size() ||
+            (!queueSprite_ && (!uploadSprite_ || sprites->Size() != 1)))) return false;
         RECT rect = {};
         if (IsIconic(hwnd) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0)
             return true; // do not present into a minimized/zero-sized surface
@@ -235,8 +240,9 @@ public:
             Disable("falling back to native GDI: upload or presentation failed");
             return false;
         }
-        if (sprite) {
-            // Upload the small sprite after the base upload, using the logical
+        for (std::size_t i = 0; sprites && i < sprites->Size(); ++i) {
+            const auto* sprite = &sprites->At(i);
+            // Stage each sprite after the base upload, using the logical
             // width (the historical RGB565 source may have padded columns).
             DDSURFACEDESC sd = {};
             sd.dwSize = sizeof(sd);
@@ -254,11 +260,20 @@ public:
                 const unsigned __int64 needed = static_cast<unsigned __int64>(sprite->Height()-1) *
                     static_cast<unsigned>(sd.lPitch) + sprite->Width()*2;
                 if (needed <= static_cast<size_t>(-1)/2) {
-                    staged = uploadSprite_(presenter_, static_cast<const unsigned char*>(sd.lpSurface),
-                        static_cast<size_t>(needed), sprite->Width(), sprite->Height(), static_cast<size_t>(sd.lPitch),
-                        g.originX, g.originY, g.destination.left, g.destination.top,
-                        g.destination.right, g.destination.bottom, sprite->Keyed() ? 1u : 0u,
-                        key.dwColorSpaceLowValue, key.dwColorSpaceHighValue) != 0;
+                    const auto* bytes = static_cast<const unsigned char*>(sd.lpSurface);
+                    const auto len = static_cast<size_t>(needed);
+                    const auto pitch = static_cast<size_t>(sd.lPitch);
+                    if (queueSprite_) {
+                        staged = queueSprite_(presenter_, bytes, len, sprite->Width(), sprite->Height(), pitch,
+                            g.originX, g.originY, g.destination.left, g.destination.top,
+                            g.destination.right, g.destination.bottom, sprite->Keyed() ? 1u : 0u,
+                            key.dwColorSpaceLowValue, key.dwColorSpaceHighValue, sprite->InterfaceSprite() ? 1u : 0u) != 0;
+                    } else {
+                        staged = uploadSprite_(presenter_, bytes, len, sprite->Width(), sprite->Height(), pitch,
+                            g.originX, g.originY, g.destination.left, g.destination.top,
+                            g.destination.right, g.destination.bottom, sprite->Keyed() ? 1u : 0u,
+                            key.dwColorSpaceLowValue, key.dwColorSpaceHighValue) != 0;
+                    }
                 }
             }
             if (src->Unlock(sd.lpSurface) != DD_OK || !staged) {

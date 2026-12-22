@@ -1,6 +1,7 @@
 #include "RenderBackend.h"
 #include "WorldLoadingVisibility.h"
 #include "SpriteOverlayGeometry.h"
+#include "OrderedOverlayQueue.h"
 #include "IDirectXPcx.H"
 #include "RustAssetPacks.h"
 #include "NewInterface/HudMath.h"
@@ -134,6 +135,27 @@ int main(int argc, char** argv) {
     assert(!ClipStaticOverlay(2147483647,0,4,3,{0,0,10,8},overlay));
     assert(!ClipStaticOverlay(0,0,4,3,{0,0,0,8},overlay));
     std::puts("Static sprite clipping and CPU replay geometry contracts passed.");
+    struct TestCommand {
+        int value = 0;
+        void Reset() { value = 0; }
+    };
+    OrderedOverlayQueue<TestCommand,2> ordered;
+    assert(ordered.Append([](TestCommand& v) { v.value=1; return true; }));
+    assert(!ordered.Append([](TestCommand&) { return false; }));
+    assert(ordered.Append([](TestCommand& v) { v.value=2; return true; }));
+    assert(!ordered.Append([](TestCommand&) { assert(false); return true; }));
+    assert(ordered.Size()==2 && ordered.At(0).value==1 && ordered.At(1).value==2);
+    int seen=0;
+    // A CPU-only operation must replay the queue first, in order, even if a
+    // retained blit fails; later commands must not be lost or repeated.
+    assert(!ordered.Flush([&](const TestCommand& v) { assert(v.value==++seen); return v.value!=1; }));
+    assert(seen==2 && ordered.Size()==0);
+    assert(ordered.Flush([](const TestCommand&) { assert(false); return false; }));
+    assert(ordered.Append([](TestCommand& v) { assert(v.value==0); v.value=3; return true; }));
+    assert(ordered.Flush([&](const TestCommand& v) { assert(v.value==++seen); return true; }));
+    assert(seen==3 && ordered.Size()==0);
+    std::puts("Ordered overlay capacity, rejection, CPU replay and reset contracts passed.");
+
 
     const auto rgb565 = Rgb565Format();
     assert(IsRgb565(rgb565));

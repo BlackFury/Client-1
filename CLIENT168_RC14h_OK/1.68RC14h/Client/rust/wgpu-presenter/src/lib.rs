@@ -33,6 +33,8 @@ mod windows_presenter {
         frame: Option<FrameTexture>,
         sprites: Option<SpriteLayer>,
         presented_sprite: bool,
+        presented_ui_sprite: bool,
+        presented_sprite_batch: bool,
         rgba: Vec<u8>,
         failed: Arc<AtomicBool>,
         missed_frames: u8,
@@ -136,7 +138,7 @@ mod windows_presenter {
             };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
             Ok(Self { surface, device, queue, config, bind_layout, pipeline, frame: None, sprites,
-                presented_sprite: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
+                presented_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
         fn upload(&mut self, input: &[u8], width: u32, height: u32, pitch: usize, fmt: PackedFormat) -> Result<(), String> {
@@ -178,18 +180,17 @@ mod windows_presenter {
         }
 
         fn upload_sprite(&mut self, input: &[u8], w: u32, h: u32, pitch: usize,
-                         key: Option<(u32,u32)>, origin: [i32;2], clip: [i32;4]) -> Result<(),String> {
+                         key: Option<(u32,u32)>, origin: [i32;2], clip: [i32;4], interface_sprite: bool) -> Result<(),String> {
             if self.failed.load(Ordering::Acquire) { return Err("device failed".into()); }
             let frame = self.frame.as_ref().ok_or("frame missing")?;
             let layer = self.sprites.as_mut().ok_or("sprite pipeline unavailable")?;
-            layer.reset();
             let placement = Placement::new([frame.width,frame.height],[w,h],origin,clip)
                 .ok_or("invalid sprite placement")?;
-            layer.upload(&self.device,&self.queue,input,[w,h],pitch,key,placement)
+            layer.append(&self.device,&self.queue,input,[w,h],pitch,key,placement,interface_sprite)
         }
 
         fn present(&mut self, width: u32, height: u32) -> Result<(), String> {
-            let placement = self.sprites.as_mut().and_then(SpriteLayer::take);
+            let sprite_count = self.sprites.as_mut().map_or(0,SpriteLayer::take);
             if width == 0 || height == 0 { return Ok(()); }
             if self.failed.load(Ordering::Acquire) || width > self.device.limits().max_texture_dimension_2d || height > self.device.limits().max_texture_dimension_2d {
                 return Err("device failed or invalid output size".into());
@@ -216,7 +217,8 @@ mod windows_presenter {
             };
             let view = output.texture.create_view(&Default::default());
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("T5C present") });
-            let mut sprite_drawn = false;
+            let mut sprite_drawn = 0;
+            let mut ui_drawn = 0;
             {
                 let attachments = [Some(wgpu::RenderPassColorAttachment {
                     view: &view, resolve_target: None,
@@ -229,15 +231,23 @@ mod windows_presenter {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &frame.bind_group, &[]);
                 pass.draw(0..3, 0..1);
-                if let (Some(layer),Some(place)) = (&self.sprites,placement) {
-                    sprite_drawn = layer.draw(&mut pass,place,[width,height]);
+                if let Some(layer) = &self.sprites {
+                    (sprite_drawn,ui_drawn) = layer.draw(&mut pass,sprite_count,[width,height]);
                 }
             }
             self.queue.submit(Some(encoder.finish()));
             output.present();
-            if sprite_drawn && !self.presented_sprite {
+            if sprite_drawn > 0 && !self.presented_sprite {
                 log("first static RGBA sprite composed by GPU (color-keyed final layer)");
                 self.presented_sprite = true;
+            }
+            if ui_drawn > 0 && !self.presented_ui_sprite {
+                log("first interface indicator composed by GPU");
+                self.presented_ui_sprite = true;
+            }
+            if sprite_drawn > 1 && !self.presented_sprite_batch {
+                log(&format!("first ordered GPU sprite batch presented ({sprite_drawn} sprites, {ui_drawn} interface indicators)"));
+                self.presented_sprite_batch = true;
             }
             if !self.presented_first {
                 log(&format!("first frame presented at {width}x{height}"));
@@ -282,25 +292,45 @@ mod windows_presenter {
         })))
     }
 
-    // Called after the base frame upload. Borrowed source pixels are copied
-    // synchronously; the next present consumes this one-frame sprite command.
+    // A replacement upload remains compatible with existing clients. The
+    // additive queue ABI stages independent commands until the next present.
+    // On any rejected command discard the complete staged tail; C++ replays it.
+    unsafe fn stage_sprite(
+        handle:*mut c_void, input:*const u8, len:usize, w:u32, h:u32, pitch:usize,
+        x:i32, y:i32, left:i32, top:i32, right:i32, bottom:i32,
+        keyed:u32, low:u32, high:u32, kind:u32, replace:bool,
+    ) -> i32 {
+        if handle.is_null() { return 0; }
+        let presenter = unsafe { &mut *handle.cast::<Presenter>() };
+        let result=catch_unwind(AssertUnwindSafe(|| {
+            if replace { if let Some(layer)=presenter.sprites.as_mut() { layer.reset(); } }
+            if input.is_null() || keyed>1 || kind>1 { return Err("invalid sprite/key/kind".into()); }
+            let needed=sprite_layer::required_bytes(w,h,pitch).ok_or("invalid sprite geometry")?;
+            if len<needed { return Err("truncated sprite".into()); }
+            let input=unsafe { std::slice::from_raw_parts(input,needed) };
+            presenter.upload_sprite(input,w,h,pitch,if keyed==0 {None} else {Some((low,high))},
+                                    [x,y],[left,top,right,bottom],kind==1)
+        }));
+        if !matches!(&result,Ok(Ok(()))) {
+            if let Some(layer)=presenter.sprites.as_mut() { layer.reset(); }
+        }
+        ffi_result(result)
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_upload_sprite(
-        handle: *mut c_void, input: *const u8, len: usize, w: u32, h: u32, pitch: usize,
-        x: i32, y: i32, left: i32, top: i32, right: i32, bottom: i32,
-        keyed: u32, low: u32, high: u32,
+        handle:*mut c_void,input:*const u8,len:usize,w:u32,h:u32,pitch:usize,
+        x:i32,y:i32,left:i32,top:i32,right:i32,bottom:i32,keyed:u32,low:u32,high:u32,
     ) -> i32 {
-        ffi_result(catch_unwind(AssertUnwindSafe(|| {
-            if handle.is_null() || input.is_null() || keyed > 1 { return Err("invalid sprite/handle/key".into()); }
-            let presenter = unsafe { &mut *handle.cast::<Presenter>() };
-            // Reset even on a rejected replacement; never let a stale command survive.
-            if let Some(layer) = presenter.sprites.as_mut() { layer.reset(); }
-            let needed = sprite_layer::required_bytes(w,h,pitch).ok_or("invalid sprite geometry")?;
-            if len < needed { return Err("truncated sprite".into()); }
-            let input = unsafe { std::slice::from_raw_parts(input,needed) };
-            presenter.upload_sprite(input,w,h,pitch,if keyed==0 {None} else {Some((low,high))},
-                                    [x,y],[left,top,right,bottom])
-        })))
+        unsafe { stage_sprite(handle,input,len,w,h,pitch,x,y,left,top,right,bottom,keyed,low,high,0,true) }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_queue_sprite(
+        handle:*mut c_void,input:*const u8,len:usize,w:u32,h:u32,pitch:usize,
+        x:i32,y:i32,left:i32,top:i32,right:i32,bottom:i32,keyed:u32,low:u32,high:u32,kind:u32,
+    ) -> i32 {
+        unsafe { stage_sprite(handle,input,len,w,h,pitch,x,y,left,top,right,bottom,keyed,low,high,kind,false) }
     }
 
     #[no_mangle]
@@ -330,6 +360,7 @@ mod windows_presenter {
                 assert_eq!(t5c_wgpu_upload(ptr::null_mut(), ptr::null(), 0, 1, 1, 2, 16, 0xf800, 0x07e0, 31), 0);
                 assert_eq!(t5c_wgpu_present(ptr::null_mut(), 1, 1), 0);
                 assert_eq!(t5c_wgpu_upload_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0),0);
+                assert_eq!(t5c_wgpu_queue_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0,1),0);
                 t5c_wgpu_destroy(ptr::null_mut());
             }
             assert!(t5c_wgpu_create(ptr::null_mut(), ptr::null_mut(), 640, 480).is_null());

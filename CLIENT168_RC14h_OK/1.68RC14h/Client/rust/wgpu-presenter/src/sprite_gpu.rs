@@ -7,16 +7,25 @@ struct Texture {
     uploaded: Vec<u8>,
 }
 
-// Device-owned final sprite layer, independent from the RGB565 frame upload.
-// Texture contents are cached by size and bytes, never by C++ pointer identity.
+const MAX_COMMANDS: usize = 8;
+
+struct Slot {
+    texture: Texture,
+    uniform: wgpu::Buffer,
+    placement: Placement,
+    interface_sprite: bool,
+}
+
+// Device-owned ordered tail layer. Every command uses its own texture and
+// placement buffer: queue writes happen before the single render submission.
+// Slots persist across frames and compare contents, never C++ pointer identity.
 pub struct SpriteLayer {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    uniform: wgpu::Buffer,
     format: wgpu::TextureFormat,
-    texture: Option<Texture>,
+    slots: Vec<Slot>,
     scratch: Vec<u8>,
-    pending: Option<Placement>,
+    pending: usize,
 }
 
 impl SpriteLayer {
@@ -40,11 +49,6 @@ impl SpriteLayer {
                 }
             ],
         });
-        let uniform=device.create_buffer(&wgpu::BufferDescriptor {
-            label:Some("T5C sprite placement"),size:32,
-            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation:false,
-        });
         let pipe_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label:Some("T5C sprite pipeline layout"),bind_group_layouts:&[&layout],push_constant_ranges:&[],
         });
@@ -64,16 +68,23 @@ impl SpriteLayer {
         });
         if let Some(e)=pollster::block_on(device.pop_error_scope()) { return Err(format!("sprite pipeline validation: {e}")); }
         let format=if output.is_srgb() { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
-        Ok(Self {pipeline,layout,uniform,format,texture:None,scratch:Vec::new(),pending:None})
+        Ok(Self {pipeline,layout,format,slots:Vec::new(),scratch:Vec::new(),pending:0})
     }
 
-    pub fn reset(&mut self) { self.pending=None; }
+    pub fn reset(&mut self) { self.pending=0; }
 
-    pub fn upload(&mut self, device:&wgpu::Device, queue:&wgpu::Queue, input:&[u8],
-                  size:[u32;2], pitch:usize, key:Option<(u32,u32)>, placement:Placement) -> Result<(),String> {
-        self.reset();
+    pub fn append(&mut self, device:&wgpu::Device, queue:&wgpu::Queue, input:&[u8],
+                  size:[u32;2], pitch:usize, key:Option<(u32,u32)>, placement:Placement,
+                  interface_sprite: bool) -> Result<(),String> {
+        if self.pending >= MAX_COMMANDS { return Err("sprite command limit reached".into()); }
         sprite_layer::convert_sprite(input,size[0],size[1],pitch,key,&mut self.scratch)?;
-        if self.texture.as_ref().map(|t|t.size) != Some(size) {
+        let index = self.pending;
+        if self.slots.get(index).map(|s|s.texture.size) != Some(size) {
+            let uniform=device.create_buffer(&wgpu::BufferDescriptor {
+                label:Some("T5C sprite placement"),size:32,
+                usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation:false,
+            });
             let texture=device.create_texture(&wgpu::TextureDescriptor {
                 label:Some("T5C static RGBA sprite"),size:wgpu::Extent3d {width:size[0],height:size[1],depth_or_array_layers:1},
                 mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,
@@ -85,12 +96,15 @@ impl SpriteLayer {
                 label:Some("T5C sprite bind group"),layout:&self.layout,
                 entries:&[
                     wgpu::BindGroupEntry {binding:0,resource:wgpu::BindingResource::TextureView(&view)},
-                    wgpu::BindGroupEntry {binding:1,resource:self.uniform.as_entire_binding()},
+                    wgpu::BindGroupEntry {binding:1,resource:uniform.as_entire_binding()},
                 ],
             });
-            self.texture=Some(Texture {texture,group,size,uploaded:Vec::new()});
+            let slot=Slot {texture:Texture {texture,group,size,uploaded:Vec::new()},uniform,placement,interface_sprite};
+            if index == self.slots.len() { self.slots.push(slot); }
+            else { self.slots[index]=slot; }
         }
-        let tex=self.texture.as_mut().ok_or("missing sprite texture")?;
+        let slot=&mut self.slots[index];
+        let tex=&mut slot.texture;
         if tex.uploaded != self.scratch {
             queue.write_texture(
                 wgpu::ImageCopyTexture {texture:&tex.texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
@@ -98,24 +112,34 @@ impl SpriteLayer {
                 wgpu::Extent3d {width:size[0],height:size[1],depth_or_array_layers:1});
             std::mem::swap(&mut tex.uploaded,&mut self.scratch);
         }
-        queue.write_buffer(&self.uniform,0,&placement.uniform());
-        self.pending=Some(placement);
+        if slot.placement != placement {
+            slot.placement=placement;
+        }
+        // New buffers are uninitialized, so write placement on every append.
+        queue.write_buffer(&slot.uniform,0,&placement.uniform());
+        slot.interface_sprite=interface_sprite;
+        self.pending+=1;
         Ok(())
     }
 
-    // Consume this frame's command before swapchain acquisition; even a
-    // skipped/failed present must not leak the sprite into subsequent frames.
-    pub fn take(&mut self) -> Option<Placement> { self.pending.take() }
+    // Consume this frame's count before swapchain acquisition; even a
+    // skipped/failed present must not leak commands into subsequent frames.
+    pub fn take(&mut self) -> usize { std::mem::take(&mut self.pending) }
 
-    pub fn draw<'a>(&'a self, pass:&mut wgpu::RenderPass<'a>, placement:Placement, output:[u32;2]) -> bool {
-        let Some(tex)=self.texture.as_ref() else { return false; };
-        let [x,y,w,h]=placement.scissor(output);
-        if w==0 || h==0 { return false; }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0,&tex.group,&[]);
-        pass.set_scissor_rect(x,y,w,h);
-        pass.draw(0..3,0..1);
-        true
+    pub fn draw<'a>(&'a self, pass:&mut wgpu::RenderPass<'a>, count:usize, output:[u32;2]) -> (usize,usize) {
+        let mut drawn=0;
+        let mut ui=0;
+        for slot in self.slots.iter().take(count) {
+            let [x,y,w,h]=slot.placement.scissor(output);
+            if w==0 || h==0 { continue; }
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0,&slot.texture.group,&[]);
+            pass.set_scissor_rect(x,y,w,h);
+            pass.draw(0..3,0..1);
+            drawn+=1;
+            if slot.interface_sprite { ui+=1; }
+        }
+        (drawn,ui)
     }
 }
 
@@ -123,7 +147,7 @@ impl SpriteLayer {
 mod tests {
     use super::*;
     #[test]
-    fn headless_gpu_composes_keyed_sprite_when_adapter_available() {
+    fn headless_gpu_composes_ordered_keyed_sprites_when_adapter_available() {
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
             dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()
@@ -144,9 +168,15 @@ mod tests {
         // render at fractional scale (4x2 logical frame -> 6x3 output).
         let sprite=[0x00,0xf8,0xe0,0x07,0x1f,0x00,0xff,0xff];
         let placement=Placement::new([4,2],[2,2],[-1,0],[0,0,4,2]).unwrap();
-        layer.upload(&device,&queue,&sprite,[2,2],4,Some((0x07e0,0x07e0)),placement).unwrap();
-        assert_eq!(layer.take(),Some(placement));
-        assert!(layer.take().is_none());
+        // Simulate an interface indicator under the old sprite. Its red and
+        // blue pixels make transparent holes and top-most opaque pixels distinct.
+        let under=[0x00,0xf8,0x1f,0x00,0x00,0xf8,0x1f,0x00];
+        let under_place=Placement::new([4,2],[2,2],[0,0],[0,0,4,2]).unwrap();
+        layer.append(&device,&queue,&under,[2,2],4,None,under_place,true).unwrap();
+        layer.append(&device,&queue,&sprite,[2,2],4,Some((0x07e0,0x07e0)),placement,false).unwrap();
+        let count=layer.take();
+        assert_eq!(count,2);
+        assert_eq!(layer.take(),0);
         let target=device.create_texture(&wgpu::TextureDescriptor {
             label:Some("sprite parity target"),size:wgpu::Extent3d{width:6,height:3,depth_or_array_layers:1},
             mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,
@@ -165,7 +195,7 @@ mod tests {
                 label:Some("sprite parity pass"),color_attachments:&attachments,depth_stencil_attachment:None,
                 timestamp_writes:None,occlusion_query_set:None,
             });
-            assert!(layer.draw(&mut pass,placement,[6,3]));
+            assert_eq!(layer.draw(&mut pass,count,[6,3]),(2,1));
         }
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture{texture:&target,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
@@ -178,14 +208,24 @@ mod tests {
         device.poll(wgpu::Maintain::Wait);
         rx.recv().unwrap().unwrap();
         let data=slice.get_mapped_range();
-        // Only logical pixel (0,1) is white; all others stay clear black.
         // At noninteger scale boundary ties are implementation-sensitive;
-        // check interior pixels and opaque vs retained background.
-        assert_eq!(&data[0..4],&[0,0,0,255]); // transparent green
-        assert_eq!(&data[2*256..2*256+4],&[255,255,255,255]); // white
-        assert_eq!(&data[2*256+8..2*256+12],&[0,0,0,255]); // outside sprite
+        // check interior pixels. Transparent green reveals RED from the earlier
+        // sprite, WHITE overwrites the same red, BLUE remains next to both.
+        assert_eq!(&data[0..4],&[255,0,0,255]);
+        assert_eq!(&data[2*256..2*256+4],&[255,255,255,255]);
+        assert_eq!(&data[8..12],&[0,0,255,255]);
+        assert_eq!(&data[2*256+12..2*256+16],&[0,0,0,255]);
         drop(data);
         read.unmap();
-        eprintln!("Headless GPU static sprite composition passed ({:?}).",adapter.get_info().backend);
+        // Exercise the fixed command ceiling and clear-on-new-frame behavior.
+        for _ in 0..MAX_COMMANDS {
+            layer.append(&device,&queue,&under,[2,2],4,None,under_place,true).unwrap();
+        }
+        assert!(layer.append(&device,&queue,&under,[2,2],4,None,under_place,true).is_err());
+        assert_eq!(layer.take(),MAX_COMMANDS);
+        layer.append(&device,&queue,&under,[2,2],4,None,under_place,true).unwrap();
+        layer.reset();
+        assert_eq!(layer.take(),0);
+        eprintln!("Headless GPU ordered sprite composition passed ({:?}).",adapter.get_info().backend);
     }
 }

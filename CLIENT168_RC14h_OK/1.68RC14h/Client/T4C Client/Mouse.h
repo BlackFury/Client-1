@@ -44,7 +44,7 @@ class MouseDevice{
       void SetPosition(int, int);
 };
 
-namespace t5c { namespace render { class StaticSpriteOverlay; }}
+namespace t5c { namespace render { class StaticSpriteBatch; }}
 
 class CMouseCursor {
    private:
@@ -58,7 +58,7 @@ class CMouseCursor {
       CMouseCursor(void);
       ~CMouseCursor(void);
       void SetCustomCursor(CV2Sprite * vsf = NULL, int x = 0, int y = 0, bool correction = false );
-      void DrawCursor(int x, int y, t5c::render::StaticSpriteOverlay* overlay = nullptr);
+      void DrawCursor(int x, int y, t5c::render::StaticSpriteBatch* overlay = nullptr);
       static CMouseCursor *GetInstance(void);
 };
 

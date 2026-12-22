@@ -32,7 +32,7 @@ inline bool IsPrimaryDrawBufferOn(){
 																                  
 
 
-namespace t5c { namespace render { class StaticSpriteOverlay; }}
+namespace t5c { namespace render { class StaticSpriteBatch; }}
 
 // Historical frame facade for the native surface backend.
 class IDirectXDraw {
@@ -91,7 +91,7 @@ class IDirectXDraw {
         void GetFDC( HDC *x);
         void ReleaseFDC( HDC x);
         void Flip();
-        void FlipWithOverlay(const t5c::render::StaticSpriteOverlay& sprite);
+        void FlipWithOverlay(t5c::render::StaticSpriteBatch& sprites);
         void Blt( LPDIRECTDRAWSURFACE x );
         void Blt2( LPDIRECTDRAWSURFACE x ,RECT *rcSource,RECT *rcDest);
         void RestoreView();

@@ -327,3 +327,28 @@ historical resource files remain necessary while conversion continues.
 CI verifies real Rust PNG pixels in the native ImageTarget contract, mod
 precedence, malformed fallback, native assets, and Ogg source selection
 through the existing SDL3 playback test.
+
+## Ordered GPU interface sprite tail
+
+The final game-frame sprite layer now accepts up to eight independent raw
+RGB565 sprites. The new additive `t5c_wgpu_queue_sprite` ABI copies each
+source into a separate cached RGBA texture slot, with independent placement
+and scissor. The renderer draws in submission order, after the base frame,
+in one render pass. The original single-sprite ABI remains supported.
+
+The game draw thread queues eligible DiskAccess, map-access and network
+indicators, the existing code indicator, then the static cursor. Capture
+requires a plain raw color-keyed/opaque blit. A CPU-only draw (including
+the semi-transparent zone name or an animated/custom cursor) flushes earlier
+commands back to the CPU before drawing, preserving original layer order.
+Screenshots and rejected submissions also replay the full retained tail;
+`T5C_GPU_SPRITES=0` still disables GPU sprite composition. Normal HUD
+panels, font rendering, animated sprites, terrain and light remain in the
+existing renderer. No server or network protocol changes.
+
+Look for "first interface indicator composed by GPU" and "first ordered
+GPU sprite batch presented" in T5C-render.log; these are emitted only after
+a successful presentation that drew those commands. The indicators are
+transient, and only eligible raw sprites trigger the new GPU diagnostics.
+CI includes ordered CPU replay/capacity tests and a DX12 headless overlapping
+two-sprite pixel test with keyed holes and fractional scaling.

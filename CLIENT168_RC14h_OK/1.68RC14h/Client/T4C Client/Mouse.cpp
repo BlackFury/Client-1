@@ -423,7 +423,7 @@ void CMouseCursor::SetCustomCursor(CV2Sprite *cc, int x, int y, bool corr ) {
    LeaveCriticalSection(&csInternal);
 }
 
-void CMouseCursor::DrawCursor(int x, int y, t5c::render::StaticSpriteOverlay* overlay) {
+void CMouseCursor::DrawCursor(int x, int y, t5c::render::StaticSpriteBatch* overlay) {
     EnterCriticalSection(&csInternal);
     int xPos = x;
     int yPos = y;
@@ -441,7 +441,8 @@ void CMouseCursor::DrawCursor(int x, int y, t5c::render::StaticSpriteOverlay* ov
     const auto drawCursorSprite = [&](int index) {
         CV2Sprite* sprite = lplpCursor[index];
         const bool isStatic = index >= 0 && index < 16 && index != 1 && index != 2;
-        if (overlay && isStatic && overlay->Capture(sprite, x+iXCor, y+iYCor, r)) return;
+        if (overlay && isStatic && overlay->Capture(sprite, x+iXCor, y+iYCor, r, false)) return;
+        if (overlay) overlay->FlushCpu(lpDXDirectDraw->GetBackBufferDirect());
         sprite->DrawSpriteN(x+iXCor, y+iYCor, &fx);
     };
     if( !correction )
@@ -513,6 +514,7 @@ void CMouseCursor::DrawCursor(int x, int y, t5c::render::StaticSpriteOverlay* ov
         // Display either the custom vsf cursor or the forced cursor.
         if (vsfCursor) 
         {
+            if (overlay) overlay->FlushCpu(lpDXDirectDraw->GetBackBufferDirect());
             vsfCursor->DrawSpriteN(x+iXCor, y+iYCor, &fx);
         } 
         else 
