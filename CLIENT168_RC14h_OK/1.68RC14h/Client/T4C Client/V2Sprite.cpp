@@ -6,6 +6,7 @@
 #include "SpriteSurfaceContour.h"
 #pragma warning( disable : 4786 )
 #include "V2Sprite.h"
+#include "WorldCapture.h"
 #include "WarningBox.h"
 #include "IDirectXDraw.h"
 #include "V2Database.h"
@@ -191,7 +192,7 @@ void CV2Sprite::LoadSpriteData(BYTE* pData, BYTE* pPal, int dwWidth, int dwHeigh
 DWORD CV2Sprite::CreateSprite(LPCTSTR lpszID,DWORD dwRelativeIndex,int iPalID)
 {
     DWORD dwIdxPos = 0;
-	if (lpszID != "") { //BLBL on essaye même pas de charger un sprite sans nom..
+	if (lpszID != "") { //BLBL on essaye mÃªme pas de charger un sprite sans nom..
 
 	   if (!m_pRefDataPal) 
 	   {
@@ -225,7 +226,7 @@ DWORD CV2Sprite::CreateSprite(LPCTSTR lpszID,DWORD dwRelativeIndex,int iPalID)
 			 OutputDebugString(strTmp);
 		  }
 	   }
-   }else{//BLBL pour les sprites vides on crée des black tile :
+   }else{//BLBL pour les sprites vides on crÃ©e des black tile :
 
 		if (CV2PalManager::GetInstance()->m_plRefPal.GetPalette() == nullptr) // DaP ajout
 			CV2PalManager::GetInstance()->m_plRefPal.LoadPalette("Bright1"); // DaP ajout
@@ -494,6 +495,7 @@ HRESULT CV2Sprite::DrawSpriteN(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
    if(!m_lpV2SpriteInfo)
 	   return 0;//:CR_NMNMNM
 
+   t5c::world_capture::FrameScope::Observe(*this,xPos,yPos,FX,false,255);
    switch (m_lpV2SpriteInfo->Header.dwCompType) 
    {
       case COMP_DD: // RAW
@@ -580,6 +582,7 @@ HRESULT CV2Sprite::DrawSpriteNSemiTrans(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL
    if(!m_lpV2SpriteInfo)
 	   return 0;//:CR_NMNMNM
 
+   t5c::world_capture::FrameScope::Observe(*this,xPos,yPos,FX,bSemiTrans!=FALSE,chAlphaLevel);
    switch (m_lpV2SpriteInfo->Header.dwCompType) 
    {
       case COMP_DD: // RAW

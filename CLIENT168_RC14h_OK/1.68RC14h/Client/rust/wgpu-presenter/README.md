@@ -444,3 +444,42 @@ The headless test compares every RGB565 value as a frame and a sprite, on
 linear and sRGB render targets, against the preserved CPU path, including
 inclusive key ranges, inverted/out-of-range keys, padded rows, mixed PNG and
 packed composition, fractional scaling, clipping, and slot format changes.
+
+## World sprite migration groundwork (opt-in observation only)
+
+The normal world update is split into distinct stages: terrain/water,
+animated overlays, selection, shadows, ordered objects/body parts, overlap,
+weather, legacy CPU lighting/zoom and post-light text/indicators. Draw order
+must remain intact, particularly before the pre-light surface is transformed
+into the final backbuffer. Appending all world sprites to the final layer
+would be incorrect.
+
+The new Rust value-only command capture samples the existing
+`CV2Sprite::DrawSpriteN` and `DrawSpriteNSemiTrans` dispatchers during normal
+`TileSet::UpdateView` only. It records actual draw-call order, phase, target
+class, resource format, dimensions, origin/offsets, clipping/wrap, effects
+and alpha. Animated and multipart characters that call these dispatchers are
+observed at their actual selected frame/body-part draw, not re-simulated.
+The CPU draw still executes unchanged. This is diagnostic intent metadata,
+not pixel capture or a replayable GPU command buffer. Direct blits, GDI,
+lighting and other operations outside those dispatchers are not included;
+phase markers identify boundaries, not all intervening operations.
+
+Start `Lancer-T5C-diagnostic-monde.cmd` for the opt-in sample, in windowed
+mode; use `Lancer-T5C-diagnostic-monde.cmd plein-ecran` from CMD for borderless,
+or set `T5C_WORLD_CAPTURE=1` before using the usual launchers. By default
+capture is disabled. Normal rendering is unchanged both ways.
+The first normal update and every ~5 seconds emit a bounded summary to
+T5C-render.log. No resource names, addresses, pixels or persistent texture
+identities leave this scope. An immutable copy of each command is kept in
+Rust only until the sample ends, capped at 8192; overflow and incomplete
+updates are explicit. The name tag and order digest are only diagnostic,
+not texture cache keys or proof of pixel parity. Conservative raw/NCK counts
+exclude mirrored/wrapped/special or otherwise unsupported geometry; the
+counts identify candidates for future study, not GPU draws. Phase counts
+describe captured dispatcher calls (not all operations or unique objects).
+
+The world-capture log records logical resolution, sample number, completion,
+retained/dropped commands, raw/NCK/other counts, prelight/backbuffer/other
+targets, candidate counts, effects, per-phase distribution, invalid phase
+transitions and order digest. No network/protocol changes.

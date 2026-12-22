@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include "TileSet.h"
+#include "WorldCapture.h"
 
 #include "IDirectXImage.h"
 
@@ -11735,6 +11736,7 @@ DWORD g_dwPacketAck = 0;
 
 void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos) 
 {
+   t5c::world_capture::FrameScope capture(lpPreLightSurface,g_Global.GetScreenW(),g_Global.GetScreenH(),!bNewInt);
    if (Done2 && !bNewInt) 
    {
 	  /* SmoothSource2.left   += MovX2*MOVX;
@@ -11773,16 +11775,22 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
 
 
 
+   capture.Enter(t5c::world_capture::Water);
    if(g_SaveGame.GetOptionsParam()->bAnimatedWater)
       DrawWaterLevel(true,MovX2*(Done2)*TileSet::GetInstance()->GetMOVX(), MovY2*(Done2)*TileSet::GetInstance()->GetMOVY(),lpPreLightSurface); // DaP
 
    Objects.Lock(0);
    Objects.Sort();
 
+   capture.Enter(t5c::world_capture::Animated);
    Objects.DrawObjectAnim(MovX2*(Done2)*TileSet::GetInstance()->GetMOVX(), MovY2*(Done2)*TileSet::GetInstance()->GetMOVY(), Draw, lpPreLightSurface, true, false, bNewInt); // DaP
+   capture.Enter(t5c::world_capture::Selection);
    Objects.DrawObjectSelect(MovX2*(Done2)*TileSet::GetInstance()->GetMOVX(), MovY2*(Done2)*TileSet::GetInstance()->GetMOVY(), Draw, lpPreLightSurface, true, false, bNewInt); // DaP
+   capture.Enter(t5c::world_capture::Shadow);
    Objects.DrawObjectShadow(MovX2*(Done2)*TileSet::GetInstance()->GetMOVX(), MovY2*(Done2)*TileSet::GetInstance()->GetMOVY(), Draw, lpPreLightSurface, true, false, bNewInt); // DaP
+   capture.Enter(t5c::world_capture::Objects);
    Objects.DrawObject(MovX2*(Done2)*TileSet::GetInstance()->GetMOVX(), MovY2*(Done2)*TileSet::GetInstance()->GetMOVY(), Draw, lpPreLightSurface, true, false, bNewInt); // DaP
+   capture.Enter(t5c::world_capture::Overlap);
    int dwFound = Objects.FoundAnimListID(99999999);
    if(dwFound>=0)
    {
@@ -11796,6 +11804,7 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
    ////////////////////////////////////////
    //  PLUIE / RAIN
    ////////////////////////////////////////
+   capture.Enter(t5c::world_capture::Weather);
    if(Custom.bEnableGameRain && m_wRainStatus == 0)
    {
       m_wRainStatus   = 1;
@@ -11957,6 +11966,7 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
    }
    
    
+   capture.Enter(t5c::world_capture::Lighting);
    if (!bNewInt) 
    {
       
@@ -12003,6 +12013,7 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
 
       lpPreLightSurface->Unlock(Surface2.lpSurface);
       lpBackBuffer->Unlock(Surface.lpSurface);
+      capture.Enter(t5c::world_capture::PostLight);
 
       if(dwZoomStatus >0)
       {
@@ -12094,6 +12105,7 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
       DXDReleaseDC(hdc, 43);
    }
    */
+   capture.Complete();
 }
 
 int TileSet::MoveToPosition(int NewX, int NewY) {
