@@ -105,6 +105,17 @@ The two PCX phases first search historical names (`ISP800.PCX` at startup,
 `LOAD800.PCX` when entering the world), and then numeric-only custom names.
 The selected filename and phase are logged separately.
 
+The initial character-to-world transition presents the world loading artwork
+before requesting entry, then uses the same pack-aware PNG/PCX resolver
+during world setup. It retains the last loading frame until the game drawing
+thread can produce its first world frame, with a minimum visibility budget of
+one second from the first presentation (no artificial wait if no artwork could
+be loaded). The ready signal from the server remains unchanged; no packet
+handler is delayed to satisfy the visibility budget. The transition is logged
+under `world-loading` in T5C-render.log. Subsequent map changes do not use
+this initial-entry visibility budget.
+
+
 
 ## Resource archive reader (Rust)
 
