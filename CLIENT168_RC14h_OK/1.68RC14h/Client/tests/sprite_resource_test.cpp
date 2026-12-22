@@ -46,8 +46,12 @@ static int TestCase(const wchar_t* path, uint16_t kind, uint16_t width, uint16_t
     CHECK(fwrite(packed.data(), 1, packed.size(), f) == packed.size());
     CHECK(fclose(f) == 0);
 
+    unsigned char sizeStorage[24] = {};
+    const size_t off = (4 + 8 - (reinterpret_cast<uintptr_t>(sizeStorage) & 7)) & 7;
+    void* a = t5c_archive_open(reinterpret_cast<const uint16_t*>(path), wcslen(path), 0,
+        reinterpret_cast<uint64_t*>(sizeStorage + off));
     uint64_t size = 0;
-    void* a = t5c_archive_open(reinterpret_cast<const uint16_t*>(path), wcslen(path), 0, &size);
+    memcpy(&size, sizeStorage + off, sizeof(size));
     CHECK(a && size == 4+3+sizeof(wire)+packed.size());
     unsigned char bytes[28];
     CHECK(t5c_archive_read(a,3,bytes,sizeof(bytes)));

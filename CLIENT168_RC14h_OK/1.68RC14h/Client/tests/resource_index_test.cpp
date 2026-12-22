@@ -128,6 +128,23 @@ static int TestNativeCache()
           stats.releases == 403 && stats.publications == 4 && stats.evictions == 4);
     T5cResourceCache invalid;
     CHECK(!invalid.Acquire(0, current) && !invalid.Stats(stats));
+    // Win32 C++ stack slots for u64 fields may be four-byte aligned.
+    // Exercise that exact ABI case without dereferencing the unaligned pointer.
+    void* raw = t5c_cache_create(1);
+    CHECK(raw);
+    CHECK(t5c_cache_acquire(raw, 0, &current));
+    unsigned char storage[sizeof(T5cCacheStats) + 16];
+    memset(storage, 0xa6, sizeof(storage));
+    const size_t off = (4 + 8 - (reinterpret_cast<uintptr_t>(storage) & 7)) & 7;
+    // Keep at least one unused guard byte in front.
+    const size_t shift = off ? off : 8;
+    CHECK((reinterpret_cast<uintptr_t>(storage + shift) & 7) == 4);
+    CHECK(t5c_cache_stats(raw, reinterpret_cast<T5cCacheStats*>(storage + shift)));
+    memcpy(&stats, storage + shift, sizeof(stats));
+    CHECK(stats.acquisitions == 1 && stats.references == 1);
+    CHECK(storage[shift-1] == 0xa6 && storage[shift+sizeof(stats)] == 0xa6);
+    t5c_cache_free(raw);
+    puts("Rust cache stats ABI accepts Win32 four-byte-aligned output");
     puts("Rust native resource cache ABI: shared references, variant lifetime, failed load, concurrent sound references, shutdown, exactly-once native destruction OK");
     return 0;
 }

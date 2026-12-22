@@ -112,7 +112,7 @@ pub unsafe extern "C" fn t5c_archive_open(
     {
         return ptr::null_mut();
     }
-    unsafe { physical_size.write(0) };
+    unsafe { physical_size.write_unaligned(0) };
     let units = unsafe { slice::from_raw_parts(path, path_len) };
     if units.contains(&0) {
         return ptr::null_mut();
@@ -129,7 +129,7 @@ pub unsafe extern "C" fn t5c_archive_open(
     };
     match Archive::open(&path_buf, encrypted == 1) {
         Ok(a) => {
-            unsafe { physical_size.write(a.physical_size) };
+            unsafe { physical_size.write_unaligned(a.physical_size) };
             Box::into_raw(Box::new(Mutex::new(a))).cast()
         }
         Err(_) => ptr::null_mut(),

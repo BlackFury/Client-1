@@ -154,9 +154,11 @@ pub unsafe extern "C" fn t5c_cache_take(handle: *const c_void, ordinal: usize, f
 
 #[no_mangle]
 pub unsafe extern "C" fn t5c_cache_stats(handle: *const c_void, out: *mut CacheStats) -> i32 {
-    if out.is_null() || (out as usize) % std::mem::align_of::<CacheStats>() != 0 { return 0; }
+    // Win32 C++ stack objects can be only four-byte aligned, despite the
+    // eight-byte fields in this C wire struct. Do not form an aligned reference.
+    if out.is_null() { return 0; }
     let Some(stats) = (unsafe { with_cache(handle, |cache| cache.stats) }) else { return 0; };
-    unsafe { out.write(stats) };
+    unsafe { out.write_unaligned(stats) };
     1
 }
 
@@ -172,6 +174,27 @@ pub unsafe extern "C" fn t5c_cache_free(handle: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stats_accepts_win32_four_byte_alignment() {
+        #[repr(align(8))]
+        struct Storage([u8; 64]);
+        let mut storage = Storage([0xa6; 64]);
+        let handle = t5c_cache_create(1);
+        assert!(!handle.is_null());
+        let mut object = ptr::null_mut();
+        unsafe {
+            assert_eq!(t5c_cache_acquire(handle, 0, &mut object), 1);
+            let out = storage.0.as_mut_ptr().add(4).cast::<CacheStats>();
+            assert_eq!(t5c_cache_stats(handle, out), 1);
+            let stats = out.read_unaligned();
+            assert_eq!(stats.acquisitions, 1);
+            assert_eq!(stats.references, 1);
+            assert_eq!(&storage.0[..4], &[0xa6; 4]);
+            assert_eq!(&storage.0[60..], &[0xa6; 4]);
+            t5c_cache_free(handle);
+        }
+    }
+
     #[test]
     fn shared_object_lives_until_last_reference() {
         let mut c = Cache::new(2).unwrap();
