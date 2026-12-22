@@ -4,6 +4,7 @@
 #include "RenderLaunch.h"
 #include "RustArchive.h"
 #include "RustResourceIndex.h"
+#include "RustSpriteResource.h"
 #include <stdint.h>
 
 MemMapFile::MemMapFile(void)
@@ -90,4 +91,16 @@ void* MemMapFile::ReadVsbIndex()
     if (!m_archive || !m_bXOR)
         return NULL;
     return t5c_index_read_vsb(m_archive);
+}
+
+
+bool MemMapFile::ReadSpritePayload(QWORD offset, const T5cSpriteHeader& header,
+    BYTE* output, size_t capacity, size_t& written)
+{
+    if (!m_archive || m_bXOR || !t5c_sprite_read_payload(m_archive, offset, &header, output, capacity, &written))
+        return false;
+    static volatile LONG traced = 0;
+    if (InterlockedCompareExchange(&traced, 1, 0) == 0)
+        t5c::render::TraceRenderLaunch("sprite", "Rust DDA sprite payload decoder active");
+    return true;
 }

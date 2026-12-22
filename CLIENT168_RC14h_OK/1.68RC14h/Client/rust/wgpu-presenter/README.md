@@ -218,3 +218,27 @@ counting, variant lifetime, rollback, invalid slots, overflow and shutdown;
 a Win32 test publishes real C++ allocations, exercises concurrent sound
 references, and checks exactly-once native destruction. Check repeated sprite
 loading, equipment palettes, combat, zone changes, VSB-only sounds and exit.
+
+
+## DDA sprite decoding (Rust)
+
+The sprite loader decodes the 28-byte little-endian DDA header and its
+historical field XOR constants in Rust. It converts the fixed-width metadata
+to the existing native sprite header only after successful parsing. Signed
+anchors, flags, palette indices, compression kinds and packed/unpacked
+lengths retain their original semantics. The Rust archive reader also
+decodes the outer payload directly into caller-owned storage for DD, NCK
+and ZIP, keeping the exact 180-pixel raw/zlib threshold and 4-byte DDA
+archive prefix. The nested ZIP indexed payload is decoded in Rust with
+checked aligned row sizes and a bounded output; the NCK indexed expander
+and direct drawing paths are unchanged. The compatibility renderer still
+creates native surfaces, maps palettes and consumes the existing sprite
+objects. No format, network or server changes.
+
+CI compares synthetic DDA records against the original C++ XOR and zlib,
+including signed offsets, raw/zlib threshold, NCK and nested ZIP pixels,
+prefix, trailing capacity, malformed records and guarded output. The client
+logs "Rust DDA sprite header decoder active", "Rust DDA sprite payload
+decoder active" and, for expanded ZIP resources, "Rust ZIP indexed decoder
+active". Check sprite alignment, animations, equipment, transparency, zone
+changes and exit in-game.

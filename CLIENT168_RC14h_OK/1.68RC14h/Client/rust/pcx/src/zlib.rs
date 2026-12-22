@@ -8,7 +8,7 @@ const OK: i32 = 0;
 const DATA_ERROR: i32 = -3;
 const BUF_ERROR: i32 = -5;
 
-fn inflate(input: &[u8], output: &mut [u8]) -> Result<usize, i32> {
+pub(crate) fn inflate(input: &[u8], output: &mut [u8]) -> Result<usize, i32> {
     // Match historical uncompress(): accept a complete zlib stream (including
     // checksum), allow trailing padding and do not require exact output capacity.
     // Decode directly into the caller's bounded buffer, no unbounded Vec growth.

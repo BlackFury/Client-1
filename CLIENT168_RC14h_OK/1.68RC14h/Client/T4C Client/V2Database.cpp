@@ -15,6 +15,7 @@
 #include "RustResourceIndex.h"
 #include "MD5\MD5Checksum.h"
 #include "RustSpriteNck.h"
+#include "RustSpriteResource.h"
 #include "RenderLaunch.h"
 #include <new>
 #include <limits.h>
@@ -31,6 +32,51 @@ extern "C" int __cdecl t5c_indexed_blit_rgb16(
 
 namespace
 {
+    // The renderer's historical struct is not the on-disk wire format.
+    void SetNativeHeader(V2SPRITEHEADER& dst, const T5cSpriteHeader& h)
+    {
+        dst.dwCompType = h.kind; dst.flag1 = h.flags;
+        dst.dwWidth = h.width; dst.dwHeight = h.height;
+        dst.shOffX1 = h.x1; dst.shOffY1 = h.y1;
+        dst.shOffX2 = h.x2; dst.shOffY2 = h.y2;
+        dst.ushTransparency = h.transparency; dst.ushTransColor = h.transparent_index;
+        dst.dwDataUnpack = h.unpacked; dst.dwDataPack = h.packed;
+    }
+
+    T5cSpriteHeader NativeMetadata(const V2SPRITEHEADER& h)
+    {
+        T5cSpriteHeader meta = { h.dwCompType, h.flag1, h.dwWidth, h.dwHeight,
+            h.shOffX1, h.shOffY1, h.shOffX2, h.shOffY2, h.ushTransparency,
+            h.ushTransColor, h.dwDataUnpack, h.dwDataPack };
+        return meta;
+    }
+
+    // Shared for DD, NCK and ZIP. Rust reads the raw or zlib-wrapped bytes
+    // directly from the archive handle; the native caller owns output storage.
+    bool ReadOuterSprite(MemMapFile& file, V2SPRITEINFO& sprite, int offset)
+    {
+        const T5cSpriteHeader meta = NativeMetadata(sprite.Header);
+        sprite.Data.lpbChunck = NULL;
+        sprite.Data.lpDDSurface = NULL;
+        if (offset < 0 || !meta.packed || !meta.unpacked ||
+            meta.packed > static_cast<size_t>(-1) / 2 || meta.unpacked > static_cast<size_t>(-1) / 2 ||
+            (meta.width <= 180 && meta.height <= 180 && meta.packed > meta.unpacked) ||
+            !file.Contains(offset, meta.packed))
+            return false;
+        BYTE* output = new (std::nothrow) BYTE[meta.unpacked];
+        if (!output)
+            return false;
+        size_t written = 0;
+        if (!file.ReadSpritePayload(offset, meta, output, meta.unpacked, written))
+        {
+            delete[] output;
+            return false;
+        }
+        sprite.Header.dwDataUnpack = static_cast<DWORD>(written);
+        sprite.Data.lpbChunck = output;
+        return true;
+    }
+
     void DestroyNativeSprite(LPV2SPRITEINFO sprite)
     {
         if (!sprite) return;
@@ -366,26 +412,20 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
     LPV2SPRITEINFO sprite = new (std::nothrow) V2SPRITEINFO();
     DATAHEADER nativeMetadata = {};
     bool loaded = false;
+    BYTE wire[28];
+    T5cSpriteHeader decoded = {};
     if (sprite && m_resourceIndex.Get(ordinal, entry) && entry.file < NB_FILES &&
-        entry.offset <= static_cast<unsigned int>(INT_MAX - sizeof(V2SPRITEHEADER)) &&
-        m_pDataBuffer[entry.file].TryRead(&sprite->Header, sizeof(V2SPRITEHEADER), entry.offset))
+        entry.offset <= static_cast<unsigned int>(INT_MAX - sizeof(wire)) &&
+        m_pDataBuffer[entry.file].TryRead(wire, sizeof(wire), entry.offset) &&
+        t5c_sprite_decode_header(wire, sizeof(wire), &decoded))
     {
         nativeMetadata.dwFileOffset = entry.offset;
         nativeMetadata.dwDataFileIndex = entry.file;
-        sprite->Header.dwCompType ^= 0xAAAA;
-        sprite->Header.flag1 ^= 0x1458;
-        sprite->Header.dwWidth ^= 0x1234;
-        sprite->Header.dwHeight ^= 0x6242;
-        sprite->Header.shOffX1 ^= 0x2355;
-        sprite->Header.shOffY1 ^= 0xF6C3;
-        sprite->Header.shOffX2 ^= 0xAAF3;
-        sprite->Header.shOffY2 ^= 0xAAAA;
-        sprite->Header.ushTransparency ^= 0x4321;
-        sprite->Header.ushTransColor ^= 0x1234;
-        sprite->Header.dwDataUnpack ^= 0xDDCCBBAA;
-        sprite->Header.dwDataPack ^= 0xAABBCCDD;
-
-        const int dwOffsetData = static_cast<int>(entry.offset + sizeof(V2SPRITEHEADER));
+        SetNativeHeader(sprite->Header, decoded);
+        static volatile LONG traced = 0;
+        if (InterlockedCompareExchange(&traced, 1, 0) == 0)
+            t5c::render::TraceRenderLaunch("sprite", "Rust DDA sprite header decoder active");
+        const int dwOffsetData = static_cast<int>(entry.offset + sizeof(wire));
         switch (sprite->Header.dwCompType)
         {
         case COMP_DD:
@@ -427,48 +467,14 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 	const size_t width = sprite.Header.dwWidth;
 	const size_t height = sprite.Header.dwHeight;
 	const size_t stride = (width + 3) & ~static_cast<size_t>(3);
-	const DWORD packed = sprite.Header.dwDataPack;
-	const DWORD capacity = sprite.Header.dwDataUnpack;
-	const bool compressed = width > 180 || height > 180;
-	const bool expand = iPalIndex != 0 || sprite.Header.ushTransparency == 6;
-	sprite.Data.lpbChunck = NULL;
-	sprite.Data.lpDDSurface = NULL;
-
-	// Validate the record before copying it into memory. The old database
-	// reader expects an in-range offset and a live file handle.
-	MemMapFile& file = m_pDataBuffer[ii->dwDataFileIndex];
-	const unsigned long long maxSpan = static_cast<size_t>(-1) / 2;
-	bool ok = dwDataCompIndex >= 0 && packed && capacity &&
-		packed <= maxSpan && capacity <= maxSpan &&
-		file.Contains(static_cast<QWORD>(dwDataCompIndex), packed) &&
-		(compressed || packed <= capacity) &&
-		(!expand || (width && height && stride <= 65535 &&
-			static_cast<unsigned long long>(stride) * height <= maxSpan &&
-			sprite.Header.ushTransColor <= 255));
-
-	if (ok)
-	{
-		sprite.Data.lpbChunck = new (std::nothrow) BYTE[capacity]();
-		ok = sprite.Data.lpbChunck != NULL;
-	}
-	if (ok && compressed)
-	{
-		BYTE* packedData = new (std::nothrow) BYTE[packed]();
-		ok = packedData != NULL;
-		if (ok)
-		{
-			ok = file.TryRead(packedData, packed, dwDataCompIndex) &&
-				t5c::resource::Inflate<t5c::resource::Kind::Sprite>(sprite.Data.lpbChunck, &sprite.Header.dwDataUnpack,
-				packedData, packed) == 0;
-			delete[] packedData;
-		}
-	}
-	else if (ok)
-	{
-		ok = file.TryRead(sprite.Data.lpbChunck, packed, dwDataCompIndex);
-		// Only the bytes actually read are initialized.
-		sprite.Header.dwDataUnpack = packed;
-	}
+    const bool expand = iPalIndex != 0 || sprite.Header.ushTransparency == 6;
+    sprite.Data.lpbChunck = NULL;
+    sprite.Data.lpDDSurface = NULL;
+    const unsigned long long maxSpan = static_cast<size_t>(-1) / 2;
+    bool ok = (!expand || (width && height && stride <= 65535 &&
+            static_cast<unsigned long long>(stride) * height <= maxSpan &&
+            sprite.Header.ushTransColor <= 255)) &&
+        ReadOuterSprite(m_pDataBuffer[ii->dwDataFileIndex], sprite, dwDataCompIndex);
 
 	if (ok && expand)
 	{
@@ -512,47 +518,6 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 // LPBYTE     lpPal,
 // int        iPalIndex
 //////////////////////////////////////////////////////////////////////////////////////////
-namespace
-{
-    bool ReadOuterSprite(MemMapFile& file, V2SPRITEINFO& sprite, int offset)
-    {
-        const DWORD packed = sprite.Header.dwDataPack;
-        const DWORD capacity = sprite.Header.dwDataUnpack;
-        const bool compressed = sprite.Header.dwWidth > 180 || sprite.Header.dwHeight > 180;
-        sprite.Data.lpbChunck = NULL;
-        sprite.Data.lpDDSurface = NULL;
-        if (offset < 0 || !packed || !capacity ||
-            packed > static_cast<size_t>(-1) / 2 || capacity > static_cast<size_t>(-1) / 2 ||
-            (!compressed && packed > capacity) || !file.Contains(offset, packed))
-            return false;
-
-        BYTE* output = new (std::nothrow) BYTE[capacity]();
-        if (!output)
-            return false;
-        bool ok = false;
-        if (compressed)
-        {
-            BYTE* input = new (std::nothrow) BYTE[packed]();
-            ok = input && file.TryRead(input, packed, offset) &&
-                t5c::resource::Inflate<t5c::resource::Kind::Sprite>(
-                    output, &sprite.Header.dwDataUnpack, input, packed) == 0;
-            delete[] input;
-        }
-        else
-        {
-            ok = file.TryRead(output, packed, offset);
-            sprite.Header.dwDataUnpack = packed;
-        }
-        if (!ok)
-        {
-            delete[] output;
-            return false;
-        }
-        sprite.Data.lpbChunck = output;
-        return true;
-    }
-}
-
 bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, LPCTSTR lpszID, LPBYTE lpPal, int iPalIndex, int dwDataCompIndex)
 {
 	V2SPRITEINFO& sprite = **lplpSpriteInfo;
@@ -563,22 +528,24 @@ bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 
 	if (iPalIndex != 0 || (*lplpSpriteInfo)->Header.ushTransparency == 6)
 	{
-        unsigned long dwTailleUnc = 0;
-        if (sprite.Header.dwDataUnpack >= 4)
-            memcpy(&dwTailleUnc, sprite.Data.lpbChunck, 4);
-        BYTE* pchUnpack = dwTailleUnc && dwTailleUnc <= static_cast<size_t>(-1) / 2
-            ? new (std::nothrow) BYTE[dwTailleUnc] : NULL;
+        const size_t capacity = t5c_sprite_zip_capacity(sprite.Data.lpbChunck, sprite.Header.dwDataUnpack);
         const size_t stride = (static_cast<size_t>(sprite.Header.dwWidth) + 3) & ~static_cast<size_t>(3);
-        if (!pchUnpack || sprite.Header.dwDataUnpack <= 4 ||
-            t5c::resource::Inflate<t5c::resource::Kind::Sprite>(pchUnpack, &dwTailleUnc,
-                sprite.Data.lpbChunck + 4, sprite.Header.dwDataUnpack - 4) != 0 ||
-            static_cast<unsigned long long>(stride) * sprite.Header.dwHeight > dwTailleUnc)
+        BYTE* pchUnpack = capacity && sprite.Header.dwWidth && sprite.Header.dwHeight &&
+            stride <= 65535 && sprite.Header.ushTransColor <= 255 &&
+            static_cast<unsigned long long>(stride) * sprite.Header.dwHeight <= capacity
+            ? new (std::nothrow) BYTE[capacity] : NULL;
+        size_t dwTailleUnc = 0;
+        if (!pchUnpack || !t5c_sprite_unpack_zip(sprite.Data.lpbChunck, sprite.Header.dwDataUnpack,
+                pchUnpack, capacity, sprite.Header.dwWidth, sprite.Header.dwHeight, &dwTailleUnc))
         {
             delete[] pchUnpack;
             delete[] sprite.Data.lpbChunck;
             sprite.Data.lpbChunck = NULL;
             return false;
         }
+        static volatile LONG traced = 0;
+        if (InterlockedCompareExchange(&traced, 1, 0) == 0)
+            t5c::render::TraceRenderLaunch("sprite", "Rust ZIP indexed decoder active");
 
 		// on dois construire la surface directX et changer le type
 		// pour dire que maintenant il est non compresser...
