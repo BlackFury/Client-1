@@ -520,7 +520,7 @@ mod tests {
         let mut enc=device.create_command_encoder(&Default::default());
         assert!(r.encode_light(&mut enc));
         let (lit,_,_)=r.motion_input().unwrap();
-        enc.copy_texture_to_buffer(wgpu::ImageCopyTexture {texture:lit,mip_level:0,origin:wgpu::Origin3D::ZERO,aspect:wgpu::TextureAspect::All},
+        enc.copy_texture_to_buffer(wgpu::ImageCopyTexture {texture:lit,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
             wgpu::ImageCopyBuffer{buffer:&buffer,layout:wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(256),rows_per_image:Some(2)}},
             wgpu::Extent3d{width:4,height:2,depth_or_array_layers:1});
         queue.submit(Some(enc.finish()));
