@@ -3,6 +3,7 @@
 #include "WorldCaptureAbi.h"
 #include "V2Sprite.h"
 #include "RenderLaunch.h"
+#include "ResidentWorldFrame.h"
 #include <vector>
 #include <chrono>
 
@@ -19,6 +20,8 @@ class FrameScope {
 public:
     FrameScope(LPDIRECTDRAWSURFACE preLight,unsigned width,unsigned height,bool normalWorld)
         : previous_(Active()) {
+        // A newly begun world update invalidates an unpresented snapshot.
+        if (!previous_) t5c::render::ClearResidentFrame();
         // Nested passes do not leak into the outer sample.
         Active()=nullptr;
         if (previous_ || !normalWorld) return;
@@ -218,10 +221,11 @@ private:
     static LiveStats& LiveCounters() {static thread_local LiveStats stats;return stats;}
     static bool LiveEnabled() {
         static const bool enabled=[]() {
-            const bool on=t5c::render::ReadLaunchOptions().world.live;
+            const bool on=t5c::render::ReadLaunchOptions().world.live &&
+                t5c::render::EnvEquals("T5C_WORLD_GPU_PATCH_LEGACY","1");
             t5c::render::TraceRenderLaunch("world-gpu-live", on ?
                 "enabled: asynchronous cached NCK GPU patches; CPU fallback while pending; shadows excluded" :
-                "disabled by launch mode");
+                "disabled: resident lighting path takes over (legacy patch explicitly opt-in only)");
             return on;
         }();
         return enabled;

@@ -9,6 +9,7 @@
 #include "ZoneDiagnostics.h"
 #include "StaticSpriteOverlay.h"
 #include "WorldProbeAbi.h"
+#include "ResidentWorldFrame.h"
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -35,6 +36,8 @@ class WgpuBridge {
         const unsigned char*,size_t,const t5c::render::WorldMixedProbeDraw*,unsigned,unsigned,unsigned,t5c::render::WorldProbeResult*);
     typedef int (__cdecl *WorldNckPatchFn)(void*,const unsigned char*,size_t,
         const unsigned char*,size_t,unsigned char*,size_t,unsigned,unsigned);
+    typedef int (__cdecl *ResidentWorldFn)(void*,const unsigned char*,size_t,const unsigned char*,size_t,
+        const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -62,6 +65,9 @@ class WgpuBridge {
     bool worldProbeFailed_;
     WorldNckPatchFn worldNckPatch_=nullptr;
     bool worldNckPatchFailed_=false;
+    ResidentWorldFn residentWorld_=nullptr;
+    bool residentWorldFailed_=false;
+    unsigned long long residentStaged_=0;
     HWND hwnd_;
     bool borderless_;
     LONG_PTR oldStyle_;
@@ -95,6 +101,7 @@ class WgpuBridge {
         worldBatchProbe_ = reinterpret_cast<WorldBatchProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_batch_probe"));
         worldMixedProbe_ = reinterpret_cast<WorldMixedProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_mixed_probe"));
         worldNckPatch_ = reinterpret_cast<WorldNckPatchFn>(GetProcAddress(dll_, "t5c_wgpu_world_nck_patch_async"));
+        residentWorld_ = reinterpret_cast<ResidentWorldFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -208,6 +215,9 @@ public:
         nativeSpriteEnabled_ = spriteEnabled_ && queueRgba_;
         Log(nativeSpriteEnabled_ ? "native RGBA8 sprite ABI available" :
             "native RGBA8 sprite ABI disabled or unavailable; historical cursor preserved");
+        residentWorldFailed_=false;residentStaged_=0;
+        if (t5c::render::ResidentWorldEnabled())
+            Log(residentWorld_ ? "resident world lighting ABI available" : "resident world ABI missing; CPU frame fallback");
         Log("initial wgpu drawable size supplied by SDL3");
         hwnd_ = hwnd;
         presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
@@ -266,6 +276,22 @@ public:
         if (!uploaded || unlockResult != DD_OK) {
             Disable("falling back to native GDI: upload or presentation failed");
             return false;
+        }
+        // A stage is single-use and follows the exact CPU frame upload.
+        // Old DLLs or unsupported zoom/geometry retain the complete CPU base.
+        auto& world=t5c::render::ResidentFrame();
+        if (world.ready) {
+            world.ready=false;
+            if (residentWorld_ && !residentWorldFailed_ &&
+                world.width==desc.dwWidth && world.height==desc.dwHeight) {
+                if (residentWorld_(presenter_,world.source.data(),world.source.size(),world.light.data(),world.light.size(),
+                    world.reference.data(),world.reference.size(),world.width,world.height,world.mode,world.mask,world.shift)) {
+                    if (++residentStaged_==1) Log("resident world lighting staged; no synchronous GPU readback");
+                } else {
+                    residentWorldFailed_=true;
+                    Log("resident world stage failed; keeping full CPU lighting/frame");
+                }
+            }
         }
         for (std::size_t i = 0; sprites && i < sprites->Size(); ++i) {
             const auto* sprite = &sprites->At(i);

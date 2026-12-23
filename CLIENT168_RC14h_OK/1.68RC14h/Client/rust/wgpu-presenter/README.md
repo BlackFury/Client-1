@@ -630,3 +630,29 @@ greater than zero, both orientations where encountered, no GPU failure
 or visual regressions, and normal shutdown. Pending CPU fallback is normal
 on content changes; a high reuse ratio is not guaranteed. Later ordered GPU
 batches and GPU-resident lighting will remove the hybrid readback entirely.
+
+
+## Resident world lighting and final composition
+
+The usual `Lancer-T5C-GPU-monde.cmd` now selects a GPU-resident lighting
+pass and composition, not the synchronous or cached NCK readback path.
+The CPU pre-light surface and the original RGB555 lightmap (or simplified
+shift/mask mode) are uploaded once per eligible logical frame. wgpu writes
+the lit world to a persistent RGBA8 texture, then composites actual
+post-light CPU changes (text, effects, HUD) over that texture and renders
+the existing GPU cursor/interface layer last. No live GPU readback occurs.
+The CPU lighting calculation and complete CPU frame are still retained
+as the compatibility reference for later CPU drawing and fallback.
+The exact pixel selection uses the full CPU final pixel versus the CPU
+lighting reference; if it changed, the CPU final pixel wins. The world
+lighting comes from the actual GPU texture where it did not change.
+Both historical light modes, linear/sRGB output, overlay priority and
+a negative control proving real GPU output are covered by headless tests.
+Nonzero camera offsets, zoom, unsupported dimensions and an older DLL
+continue to use the full CPU path. The current sprite draws before lighting
+remain CPU: the resident world target is the destination for subsequently
+migrating ordered sprite drawing without a readback. A legacy explicit
+T5C_WORLD_GPU_PATCH_LEGACY=1 opt-in can still exercise the previous hybrid
+NCK proof path; it is not part of the normal resident renderer.
+Logs: world-resident presented counts confirm actual resident frames
+submitted to the swapchain (not just staged). No network changes.

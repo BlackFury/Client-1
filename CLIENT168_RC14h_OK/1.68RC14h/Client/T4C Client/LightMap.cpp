@@ -6,6 +6,7 @@
 #include "PowerDebug.h"
 #include "Global.h"
 #include "SaveGame.h"
+#include "ResidentWorldFrame.h"
 extern CSaveGame g_SaveGame;
 
 
@@ -71,7 +72,7 @@ void LightMap::Create(LPTSTR lpszID, int w, int h)
       wBlue = bTempBuffer[(i*3)+2] >> 3;
 
       // Brightness Correction
-      //int caca = g_SaveGame.GetOptionsParam()->dwBrightness;//BLBLBL 29 mars 2009 suppr. lignes inutilisée
+      //int caca = g_SaveGame.GetOptionsParam()->dwBrightness;//BLBLBL 29 mars 2009 suppr. lignes inutilisÃ©e
       
 	  wRed = wRed + (g_SaveGame.GetOptionsParam()->dwBrightness*1);
       if (wRed > 31)
@@ -251,9 +252,16 @@ End:
 
 void LightMap::MakeLightingFX(LPBYTE lpbDest, LPBYTE lpbSource, long lDPitch, long lSPitch, int xPos, int yPos) 
 {
-   if (g_SaveGame.GetOptionsParam()->bLightHightGraph) 
+   const bool simple = g_SaveGame.GetOptionsParam()->bLightHightGraph != FALSE;
+   t5c::render::ResidentLightCapture resident(lpbSource,lpbDest,lSPitch,lDPitch,lpwLightMap,
+       g_Global.GetScreenW(),g_Global.GetScreenH(),simple,
+       xPos==0 && yPos==0 && g_Global.GetZoomStatus()==0 &&
+       g_Global.GetScreenW()==g_Global.GetDisplayW() && g_Global.GetScreenH()==g_Global.GetDisplayH() &&
+       g_Global.GetScreenWDiv2()==g_Global.GetScreenW()/2 && g_Global.GetScreenHDiv2()==g_Global.GetScreenH()/2);
+   if (simple) 
    {
       MakeLightingFX2(lpbDest, lpbSource, lDPitch, lSPitch, xPos, yPos);
+      resident.Complete();
       return;
    }
 
@@ -495,7 +503,8 @@ i_Loop:
          } 
       lpwSource += (lSPitch-g_Global.GetScreenW());
       lpwDest += (lDPitch-g_Global.GetScreenW());
-   } 
+   }
+   resident.Complete();
 }
 
 
