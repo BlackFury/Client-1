@@ -873,8 +873,9 @@ The GPU motion plan now holds up to four exact slot candidates per 16x16 cell.
 The shader verifies matching actor identity at the projected old/current
 pixels, even if animation colors changed or two vectors share a coarse cell.
 It rejects multiple valid projected actors rather than guessing intermediate
-depth. Existing color-based conservative reprojection remains for untagged
-geometry. This is not yet a full independent geometry renderer: changed
+depth. At a proven vacated actor edge it may recover the prior camera-aligned
+untagged background rather than duplicate the current silhouette. Otherwise
+existing color-based conservative reprojection remains for untagged geometry. This is not yet a full independent geometry renderer: changed
 silhouettes, unsupported/missing ownership, occlusion and crowded cells
 still fall back. The previous shadow phase guard, lighting, post-light UI,
 camera interpolation, CPU reference and server behavior are unchanged.

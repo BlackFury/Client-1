@@ -87,6 +87,32 @@ fn tagged_candidate(q:vec2<i32>,tag:u32,size:vec2<i32>) -> Candidate {
     }
     return Candidate(current.rgb,0.0);
 }
+// A current actor edge that shifted away from q can expose terrain that
+// exists only in the prior image. Require that the current exact pixel itself
+// has a matching previous actor pixel, and that its projected source and
+// prior camera-aligned underlay are both untagged. Otherwise do not invent
+// hidden scenery (e.g. animation changes or an intervening known actor).
+fn vacated_edge(q:vec2<i32>,cam:vec2<i32>,size:vec2<i32>) -> Candidate {
+    let c=textureLoad(lit_world,q,0);
+    let tag=actor_tag(c);
+    if tag==0u {return Candidate(c.rgb,2.0);}
+    let record=params.actor_vectors[tag-1u];
+    let v=record.xy;
+    if record.z==0 || all(v==cam) {return Candidate(c.rgb,2.0);}
+    let previous_actor=q-v;
+    let projected_source=q-vec2<i32>(round(vec2<f32>(v)*params.phase))+v;
+    let previous_background=q-vec2<i32>(round(vec2<f32>(cam)*params.phase));
+    if !inside(previous_actor,size) || !inside(projected_source,size) || !inside(previous_background,size) {
+        return Candidate(c.rgb,2.0);
+    }
+    if actor_tag(textureLoad(previous_world,previous_actor,0))!=tag ||
+        actor_tag(textureLoad(lit_world,projected_source,0))!=0u {
+        return Candidate(c.rgb,2.0);
+    }
+    let background=textureLoad(previous_world,previous_background,0);
+    if actor_tag(background)!=0u {return Candidate(c.rgb,2.0);}
+    return Candidate(background.rgb,0.0);
+}
 fn candidate(q: vec2<i32>, v: vec2<i32>, size: vec2<i32>) -> Candidate {
     let old = q - vec2<i32>(round(vec2<f32>(v)*params.phase));
     let now = old+v;
@@ -171,6 +197,10 @@ fn compose(in: VertexOut) -> vec3<f32> {
         }
     }
     if best.error <= 0.14 { return best.color; }
+    if list.x!=0u && list.x!=255u {
+        let revealed=vacated_edge(coord,cam,size);
+        if revealed.error==0.0 {return revealed.color;}
+    }
     // Newly exposed or changed pixels have no reliable correspondence.
     return current;
 }

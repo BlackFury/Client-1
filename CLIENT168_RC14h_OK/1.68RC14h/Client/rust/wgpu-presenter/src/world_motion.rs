@@ -420,6 +420,12 @@ mod tests {
         assert_eq!(pixel(6,4),[255,255,0,255]); // yellow actor moves independently
         assert_eq!(pixel(9,4),[255,255,0,255]);
         assert_eq!(pixel(5,4),[20,20,20,255]);
+        // The current-frame leading edge is no longer duplicated: the
+        // previously visible terrain under the vacated edge is recovered.
+        assert_eq!(pixel(10,4),[20,20,20,255]);
+        assert_eq!(pixel(11,4),[20,20,20,255]);
+        assert_eq!(pixel(10,12),[20,20,20,255]);
+        assert_eq!(pixel(11,12),[20,20,20,255]);
         assert_eq!(pixel(15,12),[0,255,0,255]); // green actor moves the other way
         assert_eq!(pixel(12,12),[0,255,0,255]);
         assert_eq!(pixel(16,12),[20,20,20,255]);
