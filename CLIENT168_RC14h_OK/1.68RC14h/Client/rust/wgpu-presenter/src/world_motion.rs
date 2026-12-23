@@ -143,7 +143,7 @@ impl MotionRenderer {
         entries.push(wgpu::BindGroupLayoutEntry {binding:5,visibility:wgpu::ShaderStages::FRAGMENT,
             ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,
                 min_binding_size:wgpu::BufferSize::new(PARAM_BYTES as u64)},count:None});
-        for binding in [6,10] {
+        for binding in [6,10,11] {
             entries.push(wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
                 ty:wgpu::BindingType::Texture {sample_type:wgpu::TextureSampleType::Uint,
                     view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None});
@@ -203,16 +203,18 @@ impl MotionRenderer {
         let mut entries:Vec<_>=views.iter().enumerate().map(|(i,v)|wgpu::BindGroupEntry {
             binding:i as u32,resource:wgpu::BindingResource::TextureView(v)}).collect();
         entries.push(wgpu::BindGroupEntry {binding:5,resource:self.params.as_entire_binding()});
-        let g=geometry.unwrap_or(ActorGeometry {owners:&self.empty_geometry_tex,light:&self.empty_geometry_tex,
+        let g=geometry.unwrap_or(ActorGeometry {owners:&self.empty_geometry_tex,light:&self.empty_geometry_tex,source:&self.empty_geometry_tex,
             draws:&self.empty_geometry_storage,pixels:&self.empty_geometry_storage,params:&self.empty_geometry_params});
         let owner_view=g.owners.create_view(&Default::default());
         let light_view=g.light.create_view(&Default::default());
+        let source_view=g.source.create_view(&Default::default());
         entries.extend([
             wgpu::BindGroupEntry {binding:6,resource:wgpu::BindingResource::TextureView(&owner_view)},
             wgpu::BindGroupEntry {binding:7,resource:g.draws.as_entire_binding()},
             wgpu::BindGroupEntry {binding:8,resource:g.pixels.as_entire_binding()},
             wgpu::BindGroupEntry {binding:9,resource:g.params.as_entire_binding()},
-            wgpu::BindGroupEntry {binding:10,resource:wgpu::BindingResource::TextureView(&light_view)}
+            wgpu::BindGroupEntry {binding:10,resource:wgpu::BindingResource::TextureView(&light_view)},
+            wgpu::BindGroupEntry {binding:11,resource:wgpu::BindingResource::TextureView(&source_view)}
         ]);
         self.bind=Some(device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("motion composition"),layout:&self.layout,entries:&entries}));
         let mut vector_bytes=[0u8;MAX_ACTORS*16];
@@ -563,5 +565,99 @@ mod tests {
         assert_eq!(pixel(7,1),[255,0,255,255]);
         drop(data);buffer.unmap();
         eprintln!("GPU independent geometry: original RAW/NCK masks, expanded silhouette, opposite actor motion, terrain restoration and overlay PASS ({:?})",adapter.get_info().backend);
+    }
+    #[test]
+    fn headless_separate_current_backdrop_and_independent_shadow() {
+        use super::super::world_resident::{ResidentWorld,SpriteInput,SpriteDraw,LightDesc,RAW,NCK};
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("independent geometry GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("independent actor test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let dims=[64,16];let format=wgpu::TextureFormat::Rgba8Unorm;
+        let final_frame=tex(&device,dims,wgpu::TextureFormat::R16Uint);
+        let desc=LightDesc {width:dims[0],height:dims[1],mode:1,mask:65535,step:0};
+        let words=|v:&[u16]|v.iter().flat_map(|p|p.to_le_bytes()).collect::<Vec<u8>>();
+        let bg=0x4208u16;
+        let mut resident=ResidentWorld::new(&device,format).unwrap();
+        let mut motion=MotionRenderer::new(&device,format).unwrap();
+        motion.geometry_enabled=true;
+        let keys=[ActorKey{id:1,kind:1},ActorKey{id:2,kind:1}];
+        let stage=|r:&mut ResidentWorld,second:bool| {
+            let (rx,rw,nx,raw_color,nck_color) = if second {
+                (8u32,4u32,10u32,0xffe0u16,[8u8,0x42,0,128])
+            } else {(4,4,14,0xf800,[0x1f,0,0,128])};
+            let mut owners=vec![64u8;64*16];
+            let mut source=vec![if second {bg} else {0x001f};64*16];
+            let mut reference=source.clone();
+            for x in rx..rx+rw {let i=(4*64+x) as usize;owners[i]=65;reference[i]=raw_color;}
+            for x in nx..nx+4 {let i=(12*64+x) as usize;owners[i]=66; /* shadow gap: unchanged CPU reference, full alpha on GPU */}
+            let mut pixels=words(&vec![raw_color;rw as usize]);
+            let nck_offset=(pixels.len()/4) as u32;
+            for _ in 0..4 {pixels.extend_from_slice(&nck_color);}
+            let draws=[
+                SpriteDraw {offset_words:0,x:rx,y:4,width:rw,height:1,format:RAW,..Default::default()},
+                SpriteDraw {offset_words:nck_offset,x:nx,y:12,width:4,height:1,format:NCK,..Default::default()}
+            ];
+            if second {let i=12*64+15;owners[i]=255;source[i]=0xf800;reference[i]=0xf800;}
+            let mut final_words=reference.clone();
+            final_words[64+7]=0xf81f;
+            queue.write_texture(image(&final_frame),&words(&final_words),wgpu::ImageDataLayout {
+                offset:0,bytes_per_row:Some(128),rows_per_image:Some(16)},extent(dims));
+            r.stage_with_sprites(&device,&queue,desc,&words(&source),&[0,0],&words(&reference),&final_frame,
+                Some(&SpriteInput {owners:&owners,draws:&draws,pixels:&pixels,owned:rw+4})).unwrap();
+        };
+        stage(&mut resident,false);
+        let mut prev=s(0,[0,0],vec![a(1,5,4),a(2,15,12)]);prev.dims=dims;
+        let mut enc=device.create_command_encoder(&Default::default());
+        let (lit,reference,epoch)=resident.motion_input().unwrap();
+        let (active,tags)=motion.prepare(&device,&queue,&mut enc,prev,lit,reference,&final_frame,epoch,&keys,resident.actor_geometry());
+        assert!(!active);resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&mut enc));
+        queue.submit(Some(enc.finish()));
+        stage(&mut resident,true);
+        let mut next=s(1,[0,0],vec![a(1,9,4),a(2,11,12)]);next.dims=dims;
+        let mut enc=device.create_command_encoder(&Default::default());
+        let (lit,reference,epoch)=resident.motion_input().unwrap();
+        let (active,tags)=motion.prepare(&device,&queue,&mut enc,next,lit,reference,&final_frame,epoch,&keys,resident.actor_geometry());
+        assert!(active);assert!(motion.active.as_ref().unwrap().geometry);
+        resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&mut enc));
+        let target=device.create_texture(&wgpu::TextureDescriptor {label:Some("independent actor test output"),size:extent(dims),
+            mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,
+            usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]});
+        let view=target.create_view(&Default::default());
+        let buffer=device.create_buffer(&wgpu::BufferDescriptor {label:Some("TEST ONLY independent actor readback"),
+            size:64*16*4,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
+        {
+            let at=[Some(wgpu::RenderPassColorAttachment {view:&view,resolve_target:None,
+                ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
+            let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor {label:Some("independent actor midpoint"),color_attachments:&at,
+                depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+            assert!(motion.draw(&mut pass));
+        }
+        enc.copy_texture_to_buffer(image(&target),wgpu::ImageCopyBuffer {buffer:&buffer,
+            layout:wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(256),rows_per_image:Some(16)}},extent(dims));
+        queue.submit(Some(enc.finish()));
+        let slice=buffer.slice(..);let (tx,rx)=std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read,move |v|{let _=tx.send(v);});device.poll(wgpu::Maintain::Wait);
+        rx.recv().unwrap().unwrap();
+        let data=slice.get_mapped_range();
+        let pixel=|x:usize,y:usize|->[u8;4] {data[(y*64+x)*4..(y*64+x+1)*4].try_into().unwrap()};
+        // A newly changed backdrop is read directly from the separated
+        // source, not blue history. The displaced actor reveals that backdrop.
+        assert_eq!(pixel(6,4),[255,255,0,255]);
+        assert_eq!(pixel(9,4),[255,255,0,255]);
+        assert_eq!(pixel(10,4),pixel(0,4));
+        assert_eq!(pixel(11,4),pixel(0,4));
+        let base=pixel(0,12);
+        let half=pixel(12,12);
+        for c in 0..3 {assert!((i32::from(half[c])*2-i32::from(base[c])).abs()<=1);}
+        assert_eq!(pixel(14,12),half); // projected independent shadow
+        assert_eq!(pixel(10,12),base);assert_eq!(pixel(11,12),base); // no duplicate old shadow
+        assert_eq!(pixel(15,12),[255,0,0,255]); // explicit CPU occluder
+        assert_eq!(pixel(7,1),[255,0,255,255]); // fixed overlay
+        drop(data);buffer.unmap();
+        eprintln!("GPU scene layers: exact new backdrop, independent alpha shadow, vacated edge, CPU conflict and overlay PASS ({:?})",adapter.get_info().backend);
     }
 }

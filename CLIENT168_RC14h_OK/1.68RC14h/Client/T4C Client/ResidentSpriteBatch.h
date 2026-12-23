@@ -20,12 +20,16 @@ class ResidentSpriteBatch {
 public:
     enum : unsigned { Nck=0, Raw=1, MaxPerKind=16, MaxDraws=32, MaxAttempts=24,
                       MaxSide=2048, MaxSprite=512, MaxNckBytes=4*1024*1024,
-                      MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255, ShadowGap=128, ShadowPainted=129 };
+                      MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255, CleanLayer=64, DrawMask=63, ShadowGap=128, ShadowPainted=129 };
     void Reset(unsigned w=0,unsigned h=0) {
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
+        backdrop.clear();backdropStart_=0;for(auto& u:underlays_) u.clear();
+        layerActors=layerShadows=0;
         sealed_=false;nckFused=nckFallback=shadowDraws=shadowOwned=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
     }
+    bool BackdropReady() const {return width_ && height_ && backdrop.size()==static_cast<std::size_t>(width_)*height_*2;}
+    void MarkBackdrop() {backdropStart_=draws.size();}
     bool BeginAttempt() {
         if (!CanCapture() || normal+mirror>=MaxPerKind || attempts>=MaxAttempts || nckBytes>=MaxNckBytes) return false;
         ++attempts;return true;
@@ -34,21 +38,21 @@ public:
         if (!CanCapture() || raw>=MaxPerKind || rawAttempts>=MaxAttempts || rawBytes>=MaxRawBytes) return false;
         ++rawAttempts;return true;
     }
-    bool Append(const unsigned char* mask,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,bool mirrored,SpriteActorKey actor={}) {
+    bool Append(const unsigned char* mask,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,bool mirrored,SpriteActorKey actor={},const unsigned char* underlay=nullptr,size_t underlayLen=0) {
         if (!ValidRect(mask,x,y,w,h) || normal+mirror>=MaxPerKind ||
             len!=static_cast<std::size_t>(w)*h*4 || len>MaxNckBytes-nckBytes) return false;
-        if (!AppendBytes(mask,len,len,x,y,w,h,Nck,0,0,0,actor)) return false;
+        if (!AppendBytes(mask,len,len,x,y,w,h,Nck,0,0,0,actor,underlay,underlayLen)) return false;
         nckBytes+=static_cast<unsigned>(len);
         if (mirrored) ++mirror;else ++normal;
         return true;
     }
     bool AppendRaw(const unsigned char* packed,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,
-                   bool keyed,unsigned low,unsigned high,SpriteActorKey actor={}) {
+                   bool keyed,unsigned low,unsigned high,SpriteActorKey actor={},const unsigned char* underlay=nullptr,size_t underlayLen=0) {
         if (!ValidRect(packed,x,y,w,h) || raw>=MaxPerKind ||
             len!=static_cast<std::size_t>(w)*h*2 || (keyed && low>high)) return false;
         const auto padded=(len+3)&~static_cast<std::size_t>(3);
         if (padded>MaxRawBytes-rawBytes ||
-            !AppendBytes(packed,len,padded,x,y,w,h,Raw,keyed?1u:0u,keyed?low:0u,keyed?high:0u,actor)) return false;
+            !AppendBytes(packed,len,padded,x,y,w,h,Raw,keyed?1u:0u,keyed?low:0u,keyed?high:0u,actor,underlay,underlayLen)) return false;
         rawBytes+=static_cast<unsigned>(padded);++raw;if(keyed) ++rawKeyed;
         return true;
     }
@@ -60,7 +64,7 @@ public:
     // Only the copied prelight upload is cleared; the live CPU surface, its
     // lighting reference, and the complete final fallback remain untouched.
     bool Prepare(std::vector<unsigned char>& source,unsigned w,unsigned h) {
-        sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=shadowOwned=0;owners.clear();
+        sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=shadowOwned=layerActors=layerShadows=0;owners.clear();
         if (draws.empty() || w!=width_ || h!=height_ ||
             source.size()!=static_cast<std::size_t>(w)*h*2) return false;
         try { owners.assign(static_cast<std::size_t>(w)*h,0); }
@@ -92,7 +96,23 @@ public:
                     // If the latest visible write is a modern shadow, recover
                     // its true underlay through earlier captured shadow runs.
                     // An opaque write or mismatching CPU value stops the chain.
-                    const unsigned id=owners[at];
+                    const unsigned encoded=owners[at];
+                    const unsigned id=encoded==Conflict?Conflict:(encoded&DrawMask);
+                    // Any overlapping recorded write after the clean backdrop
+                    // makes a single-layer translation ambiguous. Keep the
+                    // existing ordered reconstruction; do not reveal it.
+                    if (encoded!=Conflict && (encoded&CleanLayer) && j>backdropStart_) {
+                        const auto& last=draws[id-1];
+                        bool lastShadow=false;
+                        if(last.format==Nck) {
+                            const auto i2=static_cast<size_t>(d.y+y-last.y)*last.width+d.x+x-last.x;
+                            const auto coverage=pixels[4*(static_cast<size_t>(last.offsetWords)+i2)+3];
+                            lastShadow=coverage==ShadowGap || coverage==ShadowPainted;
+                        }
+                        if(lastShadow) --layerShadows;else --layerActors;
+                        owners[at]=static_cast<unsigned char>(id);
+                        source[at*2]=source[at*2+1]=0;
+                    }
                     if (id!=Conflict && draws[id-1].format==Nck) {
                         const auto& last=draws[id-1];
                         auto* q=pixels.data()+4*(static_cast<std::size_t>(last.offsetWords)+
@@ -109,19 +129,44 @@ public:
                 if (actual!=expected) {owners[at]=Conflict;++conflicts;continue;}
                 owners[at]=static_cast<unsigned char>(j);
                 source[at*2]=source[at*2+1]=0;
+                // Separate the actual pre-object backdrop only where the
+                // immediate before-draw sample agrees byte-for-byte. The
+                // clean flag is cleared for later-discovered overlaps.
+                if (BackdropReady() && j>backdropStart_ && drawActors[j-1].id) {
+                    const auto& before=underlays_[j-1];
+                    const auto* u=shadow?shadow:(before.size()==static_cast<size_t>(d.width)*d.height*2?before.data()+i*2:nullptr);
+                    if (u && u[0]==backdrop[at*2] && u[1]==backdrop[at*2+1]) {
+                        owners[at]|=CleanLayer;source[at*2]=u[0];source[at*2+1]=u[1];
+                        if(shadow) ++layerShadows;else ++layerActors;
+                    }
+                }
                 ++owned;
                 if(d.format==Raw) ++rawOwned;else {++nckOwned;if(shadow) ++shadowOwned;}
             }
         }
         if (!owned) {owners.clear();return false;}
+        // Mark only independently needed nearby empty pixels as confirmed
+        // backdrop. No full-frame scan or extra texture upload. The 18 px
+        // margin covers bounded actor/camera displacement.
+        if (BackdropReady()) for (size_t j=backdropStart_;j<draws.size();++j) {
+            if (!drawActors[j].id) continue;
+            const auto& d=draws[j];
+            const unsigned l=d.x>18?d.x-18:0,t=d.y>18?d.y-18:0;
+            const unsigned r=d.x+d.width+18<w?d.x+d.width+18:w,b=d.y+d.height+18<h?d.y+d.height+18:h;
+            for(unsigned y=t;y<b;++y) for(unsigned x=l;x<r;++x) {
+                const auto at=static_cast<size_t>(y)*w+x;
+                if(!owners[at] && source[at*2]==backdrop[at*2] && source[at*2+1]==backdrop[at*2+1])
+                    owners[at]=CleanLayer; // zero draw index: confirmed bare backdrop
+            }
+        }
         return true;
     }
     std::vector<ResidentSpriteDraw> draws;
     std::array<SpriteActorKey,MaxDraws> drawActors={};
-    std::vector<unsigned char> pixels,owners;
+    std::vector<unsigned char> pixels,owners,backdrop;
     unsigned attempts=0,normal=0,mirror=0,rawAttempts=0,raw=0,rawKeyed=0,rawBytes=0,nckBytes=0,
         owned=0,nckOwned=0,rawOwned=0,conflicts=0,overlaps=0;
-    unsigned nckFused=0,nckFallback=0,shadowDraws=0,shadowOwned=0;
+    unsigned nckFused=0,nckFallback=0,shadowDraws=0,shadowOwned=0,layerActors=0,layerShadows=0;
     unsigned long long decodeUs=0,rawCopyUs=0,prepareUs=0,fusedUs=0,fallbackUs=0;
 private:
     bool CanCapture() const {
@@ -133,7 +178,7 @@ private:
             x<=width_ && y<=height_ && w<=width_-x && h<=height_-y;
     }
     bool AppendBytes(const unsigned char* data,std::size_t len,std::size_t padded,
-                     unsigned x,unsigned y,unsigned w,unsigned h,unsigned format,unsigned keyed,unsigned low,unsigned high,SpriteActorKey actor) {
+                     unsigned x,unsigned y,unsigned w,unsigned h,unsigned format,unsigned keyed,unsigned low,unsigned high,SpriteActorKey actor,const unsigned char* underlay,size_t underlayLen) {
         const auto old=pixels.size();
         if (padded>MaxBytes-old) return false;
         try {
@@ -145,8 +190,14 @@ private:
             pixels.resize(old);
             return false;
         }
+        auto& u=underlays_[draws.size()-1];u.clear();
+        if (underlay && underlayLen==static_cast<size_t>(w)*h*2) {
+            try {u.assign(underlay,underlay+underlayLen);} catch (...) {u.clear();}
+        }
         return true;
     }
+    std::size_t backdropStart_=0;
+    std::array<std::vector<unsigned char>,MaxDraws> underlays_;
     unsigned width_=0,height_=0;
     bool sealed_=false;
 };

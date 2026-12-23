@@ -10,6 +10,7 @@ const OVERLAP: u32 = 8;
 // Capture-only flag: caller guarantees the pre-light surface is initialized.
 // Not accepted by the standalone historical renderer or independent mask ABI.
 const CAPTURE_ALPHA_SHADOW: u32 = 0x100;
+const CAPTURE_UNDERLAY: u32 = 0x200;
 const SHADOW_UNPAINTED: u8 = 128;
 const SHADOW_PAINTED: u8 = 129;
 
@@ -394,6 +395,8 @@ fn clipped_mask_rect(p:&NckDrawParams,width:usize,height:usize)->Option<NckGpuSp
 /// Destination may be uninitialized unless CAPTURE_ALPHA_SHADOW is set:
 /// that capture-only flag requires an initialized destination, and reads only
 /// the visible shadow-run pixels. The CPU checker stays byte-for-byte intact.
+/// CAPTURE_UNDERLAY also requires initialized destination, and appends the
+/// compact exact original RGB565 rectangle after the RGBA mask (6 bytes/pixel).
 /// A visible shadow-only gap may produce capture status 2 even if CPU made no write.
 /// The independent mask ABI remains opaque-only.
 #[no_mangle]
@@ -408,21 +411,23 @@ pub unsafe extern "C" fn t5c_nck_draw_capture_rgb16(
     unsafe {*meta=NckGpuSprite::default()};
     if data_len==0 || data_len>1024*1024 || dest_len>isize::MAX as usize ||
         palette_len!=PALETTE_SIZE || width==0 || height==0 || width>8192 || height>8192 ||
-        pitch<width*2 || pitch>32768 || output_len>512*512*4 ||
+        pitch<width*2 || pitch>32768 || output_len>512*512*6 ||
         image_len(width,height,pitch,2).map_or(true,|n|n>dest_len) {return -1;}
     let mut p=unsafe {*params};
     let modern=p.flags&CAPTURE_ALPHA_SHADOW!=0;
-    p.flags&=!CAPTURE_ALPHA_SHADOW;
+    let underlay=p.flags&CAPTURE_UNDERLAY!=0;
+    if !underlay && output_len>512*512*4 {return -1;}
+    p.flags&=!(CAPTURE_ALPHA_SHADOW|CAPTURE_UNDERLAY);
     if p.flags&!MIRROR!=0 || p.sprite_height>512 || p.down!=[3,2,3] || p.up!=[11,5,0] {return -1;}
     let data=unsafe {slice::from_raw_parts(data,data_len)};
     let palette=unsafe {slice::from_raw_parts(palette,palette_len)};
     let layout=NckSurfaceLayout{width:width as u32,height:height as u32,pitch:pitch as u32,base_mod4:(dest as usize&3) as u32};
     let rect=match clipped_mask_rect(&p,width,height) {
         Some(r)=>r,
-        None if modern=>{
+        None if modern || underlay=>{
             // A broad clip can exceed scratch limits despite a small actual
             // sprite. Scan only the original run bounds, with no CPU reads.
-            let mut bounds=MaskTarget::new(layout,None);bounds.full_shadows=true;
+            let mut bounds=MaskTarget::new(layout,None);bounds.full_shadows=modern;
             match draw(data,palette,&mut bounds,&p) {
                 Some(true)=>{},Some(false)=>return 1,None=>return -1,
             }
@@ -434,7 +439,17 @@ pub unsafe extern "C" fn t5c_nck_draw_capture_rgb16(
         None=>return -1,
     };
     let count=(rect.width*rect.height*4) as usize;
-    if count>output_len {return -1;}
+    let total=count+if underlay {count/2} else {0};
+    if total>output_len {return -1;}
+    // Caller guarantees complete initialized prelight pixels only with this
+    // flag. Copy exact bounded original rows before any CPU sprite write.
+    if underlay {
+        for y in 0..rect.height as usize {
+            let from=(rect.y as usize+y)*pitch+rect.x as usize*2;
+            let to=count+y*rect.width as usize*2;
+            unsafe {std::ptr::copy_nonoverlapping(dest.add(from),output.add(to),rect.width as usize*2);}
+        }
+    }
     let bytes=unsafe {slice::from_raw_parts_mut(dest.cast::<MaybeUninit<u8>>(),dest_len)};
     let mask_bytes=unsafe {slice::from_raw_parts_mut(output,count)};
     mask_bytes.fill(0);
@@ -458,6 +473,17 @@ pub unsafe extern "C" fn t5c_nck_draw_capture_rgb16(
             bytes.copy_within(from..from+row,yy as usize*row);
         }
         unsafe {*meta=r};
+    }
+    if underlay {
+        // The mask borrow ended above; compact the original matching RGB565
+        // rectangle into the tail immediately after the compact RGBA mask.
+        let out=unsafe {slice::from_raw_parts_mut(output,total)};
+        let base=(r.width*r.height*4) as usize;
+        let row=(r.width*2) as usize;
+        for yy in 0..r.height {
+            let from=count+(((r.y-rect.y+yy)*rect.width+r.x-rect.x)*2) as usize;
+            out.copy_within(from..from+row,base+yy as usize*row);
+        }
     }
     2
 }
@@ -731,6 +757,50 @@ mod tests {
             for y in 0..meta.height {for x in 0..meta.width {
                 let i=((y*meta.width+x)*4) as usize;
                 let at=offset+(meta.y+y) as usize*pitch+(meta.x+x) as usize*2;
+                match mask[i+3] {
+                    SHADOW_UNPAINTED | SHADOW_PAINTED=>{
+                        covered+=1;
+                        assert_eq!(&mask[i..i+2],&original[at..at+2]);
+                        if mask[i+3]==SHADOW_PAINTED {assert_eq!(&dst[at..at+2],&[0,0]);}
+                        else {assert_eq!(&dst[at..at+2],&original[at..at+2]);}
+                    },
+                    255=>{opaque+=1;assert_eq!(&mask[i..i+3],&[0,0,0]);},
+                    0=>{},
+                    other=>panic!("unexpected coverage {other}"),
+                }
+            }}
+            assert_eq!(covered,meta.shadow_writes);
+            assert!(covered>=4);assert!(opaque<=1);
+        }}}
+    }
+    #[test]
+    fn fused_layer_underlay_preserves_exact_original_pitched_rectangle() {
+        // Four shadow pixels, a true black opaque write, and a second shadow
+        // row. Include the broad-clip fallback, clipping and pitched surfaces.
+        let data=[0,0,0,4,1,1, 4,0,0,1,0,0,2, 0,0,0,4,1,0];
+        let mut pal=palette();pal[..3].fill(0);
+        let mut mask=vec![0;512*512*6];
+        for width in [9usize,640] {for offset in [0,2] {for x in [-2,1,7] {
+            let pitch=width*2+2;
+            let mut p=params();p.anchor_x=x;p.clip_end=width as i32;
+            let mut dst=vec![0;pitch*2+4];
+            for i in 0..pitch {dst[i*2..i*2+2].copy_from_slice(&((i as u16).wrapping_mul(17)|0x4000).to_le_bytes());}
+            let original=dst.clone();
+            let legacy=abi(&data,&pal,&mut dst[offset..],width,2,pitch,&p);
+            let expected=dst.clone();dst.copy_from_slice(&original);
+            let mut meta=NckGpuSprite::default();
+            p.flags=CAPTURE_ALPHA_SHADOW|CAPTURE_UNDERLAY;
+            let status=unsafe {t5c_nck_draw_capture_rgb16(data.as_ptr(),data.len(),pal.as_ptr(),pal.len(),
+                dst[offset..].as_mut_ptr(),dst.len()-offset,width,2,pitch,&p,mask.as_mut_ptr(),mask.len(),&mut meta)};
+            assert_eq!(legacy,2);assert_eq!(status,2);
+            assert_eq!(dst,expected,"CPU fallback parity width={width}, x={x}, offset={offset}");
+            let mut covered=0;let mut opaque=0;
+            for y in 0..meta.height {for x in 0..meta.width {
+                let i=((y*meta.width+x)*4) as usize;
+                let at=offset+(meta.y+y) as usize*pitch+(meta.x+x) as usize*2;
+                let under=(meta.width*meta.height*4) as usize+((y*meta.width+x)*2) as usize;
+                assert_eq!(&mask[under..under+2],&original[at..at+2],"compacted underlay");
+
                 match mask[i+3] {
                     SHADOW_UNPAINTED | SHADOW_PAINTED=>{
                         covered+=1;

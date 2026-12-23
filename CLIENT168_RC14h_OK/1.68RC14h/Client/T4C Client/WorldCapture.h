@@ -80,7 +80,18 @@ public:
     }
     FrameScope(const FrameScope&)=delete;
     FrameScope& operator=(const FrameScope&)=delete;
-    void Enter(Phase phase) { if(handle_) t5c_world_capture_phase(handle_,phase); }
+    void Enter(Phase phase) {
+        if(handle_) t5c_world_capture_phase(handle_,phase);
+        // The entire pre-object surface was initialized by the terrain blit.
+        // Capture after water/animation/selection, before shadow/object draws.
+        static const bool layers=!t5c::render::EnvEquals("T5C_WORLD_GPU_LAYERS","0");
+        if (phase==Shadow && layers && resident_ && motion_ && initializedWidth_>=probeWidth_ && initializedHeight_>=probeHeight_) {
+            auto& batch=t5c::render::ResidentFrame().sprites;
+            const RECT rect={0,0,static_cast<LONG>(probeWidth_),static_cast<LONG>(probeHeight_)};
+            if(CopyRegion(preLight_,rect,batch.backdrop,BatchCapture::MaxSide)) batch.MarkBackdrop();
+            else batch.backdrop.clear();
+        }
+    }
     void TerrainInitialized(HRESULT result,const RECT& rect) {
         if (resident_ && result==DD_OK && rect.left==0 && rect.top==0 &&
             rect.right>0 && rect.bottom>0) {
@@ -168,18 +179,22 @@ public:
                 static_cast<long long>(sourceRect.bottom)-sourceRect.top==h && batch.BeginRawAttempt()) {
                 // Capture only the clipped original packed source, not a crop
                 // of the destination. Never hold a source lock during the blit.
-                static thread_local std::vector<unsigned char> packed;
+                static thread_local std::vector<unsigned char> packed,before;
+                const auto actor=CurrentActor();
                 DDCOLORKEY key={};
                 const auto start=std::chrono::steady_clock::now();
                 const bool captured=(!keyed || source->GetColorKey(DDCKEY_SRCBLT,&key)==DD_OK) &&
                     CopyRegion(source,sourceRect,packed,BatchCapture::MaxSprite);
+                const bool underlay=captured && actor.id && batch.BackdropReady() &&
+                    CopyRegion(target,destination,before,BatchCapture::MaxSprite);
                 const auto capturedAt=std::chrono::steady_clock::now();
                 const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
                 const auto appendAt=std::chrono::steady_clock::now();
                 if (captured && result==DD_OK)
                     batch.AppendRaw(packed.data(),packed.size(),static_cast<unsigned>(destination.left),
                         static_cast<unsigned>(destination.top),static_cast<unsigned>(w),static_cast<unsigned>(h),
-                        keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,CurrentActor());
+                        keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,actor,
+                        underlay?before.data():nullptr,underlay?before.size():0);
                 batch.rawCopyUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                     (capturedAt-start)+(std::chrono::steady_clock::now()-appendAt)).count());
                 return result; // exactly one CPU reference draw, even on capture failure
@@ -238,14 +253,17 @@ public:
                 static const bool fusedEnabled=!t5c::render::EnvEquals("T5C_WORLD_GPU_NCK_FUSED","0");
                 static thread_local std::vector<unsigned char> mask;
                 t5c::render::NckFusedCapture capture;
+                const auto actor=CurrentActor();
+                capture.wantUnderlay=actor.id && batch.BackdropReady();
                 static const bool alphaShadows=!t5c::render::EnvEquals("T5C_WORLD_GPU_SHADOWS","0");
-                if (alphaShadows) {
+                capture.wantAlphaShadows=alphaShadows;
+                if (alphaShadows || capture.wantUnderlay) {
                     capture.initializedWidth=current->initializedWidth_;
                     capture.initializedHeight=current->initializedHeight_;
                 }
                 if (fusedEnabled) {
                     try {
-                        mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*4);
+                        mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*(capture.wantUnderlay?6:4));
                         capture.output=mask.data();capture.capacity=mask.size();
                     } catch (...) {} // normal renderer remains available
                 }
@@ -263,7 +281,9 @@ public:
                         const auto& meta=capture.meta;
                         if (capture.status==2 && (!meta.shadowWrites || capture.alphaShadows) && meta.width && meta.height) {
                             if (batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
-                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0,CurrentActor()) && meta.shadowWrites) {
+                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0,actor,
+                                capture.underlay?mask.data()+static_cast<size_t>(meta.width)*meta.height*4:nullptr,
+                                capture.underlay?static_cast<size_t>(meta.width)*meta.height*2:0) && meta.shadowWrites) {
                                 ++batch.shadowDraws;
                                 static thread_local bool reportedAlpha=false;
                                 if (!reportedAlpha) {

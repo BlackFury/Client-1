@@ -12,6 +12,8 @@ pub const MAX_SPRITE_BYTES:usize=5*1024*1024;
 pub const NCK:u32=0;
 pub const RAW:u32=1;
 const CPU_CONFLICT:u8=255;
+const CLEAN_LAYER:u8=64;
+const DRAW_MASK:u8=63;
 #[repr(C)]
 #[derive(Clone,Copy,Debug)]
 pub struct LegacySpriteDraw {pub offset_words:u32,pub x:u32,pub y:u32,pub width:u32,pub height:u32}
@@ -53,8 +55,13 @@ impl SpriteInput<'_> {
         // One pass over ownership: zero and explicit CPU conflicts are never
         // holes. Count actual visible GPU pixels separately by sprite format.
         let mut counts=[0u32;MAX_SPRITES+1];
-        for &id in self.owners {
-            if id==0 || id==CPU_CONFLICT {continue;}
+        for &encoded in self.owners {
+            if encoded==CPU_CONFLICT {continue;}
+            // High bit pattern 01 carries exact independent backdrop;
+            // other patterns are invalid, preserving the bounded ABI.
+            if encoded&!(CLEAN_LAYER|DRAW_MASK)!=0 {return None;}
+            let id=encoded&DRAW_MASK;
+            if id==0 {continue;}
             if id as usize>self.draws.len() {return None;}
             counts[id as usize]+=1;
         }
@@ -85,7 +92,7 @@ impl LightDesc {
 // a second upload. They remain resident across the retained refresh interval.
 #[derive(Clone,Copy)]
 pub(crate) struct ActorGeometry<'a> {
-    pub owners:&'a wgpu::Texture,pub light:&'a wgpu::Texture,
+    pub owners:&'a wgpu::Texture,pub light:&'a wgpu::Texture,pub source:&'a wgpu::Texture,
     pub draws:&'a wgpu::Buffer,pub pixels:&'a wgpu::Buffer,pub params:&'a wgpu::Buffer,
 }
 struct Targets {
@@ -224,7 +231,7 @@ impl ResidentWorld {
         let t=self.targets.as_ref()?;
         self.compose_bind.as_ref()?;
         if self.draw_count==0 {return None;}
-        Some(ActorGeometry {owners:&t.owners,light:&t.light,
+        Some(ActorGeometry {owners:&t.owners,light:&t.light,source:&t.source,
             draws:&self.sprite_draws,pixels:&self.sprite_pixels,params:&self.params})
     }
     pub fn motion_input(&self)->Option<(&wgpu::Texture,&wgpu::Texture,u64)> {
@@ -350,6 +357,9 @@ mod tests {
         let d=[SpriteDraw {offset_words:0,x:0,y:0,width:2,height:1,..Default::default()}];
         let valid=SpriteInput {owners:&[1,0,0,0],draws:&d,pixels:&[0;8],owned:1};
         assert!(valid.stats([2,2]).is_some());
+        assert!(SpriteInput {owners:&[65,64,255,0],..valid}.stats([2,2]).is_some());
+        assert!(!SpriteInput {owners:&[129,64,0,0],..valid}.stats([2,2]).is_some());
+        assert!(!SpriteInput {owners:&[66,64,0,0],..valid}.stats([2,2]).is_some());
         assert!(!SpriteInput {owners:&[2,0,0,0],..valid}.stats([2,2]).is_some());
         assert!(!SpriteInput {owned:2,..valid}.stats([2,2]).is_some());
         assert!(!SpriteInput {pixels:&[0;4],..valid}.stats([2,2]).is_some());

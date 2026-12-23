@@ -13,7 +13,7 @@ struct NckFusedCapture {
     NckGpuSprite meta={};
     int status=-1;
     unsigned initializedWidth=0,initializedHeight=0;
-    bool alphaShadows=false;
+    bool alphaShadows=false,wantAlphaShadows=true,wantUnderlay=false,underlay=false;
 };
 
 // The native surface owns the memory. All packed-run parsing,
@@ -42,13 +42,17 @@ inline HRESULT DrawLockedNckRgb16(LPDIRECTDRAWSURFACE surface,
         if (layout) *layout={desc.dwWidth,desc.dwHeight,static_cast<uint32_t>(desc.lPitch),static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dest)&3)};
         if (capture && capture->output) {
             auto captureParams=params;
-            capture->alphaShadows=!(params.flags&NckMirror) &&
-                desc.dwWidth<=capture->initializedWidth && desc.dwHeight<=capture->initializedHeight &&
+            const bool initialized=desc.dwWidth<=capture->initializedWidth && desc.dwHeight<=capture->initializedHeight &&
                 desc.dwWidth && desc.dwHeight;
+            capture->alphaShadows=capture->wantAlphaShadows && !(params.flags&NckMirror) && initialized;
+            capture->underlay=capture->wantUnderlay && initialized;
             if (capture->alphaShadows) captureParams.flags|=NckCaptureAlphaShadow;
+            if (capture->underlay) captureParams.flags|=NckCaptureUnderlay;
+            // Keep the old 4-byte mask contract when no initialized underlay.
+            const auto capacity=capture->underlay?capture->capacity:(capture->capacity<512u*512u*4u?capture->capacity:512u*512u*4u);
             capture->status=t5c_nck_draw_capture_rgb16(data,dataLen,palette,256*3,dest,span,
                 desc.dwWidth,desc.dwHeight,desc.lPitch,&captureParams,
-                capture->output,capture->capacity,&capture->meta);
+                capture->output,capacity,&capture->meta);
         }
         // -1 guarantees the combined path made no writes. Never replay a
         // successful/no-op or malformed (potentially partially written) draw.

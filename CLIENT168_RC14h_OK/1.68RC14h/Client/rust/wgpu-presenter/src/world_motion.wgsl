@@ -40,6 +40,32 @@ struct GeoLight {
 @group(0) @binding(8) var<storage,read> geo_pixels:array<u32>;
 @group(0) @binding(9) var<uniform> geo_light:GeoLight;
 @group(0) @binding(10) var geo_lightmap:texture_2d<u32>;
+@group(0) @binding(11) var geo_source:texture_2d<u32>;
+fn geo_owner(pos:vec2<i32>)->u32 {
+    let v=textureLoad(geo_owners,pos,0).r;
+    return select(v&63u,255u,v==255u);
+}
+fn clean_layer(pos:vec2<i32>)->bool {
+    let v=textureLoad(geo_owners,pos,0).r;
+    return v>=64u && v<=96u;
+}
+fn clean_tag(pos:vec2<i32>)->u32 {
+    let owner=geo_owner(pos);
+    if !clean_layer(pos) || owner==0u || owner>geo_light.sprite_count {return 0u;}
+    return geo_light.actor_tags[(owner-1u)/4u][(owner-1u)%4u];
+}
+fn clean_shadow(pos:vec2<i32>,tag:u32)->bool {
+    if tag==0u || clean_tag(pos)!=tag {return false;}
+    let owner=geo_owner(pos);
+    let d=geo_draws[owner-1u];
+    if d.format!=0u {return false;}
+    let local=pos-vec2<i32>(i32(d.x),i32(d.y));
+    if any(local<vec2<i32>(0)) || any(local>=vec2<i32>(i32(d.width),i32(d.height))) {return false;}
+    let at=d.offset_words+u32(local.y)*d.width+u32(local.x);
+    if at>=arrayLength(&geo_pixels) {return false;}
+    let coverage=geo_pixels[at]>>24u;
+    return coverage==128u || coverage==129u;
+}
 struct Candidate { color: vec3<f32>, error: f32 }
 fn inside(p: vec2<i32>, size: vec2<i32>) -> bool {
     return all(p >= vec2<i32>(0)) && all(p < size);
@@ -92,7 +118,7 @@ fn actor_tag(c: vec4<f32>) -> u32 {
 fn geometry_color(now:vec2<i32>,tag:u32) -> Candidate {
     let miss=Candidate(vec3<f32>(0.0),2.0);
     if params.geometry==0u || tag==0u {return miss;}
-    let owner=textureLoad(geo_owners,now,0).r;
+    let owner=geo_owner(now);
     if owner==0u || owner>geo_light.sprite_count {return miss;}
     let index=owner-1u;
     if geo_light.actor_tags[index/4u][index%4u]!=tag {return miss;}
@@ -114,6 +140,9 @@ fn geometry_color(now:vec2<i32>,tag:u32) -> Candidate {
         if rgba>>24u!=255u {return miss;} // holes and shadows remain static/fallback
         packed=(((rgba&255u)>>3u)<<11u)|(((((rgba>>8u)&255u)>>2u))<<5u)|(((rgba>>16u)&255u)>>3u);
     } else {return miss;}
+    return Candidate(shade_geometry(packed,now),0.0);
+}
+fn shade_geometry(packed:u32,now:vec2<i32>)->vec3<f32> {
     var shaded=0u;
     if geo_light.mode==1u {
         shaded=(packed>>geo_light.step)&geo_light.mask;
@@ -124,7 +153,7 @@ fn geometry_color(now:vec2<i32>,tag:u32) -> Candidate {
         let b=((packed&31u)*(l&31u))>>5u;
         shaded=(r<<11u)|(g<<5u)|b;
     }
-    return Candidate(unpack565(shaded),0.0);
+    return unpack565(shaded);
 }
 fn geometry_candidate(q:vec2<i32>,tag:u32,cam:vec2<i32>,size:vec2<i32>) -> Candidate {
     let miss=Candidate(vec3<f32>(0.0),2.0);
@@ -136,6 +165,14 @@ fn geometry_candidate(q:vec2<i32>,tag:u32,cam:vec2<i32>,size:vec2<i32>) -> Candi
     if !inside(old,size) || !inside(now,size) {return miss;}
     let g=geometry_color(now,tag);
     if g.error!=0.0 || actor_tag(textureLoad(lit_world,now,0))!=tag {return miss;}
+    // When both translated source and destination have a certified
+    // backdrop, the actual mask can be rasterized independently of history.
+    // Unknown or differently ordered actor destinations remain conservative.
+    if clean_layer(now) && clean_layer(q) {
+        let qtag=clean_tag(q);
+        if geo_owner(q)==0u || qtag==tag || clean_shadow(q,qtag) {return g;}
+        return miss;
+    }
     let previous=actor_tag(textureLoad(previous_world,old,0));
     if previous==tag {return g;} // exact known visibility, including changed color
     if previous!=0u {return miss;}
@@ -144,7 +181,7 @@ fn geometry_candidate(q:vec2<i32>,tag:u32,cam:vec2<i32>,size:vec2<i32>) -> Candi
     // background. Never overwrite another draw, shadow or CPU conflict.
     let exact=textureLoad(lit_world,q,0);
     let at=actor_tag(exact);
-    let owner=textureLoad(geo_owners,q,0).r;
+    let owner=geo_owner(q);
     if at!=tag && (at!=0u || owner!=0u) {return miss;}
     let back=q-vec2<i32>(round(vec2<f32>(cam)*params.phase));
     if !inside(back,size) {return miss;}
@@ -196,7 +233,7 @@ fn vacated_edge(q:vec2<i32>,cam:vec2<i32>,size:vec2<i32>) -> Candidate {
         // The current mask can have grown. Restore only measured prior
         // background and only if a nearby unclaimed projected sample agrees.
         if params.geometry==0u || old_actor!=0u || geometry_color(q,tag).error!=0.0 ||
-            textureLoad(geo_owners,projected_source,0).r!=0u ||
+            geo_owner(projected_source)!=0u ||
             color_error(background.rgb,textureLoad(lit_world,projected_source,0).rgb)>0.05 {
             return Candidate(c.rgb,2.0);
         }
@@ -248,6 +285,35 @@ fn unpack565(p: u32) -> vec3<f32> {
     let b = p & 31u;
     return vec3<f32>(vec3<u32>((r * 255u + 15u) / 31u, (g * 255u + 31u) / 63u, (b * 255u + 15u) / 31u)) / 255.0;
 }
+// Exact reconstructed background sampled at the current camera-aligned
+// coordinate. Only certified bare backdrop or the saved original underlay
+// may be read. In particular 0 (unobserved) and 255 (CPU conflict) are not clear.
+fn layer_background(q:vec2<i32>,cam:vec2<i32>,size:vec2<i32>) -> Candidate {
+    let miss=Candidate(vec3<f32>(0.0),2.0);
+    if params.geometry==0u || !clean_layer(q) {return miss;}
+    let now=q-vec2<i32>(round(vec2<f32>(cam)*params.phase))+cam;
+    if !inside(now,size) || !clean_layer(now) {return miss;}
+    let tag=clean_tag(q);
+    if geo_owner(q)!=0u {
+        if tag==0u || tag>128u {return miss;}
+        let v=params.actor_vectors[tag-1u];
+        if v.z==0 {return miss;}
+        let shifted=q-vec2<i32>(round(vec2<f32>(v.xy)*params.phase))+v.xy;
+        // A projected silhouette clipped by an unknown or ordered draw must
+        // retain the established compositor, rather than erase its edge.
+        if !inside(shifted,size) || !clean_layer(shifted) {return miss;}
+        if geo_owner(shifted)!=0u && clean_tag(shifted)!=tag {return miss;}
+    }
+    return Candidate(shade_geometry(textureLoad(geo_source,now,0).r,now),0.0);
+}
+fn shadow_projected(q:vec2<i32>,tag:u32,size:vec2<i32>)->bool {
+    if params.geometry==0u || tag==0u || tag>128u || !clean_layer(q) {return false;}
+    let v=params.actor_vectors[tag-1u];
+    if v.z==0 {return false;}
+    let now=q-vec2<i32>(round(vec2<f32>(v.xy)*params.phase))+v.xy;
+    if !inside(now,size) {return false;}
+    return clean_shadow(now,tag);
+}
 fn compose(in: VertexOut) -> vec3<f32> {
     let size = vec2<i32>(textureDimensions(cpu_final));
     let coord = clamp(vec2<i32>(in.uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
@@ -266,15 +332,25 @@ fn compose(in: VertexOut) -> vec3<f32> {
     let list=textureLoad(motion_grid,coord/16+vec2<i32>(0,grid_half),0);
     if list.x!=0u && list.x!=255u {
         var count=0u;
+        var shadow_coverage=false;
         var matched_color=vec3<f32>(0.0);
         for (var i=0u;i<4u;i=i+1u) {
             if list[i]==0u {break;}
             var hit=geometry_candidate(coord,list[i],cam,size);
             if hit.error!=0.0 {hit=tagged_candidate(coord,list[i],size);} // original fallback
             if hit.error==0.0 {count+=1u;matched_color=hit.color;}
+            if shadow_projected(coord,list[i],size) {shadow_coverage=true;}
         }
+        // Opaque actor coverage takes precedence. Shadows are a separate
+        // black 50% coverage layer (union, never double-darkened).
         if count==1u {return matched_color;}
         if count>1u {return current;}
+        if params.geometry!=0u {
+            let base=layer_background(coord,cam,size);
+            if base.error==0.0 {
+                return base.color*select(1.0,0.5,shadow_coverage);
+            }
+        }
     }
     var best = candidate(coord,cam,size);
     let cell = textureLoad(motion_grid,coord/16,0);

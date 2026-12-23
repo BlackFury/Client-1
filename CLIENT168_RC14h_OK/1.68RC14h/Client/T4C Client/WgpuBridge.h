@@ -88,7 +88,7 @@ class WgpuBridge {
     ResidentWorldFn residentWorld_=nullptr;
     ResidentSpritesFn residentSprites_=nullptr;
     bool residentWorldFailed_=false;
-    unsigned long long residentStaged_=0,residentSpritesStaged_=0;
+    unsigned long long residentStaged_=0,residentSpritesStaged_=0,layerActorTotal_=0,layerShadowTotal_=0;
     bool residentSpritesMissingLogged_=false;
     HWND hwnd_;
     bool borderless_;
@@ -353,6 +353,14 @@ public:
                         }
                         if (++residentStaged_==1) Log("resident world lighting staged; no synchronous GPU readback");
                         if (nck.owned) ++residentSpritesStaged_;
+                        const bool firstShadowLayer=nck.layerShadows && !layerShadowTotal_;
+                        layerActorTotal_+=nck.layerActors;layerShadowTotal_+=nck.layerShadows;
+                        if (firstShadowLayer || (nck.owned && (residentSpritesStaged_==1 || residentSpritesStaged_%150==0))) {
+                            char layers[256]={};
+                            sprintf_s(layers,sizeof(layers),"scene-layers: actor_pixels=%u shadow_pixels=%u actor_total=%llu shadow_total=%llu backdrop=%u",
+                                nck.layerActors,nck.layerShadows,layerActorTotal_,layerShadowTotal_,nck.BackdropReady()?1u:0u);
+                            Log(layers);
+                        }
                         if ((nck.owned && (residentSpritesStaged_==1 || residentSpritesStaged_%150==0)) ||
                             (!nck.owned && t5c::render::ResidentSpritesEnabled() && residentStaged_%150==0)) {
                             char msg[640]={};

@@ -908,3 +908,39 @@ tagged draw records available to the geometry path, not a pixel coverage
 measurement. The GPU test verifies independent RAW and NCK masks, an expanded
 animation silhouette absent in either exact frame at its projected position,
 opposing motion, vacated terrain and a fixed post-light overlay.
+
+### Verified separate scene layers and independent NCK shadows
+
+Before the shadow/object passes the client copies the initialized pre-light
+backdrop (after terrain, water, animation and selection). RAW and fused NCK
+capture original before-draw RGB565 within each bounded actor rectangle;
+the NCK capture can append compact underlay to its mask without an additional
+locked pass. Alpha shadow runs already carry their original underlay. The
+backdrop is accepted only when these original bytes match exactly and the
+observed final write still owns the pixel. Overlapping recorded objects
+after the backdrop invalidate their clean layer; unknown writes and CPU
+conflicts keep the existing ordered reconstruction. Confirmed bare backdrop
+is marked only near tagged draw rectangles. Same-color unknown writes still
+cannot be identified solely by pixel equality.
+
+The existing resident ownership byte reserves bit 6 for certified clean
+backdrop/underlay (the low six bits remain the existing draw index, zero
+denotes bare backdrop; 255 remains conflict). Those source pixels retain
+actual background instead of the previous hole. Exact lighting composition
+ignores the flag and still resolves the same original draw; a mixed package
+with an older DLL that rejects the extended ownership byte retains complete
+CPU fallback. No new full-frame GPU upload or runtime readback is introduced;
+there is an additional initialized CPU backdrop copy per world tick.
+
+At intermediate phases the independent compositor uses the camera-aligned
+current source backdrop and translates eligible opaque body masks and NCK
+alpha shadow runs by their actor's own vector. Opaque actor coverage wins;
+eligible shadow coverage is composited once at 50% black opacity on the clean
+lit base. Changed/occluded/untagged pixels, clipped bounds, unsupported
+shadow effects and ambiguous overlapping actors retain the previous path.
+The exact world tick, post-light UI, gameplay and server are unchanged.
+This is a partial separation, not yet a complete ordered renderer for every
+object or shadow type. Set `T5C_WORLD_GPU_LAYERS=0` for A/B comparison with
+the previous geometry implementation. `scene-layers:` reports certified
+actor/shadow pixels and cumulative successful staged totals, not the actual
+number of pixels selected by the intermediate shader.

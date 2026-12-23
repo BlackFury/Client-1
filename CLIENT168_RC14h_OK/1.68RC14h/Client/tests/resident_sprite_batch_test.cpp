@@ -100,4 +100,32 @@ int main() {
     assert(batch.Append(blue,sizeof(blue),0,0,1,1,false));
     assert(batch.drawActors[0].id==0 && batch.drawActors[0].kind==0);
     std::puts("Resident parallel actor keys: RAW/NCK order, rejected draw, reset PASS");
+    // Actual before-draw samples must agree with the captured backdrop.
+    // Earlier opaque overlap invalidates the independent layer without
+    // changing the legacy selected draw or its ordered reconstruction.
+    batch.Reset(6,2);
+    batch.backdrop.assign(6*2*2,0x21);batch.MarkBackdrop();
+    const unsigned char before[]={0x21,0x21, 0x21,0x21, 0x12,0x34};
+    const unsigned char rawLayer[]={0x1f,0, 0x1f,0, 0x1f,0};
+    const unsigned char shadowLayer[]={0x21,0x21,0,129, 0x21,0x21,0,128};
+    assert(batch.AppendRaw(rawLayer,6,0,0,3,1,false,0,0,{1,1},before,6));
+    assert(batch.Append(shadowLayer,8,3,0,2,1,false,{2,1}));
+    auto layerSource=batch.backdrop;
+    for(unsigned x=0;x<3;++x) {layerSource[x*2]=0x1f;layerSource[x*2+1]=0;}
+    layerSource[6]=layerSource[7]=0; // painted shadow, gap at x4 stays backdrop
+    assert(batch.Prepare(layerSource,6,2));
+    assert(batch.layerActors==2 && batch.layerShadows==2 && batch.owned==5);
+    assert(batch.owners[0]==65 && batch.owners[1]==65 && batch.owners[2]==1);
+    assert(batch.owners[3]==66 && batch.owners[4]==66 && batch.owners[5]==64);
+    assert(layerSource[0]==0x21 && layerSource[1]==0x21 && layerSource[4]==0 && layerSource[5]==0);
+    batch.Reset(4,2);batch.backdrop.assign(16,0x21);batch.MarkBackdrop();
+    const unsigned char same[]={0x21,0x21};
+    assert(batch.AppendRaw(same,2,0,0,1,1,false,0,0,{3,1},same,2));
+    assert(batch.AppendRaw(black,2,0,0,1,1,false,0,0,{4,1},same,2));
+    auto overlapped=batch.backdrop;overlapped[0]=overlapped[1]=0;
+    assert(batch.Prepare(overlapped,4,2));
+    assert(batch.owners[0]==2 && batch.layerActors==0 && batch.owned==1);
+    assert(batch.owners[1]==64);
+    std::puts("Scene layers: exact actor/shadow underlay, bare backdrop, unknown color and overlap fallback PASS");
+
 }

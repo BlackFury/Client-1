@@ -34,8 +34,9 @@ struct SpriteDraw {
 fn prelight_pixel(pos: vec2<i32>) -> u32 {
     let base = textureLoad(source, pos, 0).r;
     if light_params.sprite_count == 0u { return base; }
-    let owner = textureLoad(sprite_owners, pos, 0).r;
-    if owner == 0u || owner > light_params.sprite_count { return base; }
+    let encoded = textureLoad(sprite_owners, pos, 0).r;
+    let owner = encoded & 63u;
+    if encoded==255u || owner == 0u || owner > light_params.sprite_count { return base; }
     let draw_index=owner-1u;
     let actor_tag=light_params.actor_tags[draw_index/4u][draw_index%4u];
     let d = sprite_draws[draw_index];
