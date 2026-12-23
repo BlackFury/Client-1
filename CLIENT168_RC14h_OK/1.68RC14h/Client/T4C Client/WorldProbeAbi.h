@@ -1,10 +1,20 @@
 #ifndef T5C_WORLD_PROBE_ABI_H
 #define T5C_WORLD_PROBE_ABI_H
 #include <cstddef>
+#include <cstdint>
 namespace t5c { namespace render {
-struct WorldProbeResult { unsigned mismatches, cpuChanged, transparent; };
-static_assert(sizeof(WorldProbeResult)==12,"world probe ABI");
+struct WorldProbeResult { std::uint32_t mismatches, cpuChanged, transparent; };
+struct WorldProbeDraw {
+    std::uint32_t offset,length,width,height,x,y,keyed,low,high;
+};
+static_assert(sizeof(WorldProbeResult)==12,"world probe result ABI");
+static_assert(sizeof(WorldProbeDraw)==36,"world probe draw ABI");
+// Original single-sprite ABI stays available for older clients.
 bool ProbeWorldRgb565(const unsigned char* before,const unsigned char* sprite,const unsigned char* after,
     std::size_t len,unsigned width,unsigned height,bool keyed,unsigned low,unsigned high,WorldProbeResult& result);
+// Entire immutable CPU reference frame and an ordered, bounded packed sprite stream.
+bool ProbeWorldBatchRgb565(const unsigned char* before,const unsigned char* after,std::size_t frameLen,
+    const unsigned char* pixels,std::size_t pixelLen,const WorldProbeDraw* draws,unsigned count,
+    unsigned width,unsigned height,WorldProbeResult& result);
 }}
 #endif

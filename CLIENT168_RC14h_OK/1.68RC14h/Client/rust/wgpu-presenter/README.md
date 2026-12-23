@@ -513,3 +513,37 @@ probes in that process without disabling the normal presenter. A successful
 probe verifies only its sampled region and operation, not the complete world.
 The bounded GPU readback is diagnostic (up to 250 ms of polling, plus driver
 and allocation time); it is not the eventual no-readback render path.
+
+
+### Ordered pre-light RAW world batches (after single-sprite validation)
+
+The previous build passed 15/15 real Vulkan region comparisons (23,212
+compared pixels; zero mismatches). This build extends the diagnostic to a
+full logical pre-light texture and up to eight actual RAW sprites in order.
+Each sampled update examines at most 16 eligible BltFast calls; the exact
+CPU call still executes once. CPU snapshots are tightly packed, bounded to
+2048x2048 (each sprite <=512x512). Only extend a run when the entire visible
+pre-light frame immediately before the next eligible draw equals the frame
+after the last eligible draw, byte for byte. Intervening visible CPU writes,
+including those outside the next sprite rectangle and not recorded by
+V2Sprite, form a barrier. Capture failures also split the run. The longest
+run is replayed (ties favor overlapping rectangles). Zero-length and
+out-of-bounds inputs are rejected by both the C++ capture and Rust batch ABI.
+
+At frame completion, upload one base RGB565 frame and the actual cropped
+sprite payloads to separate packed GPU slots, compose in draw order into one
+temporary RGBA8 intermediate texture, and compare the entire result with
+the CPU frame captured after the final selected draw. The normal renderer
+and the server protocol are unchanged. The diagnostic only, not the
+production rendering path, reads back from the GPU. Extra CPU copies and
+GPU readback can cause an occasional opt-in diagnostic pause.
+
+The world-gpu-probe log now includes sprites (batch length), overlaps
+(intersecting rectangle pairs, not necessarily opaque pixels), candidates,
+captured, barriers, rejected, logical dimensions, pixels (all compared
+logical frame pixels), sprite_pixels (sum of actual cropped sprite input
+pixels), cpu_changed, transparent (sum over commands), mismatches, parity and
+elapsed_ms. A singleton pass is not proof of multi-sprite parity; seek
+sprites>=2, ideally overlaps>=1, and mismatches=0. The shader test also
+compares overlapping draws and verifies that reversing their order produces
+a detectable mismatch. The same opt-in environment and launcher apply.

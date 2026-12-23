@@ -22,6 +22,12 @@ jobs:
             'T4C Client/IDirectXPcx.Cpp' tests/render_backend_test.cpp \
             -o "$RUNNER_TEMP/t5c-render-test"
           "$RUNNER_TEMP/t5c-render-test" "$RUNNER_TEMP/t5c-render-test.pcx"
+      - name: Test ordered RAW world batch capture and intervening CPU barriers
+        shell: bash
+        run: |
+          cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
+          g++ -std=c++14 -Wall -Wextra -Werror -pedantic -I 'T4C Client' tests/world_batch_capture_test.cpp -o "$RUNNER_TEMP/t5c-world-batch-test"
+          "$RUNNER_TEMP/t5c-world-batch-test"
       - name: Test VSB converter format recognition and XOR boundaries
         shell: bash
         run: python3 'CLIENT168_RC14h_OK/1.68RC14h/Client/tests/test_vsb_converter.py'
@@ -423,7 +429,7 @@ jobs:
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing ordered world capture symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms ordered world sprite capture integration.' 
-          if ($map -notmatch 'ProbeWorldRgb565') { throw 'Missing C++ world GPU probe bridge.' }
+          if ($map -notmatch 'ProbeWorldBatchRgb565') { throw 'Missing C++ ordered world GPU probe bridge.' }
           Write-Host 'T4C.exe linker map confirms the live world GPU probe bridge.'
 
 
@@ -508,7 +514,7 @@ jobs:
           $dumpbin = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC/*/bin/Hostx64/x86/dumpbin.exe') | Select-Object -First 1 -ExpandProperty FullName
           if (!$dumpbin) { throw 'dumpbin.exe not found.' }
           $exports = & $dumpbin /nologo /exports $dll | Out-String
-          if ($LASTEXITCODE -or $exports -notmatch '\bt5c_wgpu_world_probe\b') { throw 'Missing world GPU probe DLL export.' }
+          if ($LASTEXITCODE -or $exports -notmatch '\bt5c_wgpu_world_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_batch_probe\b') { throw 'Missing world GPU probe DLL export.' }
 
           New-Item -ItemType Directory -Path 'wgpu-package' | Out-Null
           Copy-Item -LiteralPath $dll,$lock -Destination 'wgpu-package'

@@ -453,6 +453,40 @@ mod windows_presenter {
         })))
     }
 
+    // Additive world batch ABI. No mutation of live presentation state.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_world_batch_probe(
+        handle:*mut c_void,before:*const u8,after:*const u8,frame_len:usize,
+        pixels:*const u8,pixel_len:usize,draws:*const super::world_probe::ProbeDraw,count:u32,
+        w:u32,h:u32,out:*mut super::world_probe::ProbeResult,
+    ) -> i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            use super::world_probe::{self, ProbeResult, ProbeDraw};
+            if handle.is_null() || before.is_null() || after.is_null() || pixels.is_null() ||
+                draws.is_null() || (draws as usize)%std::mem::align_of::<ProbeDraw>()!=0 ||
+                out.is_null() || (out as usize)%std::mem::align_of::<ProbeResult>()!=0 ||
+                count==0 || count as usize>world_probe::MAX_DRAWS ||
+                pixel_len==0 || pixel_len>world_probe::MAX_SPRITE_BYTES ||
+                world_probe::frame_bytes(w,h)!=Some(frame_len) {
+                return Err("invalid world batch probe ABI arguments".into());
+            }
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            if p.failed.load(Ordering::Acquire) || p.native_pipeline.is_none() {
+                return Err("world batch probe requires working native RGB565 device".into());
+            }
+            if p.world_probe.is_none() {
+                p.world_probe=Some(world_probe::WorldProbe::new(&p.device)?);
+            }
+            let result=p.world_probe.as_mut().ok_or("missing world batch probe")?.compare_batch(
+                &p.device,&p.queue,unsafe {std::slice::from_raw_parts(before,frame_len)},
+                unsafe {std::slice::from_raw_parts(after,frame_len)},
+                unsafe {std::slice::from_raw_parts(pixels,pixel_len)},
+                unsafe {std::slice::from_raw_parts(draws,count as usize)},w,h)?;
+            unsafe {out.write(result)};
+            Ok(())
+        })))
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_present(handle: *mut c_void, w: u32, h: u32) -> i32 {
         ffi_result(catch_unwind(AssertUnwindSafe(|| {
@@ -483,6 +517,7 @@ mod windows_presenter {
                 assert_eq!(t5c_wgpu_queue_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0,1),0);
                 assert_eq!(t5c_wgpu_queue_rgba_sprite(ptr::null_mut(),ptr::null(),0,1,1,4,0,0,0,0,1,1,0),0);
                 assert_eq!(t5c_wgpu_world_probe(ptr::null_mut(),ptr::null(),ptr::null(),ptr::null(),0,1,1,0,0,0,ptr::null_mut()),0);
+                assert_eq!(t5c_wgpu_world_batch_probe(ptr::null_mut(),ptr::null(),ptr::null(),0,ptr::null(),0,ptr::null(),0,1,1,ptr::null_mut()),0);
                 assert_eq!(std::mem::size_of::<super::super::world_probe::ProbeResult>(),12);
                 t5c_wgpu_destroy(ptr::null_mut());
             }

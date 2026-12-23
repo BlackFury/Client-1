@@ -1,4 +1,4 @@
-// Offscreen parity probe for a real, clipped RAW blit on the pre-light world
+// Offscreen parity probe for ordered, clipped RAW blits on the pre-light world
 // surface. Never writes to the live CPU surface or to the presentation layer.
 use crate::{native_frame::{self, NativeFramePipeline}, pixels::{self, PackedFormat},
             sprite_gpu::SpriteLayer, sprite_layer::{self, Placement}};
@@ -13,6 +13,38 @@ pub struct ProbeResult {
     pub mismatches: u32,
     pub cpu_changed: u32,
     pub transparent: u32,
+}
+
+pub const MAX_DRAWS:usize=8;
+const MAX_FRAME_SIDE:u32=2048;
+pub const MAX_SPRITE_BYTES:usize=MAX_DRAWS*512*512*2;
+#[repr(C)]
+#[derive(Clone,Copy,Debug,Default)]
+pub struct ProbeDraw {
+    pub offset:u32,pub length:u32,pub width:u32,pub height:u32,
+    pub x:u32,pub y:u32,pub keyed:u32,pub low:u32,pub high:u32,
+}
+pub fn frame_bytes(w:u32,h:u32)->Option<usize> {
+    if w>MAX_FRAME_SIDE || h>MAX_FRAME_SIDE {return None;}
+    pixels::required_bytes(w,h,(w as usize).checked_mul(2)?,16)
+}
+
+fn validate_draws(draws:&[ProbeDraw],pixel_len:usize,w:u32,h:u32)->Result<(),String> {
+    if draws.is_empty() || draws.len()>MAX_DRAWS || pixel_len>MAX_SPRITE_BYTES {
+        return Err("invalid world batch draw count/length".into());
+    }
+    let mut offset=0usize;
+    for d in draws {
+        if d.offset as usize!=offset || required_bytes(d.width,d.height)!=Some(d.length as usize) ||
+            d.x.checked_add(d.width).map_or(true,|x|x>w) ||
+            d.y.checked_add(d.height).map_or(true,|y|y>h) || d.keyed>1 {
+            return Err("invalid world batch sprite geometry/offset".into());
+        }
+        offset=offset.checked_add(d.length as usize).ok_or("world batch byte overflow")?;
+        if offset>pixel_len {return Err("truncated world batch pixels".into());}
+    }
+    if offset!=pixel_len {return Err("unused world batch pixels".into());}
+    Ok(())
 }
 
 pub struct WorldProbe {
@@ -36,9 +68,21 @@ impl WorldProbe {
                    before:&[u8], sprite:&[u8], after:&[u8], w:u32,h:u32,
                    key:Option<(u32,u32)>) -> Result<ProbeResult,String> {
         let bytes=required_bytes(w,h).ok_or("invalid world probe dimensions")?;
-        if before.len()!=bytes || sprite.len()!=bytes || after.len()!=bytes {
-            return Err("invalid world probe pixel lengths".into());
+        if sprite.len()!=bytes {return Err("invalid world probe sprite length".into());}
+        let (keyed,low,high)=key.map_or((0,0,0),|(low,high)|(1,low,high));
+        let draw=ProbeDraw {offset:0,length:bytes as u32,width:w,height:h,x:0,y:0,keyed,low,high};
+        self.compare_batch(device,queue,before,after,sprite,&[draw],w,h)
+    }
+
+    pub fn compare_batch(&mut self, device:&wgpu::Device,queue:&wgpu::Queue,
+                         before:&[u8],after:&[u8],sprites:&[u8],draws:&[ProbeDraw],
+                         w:u32,h:u32)->Result<ProbeResult,String> {
+        let bytes=frame_bytes(w,h).ok_or("invalid world batch dimensions")?;
+        if before.len()!=bytes || after.len()!=bytes || w>device.limits().max_texture_dimension_2d ||
+            h>device.limits().max_texture_dimension_2d {
+            return Err("invalid world batch frame lengths or texture limits".into());
         }
+        validate_draws(draws,sprites.len(),w,h)?;
         let size=wgpu::Extent3d {width:w,height:h,depth_or_array_layers:1};
         let base=device.create_texture(&wgpu::TextureDescriptor {
             label:Some("T5C world pre-light snapshot RGB565"),size,mip_level_count:1,sample_count:1,
@@ -64,8 +108,14 @@ impl WorldProbe {
             usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false,
         });
         self.layer.reset();
-        let placement=Placement::new([w,h],[w,h],[0,0],[0,0,w as i32,h as i32]).ok_or("world probe placement")?;
-        self.layer.append(device,queue,sprite,[w,h],w as usize*2,key,placement,false)?;
+        for d in draws {
+            let placement=Placement::new([w,h],[d.width,d.height],[d.x as i32,d.y as i32],
+                [0,0,w as i32,h as i32]).ok_or("world batch placement")?;
+            let start=d.offset as usize;
+            let input=&sprites[start..start+d.length as usize];
+            let key=if d.keyed==1 {Some((d.low,d.high))} else {None};
+            self.layer.append(device,queue,input,[d.width,d.height],d.width as usize*2,key,placement,false)?;
+        }
         let count=self.layer.take();
         let mut encoder=device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("T5C world offscreen probe")});
         {
@@ -74,14 +124,14 @@ impl WorldProbe {
                 ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store},
             })];
             let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label:Some("T5C world base + RAW sprite"),color_attachments:&attachments,
+                label:Some("T5C world base + ordered RAW sprites"),color_attachments:&attachments,
                 depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
             });
             pass.set_pipeline(&self.base.pipeline);
             pass.set_bind_group(0,&base_bind,&[]);
             pass.draw(0..3,0..1);
             // Do not mistake the CPU-expanded fallback layer for native GPU parity.
-            if self.layer.draw(&mut pass,count,[w,h]) != (1,0,0,1) {
+            if count!=draws.len() || self.layer.draw(&mut pass,count,[w,h]) != (count,0,0,count) {
                 return Err("native packed world sprite unavailable".into());
             }
         }
@@ -117,10 +167,11 @@ impl WorldProbe {
         drop(data);
         buffer.unmap();
         result.cpu_changed=before.chunks_exact(2).zip(after.chunks_exact(2)).filter(|(a,b)|a!=b).count() as u32;
-        if let Some((lo,hi))=key {
-            result.transparent=sprite.chunks_exact(2).filter(|v| {
+        for d in draws.iter().filter(|d|d.keyed==1) {
+            let start=d.offset as usize;
+            result.transparent+=sprites[start..start+d.length as usize].chunks_exact(2).filter(|v| {
                 let v=u32::from(u16::from_le_bytes([v[0],v[1]]));
-                v>=lo && v<=hi
+                v>=d.low && v<=d.high
             }).count() as u32;
         }
         Ok(result)
@@ -135,6 +186,20 @@ mod tests {
         assert_eq!(required_bytes(3,2),Some(12));
         assert_eq!(required_bytes(0,2),None);
         assert_eq!(required_bytes(513,2),None);
+    }
+
+    #[test]
+    fn bounded_batch_abi_and_offsets() {
+        assert_eq!(std::mem::size_of::<ProbeDraw>(),36);
+        assert_eq!(frame_bytes(2048,2048),Some(8*1024*1024));
+        assert_eq!(frame_bytes(2049,1),None);
+        let d=ProbeDraw {width:2,height:1,length:4,..Default::default()};
+        assert!(validate_draws(&[d,ProbeDraw {offset:4,x:1,..d}],8,4,2).is_ok());
+        assert!(validate_draws(&[d,ProbeDraw {offset:0,..d}],8,4,2).is_err());
+        assert!(validate_draws(&[ProbeDraw {x:u32::MAX,..d}],4,4,2).is_err());
+        assert!(validate_draws(&[d],3,4,2).is_err());
+        assert!(validate_draws(&[d],5,4,2).is_err());
+        assert!(validate_draws(&[d;9],36,4,2).is_err());
     }
 
     #[test]
@@ -162,6 +227,28 @@ mod tests {
         let r=probe.compare(&device,&queue,&before,&sprite,&before,3,2,Some((65535,65535))).unwrap();
         assert_eq!(r.mismatches,3);
         assert!(probe.compare(&device,&queue,&before,&sprite,&expected[..10],3,2,None).is_err());
+        // Two overlapping real native-packed draws, one keyed. The pixels
+        // outside both commands must also remain identical. Reverse their
+        // order and confirm the same reference detects the regression.
+        let blue=[0x1f,0x00];
+        let base=blue.repeat(8);
+        let red=[0x00,0xf8];
+        let green=[0xe0,0x07];
+        let first=[red,red].concat();
+        let second=[green,[0xff,0xff]].concat();
+        let a=ProbeDraw {offset:0,length:4,width:2,height:1,x:0,y:1,keyed:0,low:0,high:0};
+        let b=ProbeDraw {offset:4,length:4,width:2,height:1,x:1,y:1,keyed:1,low:65535,high:65535};
+        let mut final_frame=base.clone();
+        final_frame[8..10].copy_from_slice(&red);
+        final_frame[10..12].copy_from_slice(&green);
+        let sprites=[first.as_slice(),second.as_slice()].concat();
+        let r=probe.compare_batch(&device,&queue,&base,&final_frame,&sprites,&[a,b],4,2).unwrap();
+        assert_eq!((r.mismatches,r.cpu_changed,r.transparent),(0,2,1));
+        let reverse=[second.as_slice(),first.as_slice()].concat();
+        let r=probe.compare_batch(&device,&queue,&base,&final_frame,&reverse,
+            &[ProbeDraw {offset:0,..b},ProbeDraw {offset:4,..a}],4,2).unwrap();
+        assert_eq!(r.mismatches,1);
+        eprintln!("Ordered native world batch parity and reversed-order negative control passed ({:?})",adapter.get_info().backend);
         eprintln!("World intermediate GPU parity and negative control passed ({:?})",adapter.get_info().backend);
     }
 }

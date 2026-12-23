@@ -130,6 +130,12 @@ bool t5c::render::ProbeWorldRgb565(const unsigned char* before,const unsigned ch
     return wgpuPresentation.ProbeWorld(before,sprite,after,len,width,height,keyed,low,high,&result);
 }
 
+bool t5c::render::ProbeWorldBatchRgb565(const unsigned char* before,const unsigned char* after,std::size_t frameLen,
+    const unsigned char* pixels,std::size_t pixelLen,const WorldProbeDraw* draws,unsigned count,
+    unsigned width,unsigned height,WorldProbeResult& result) {
+    return wgpuPresentation.ProbeWorldBatch(before,after,frameLen,pixels,pixelLen,draws,count,width,height,result);
+}
+
 IDirectXDraw::IDirectXDraw(void) {
     gdiFallbackLogged_ = false;
     lpFrontBuffer = NULL;

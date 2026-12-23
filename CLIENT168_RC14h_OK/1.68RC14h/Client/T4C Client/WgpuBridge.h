@@ -8,6 +8,7 @@
 #include "SdlWindowBridge.h"
 #include "ZoneDiagnostics.h"
 #include "StaticSpriteOverlay.h"
+#include "WorldProbeAbi.h"
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -28,6 +29,8 @@ class WgpuBridge {
         int, int, int, int, int, int, unsigned);
     typedef int (__cdecl *WorldProbeFn)(void*,const unsigned char*,const unsigned char*,const unsigned char*,
         size_t,unsigned,unsigned,unsigned,unsigned,unsigned,void*);
+    typedef int (__cdecl *WorldBatchProbeFn)(void*,const unsigned char*,const unsigned char*,size_t,
+        const unsigned char*,size_t,const t5c::render::WorldProbeDraw*,unsigned,unsigned,unsigned,t5c::render::WorldProbeResult*);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -50,6 +53,7 @@ class WgpuBridge {
     bool spriteEnabled_;
     DestroyFn destroy_;
     WorldProbeFn worldProbe_;
+    WorldBatchProbeFn worldBatchProbe_;
     bool worldProbeFailed_;
     HWND hwnd_;
     bool borderless_;
@@ -81,6 +85,7 @@ class WgpuBridge {
         queueSprite_ = reinterpret_cast<QueueSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_queue_sprite"));
         queueRgba_ = reinterpret_cast<QueueRgbaFn>(GetProcAddress(dll_, "t5c_wgpu_queue_rgba_sprite"));
         worldProbe_ = reinterpret_cast<WorldProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_probe"));
+        worldBatchProbe_ = reinterpret_cast<WorldBatchProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_batch_probe"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -147,7 +152,7 @@ class WgpuBridge {
 
 public:
     WgpuBridge() : active_(0), dll_(NULL), presenter_(NULL), create_(NULL), upload_(NULL),
-        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), queueRgba_(NULL), nativeSpriteEnabled_(false), spriteEnabled_(true), destroy_(NULL), worldProbe_(NULL), worldProbeFailed_(false), hwnd_(NULL), borderless_(false), oldStyle_(0) {
+        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), queueRgba_(NULL), nativeSpriteEnabled_(false), spriteEnabled_(true), destroy_(NULL), worldProbe_(NULL), worldBatchProbe_(NULL), worldProbeFailed_(false), hwnd_(NULL), borderless_(false), oldStyle_(0) {
         InitializeCriticalSection(&lock_);
     }
 
@@ -323,6 +328,20 @@ public:
         if (!worldProbe_(presenter_,before,sprite,after,len,w,h,keyed?1u:0u,low,high,result)) {
             worldProbeFailed_=true;
             Log("world offscreen probe disabled after failure; normal presenter remains active");
+            return false;
+        }
+        return true;
+    }
+
+    bool ProbeWorldBatch(const unsigned char* before,const unsigned char* after,size_t frameLen,
+                    const unsigned char* pixels,size_t pixelLen,const t5c::render::WorldProbeDraw* draws,
+                    unsigned count,unsigned w,unsigned h,t5c::render::WorldProbeResult& result) {
+        if (!InterlockedCompareExchange(&active_,0,0)) return false;
+        Guard guard(lock_);
+        if (!presenter_ || !worldBatchProbe_ || worldProbeFailed_) return false;
+        if (!worldBatchProbe_(presenter_,before,after,frameLen,pixels,pixelLen,draws,count,w,h,&result)) {
+            worldProbeFailed_=true;
+            Log("world batch probe disabled after failure; normal presenter remains active");
             return false;
         }
         return true;
