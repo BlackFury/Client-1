@@ -145,7 +145,7 @@ impl MotionRenderer {
         self.presents+=1;
         if refresh {self.refreshes+=1;}
         if self.presents==1 || self.presents%150==0 {
-            Some(format!("world-motion: presented={} interpolated_refreshes={} camera=({}, {}) actor_vectors={} interval_ms={} GPU history copy; no simulation step/readback",
+            Some(format!("world-motion: presented={} interpolated_refreshes={} camera=({}, {}) actor_vectors={} interval_ms={} GPU history copy; screen-anchored shadow phase guard; no simulation step/readback",
                 self.presents,self.refreshes,p.camera[0],p.camera[1],p.actors,p.interval_ms))
         } else {None}
     }
@@ -203,21 +203,26 @@ mod tests {
         let lit=make_lit();let incoming=make_lit();
         let reference=tex(&device,dims,wgpu::TextureFormat::R16Uint);
         let final_frame=tex(&device,dims,wgpu::TextureFormat::R16Uint);
-        let pixels=|red_x:u32,blue_x:u32|->Vec<u8> {
-            (0..dims[1]).flat_map(|_|(0..dims[0]).flat_map(|x| {
+        let pixels=|red_x:u32,blue_x:u32,shadow_x:u32|->Vec<u8> {
+            (0..dims[1]).flat_map(|y|(0..dims[0]).flat_map(|x| {
                 if (red_x..red_x+4).contains(&x) {[255,0,0,255]}
                 else if (blue_x..blue_x+4).contains(&x) {[0,0,255,255]}
+                // Real legacy NCK pattern: world bounds move but the black
+                // checker parity is anchored to the destination framebuffer.
+                else if (shadow_x..shadow_x+12).contains(&x) {
+                    if (x+y)%2==0 {[0,0,0,255]} else {[160,112,64,255]}
+                }
                 else {[0,0,0,255]}
             }).collect::<Vec<_>>()).collect()
         };
         let upload=|t:&wgpu::Texture,data:&[u8],bpp:u32|queue.write_texture(image(t),data,
             wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(dims[0]*bpp),rows_per_image:Some(dims[1])},extent(dims));
-        upload(&lit,&pixels(4,40),4);upload(&incoming,&pixels(8,36),4);
+        upload(&lit,&pixels(4,40,16),4);upload(&incoming,&pixels(6,36,18),4);
         upload(&reference,&vec![0;64*16*2],2);
         let mut final_bytes=vec![0;64*16*2];final_bytes[12..14].copy_from_slice(&0x07e0u16.to_le_bytes());
         upload(&final_frame,&final_bytes,2);
         let mut p=s(0,[0,0],vec![a(1,40,8)]);p.dims=dims;
-        let mut n=s(1,[-4,0],vec![a(1,36,8)]);n.dims=dims;
+        let mut n=s(1,[-2,0],vec![a(1,36,8)]);n.dims=dims;
         let output=wgpu::TextureFormat::Rgba8Unorm;
         let mut motion=MotionRenderer::new(&device,output).unwrap();
         let mut enc=device.create_command_encoder(&Default::default());
@@ -245,12 +250,20 @@ mod tests {
         rx.recv().unwrap().unwrap();
         let data=slice.get_mapped_range();
         let pixel=|x:usize,y:usize|->[u8;4] {data[(y*64+x)*4..(y*64+x+1)*4].try_into().unwrap()};
-        assert_eq!(pixel(6,8),[255,0,0,255]); // red is halfway between x=4 and x=8
-        assert_eq!(pixel(5,8),[0,0,0,255]);
+        assert_eq!(pixel(5,8),[255,0,0,255]); // red is halfway between x=4 and x=6
+        assert_eq!(pixel(4,8),[0,0,0,255]);
+        // Before the guard, every one of these interior shadow samples
+        // inverted at the midpoint (source pixel x+1) and flashed back at 1.
+        for y in 2..14 {
+            for x in 20..26 {
+                let expected=if (x+y)%2==0 {[0,0,0,255]} else {[160,112,64,255]};
+                assert_eq!(pixel(x,y),expected,"screen-anchored shadow parity at ({x},{y})");
+            }
+        }
         assert_eq!(pixel(40,8),[0,0,255,255]); // blue actor moved against camera
         assert_eq!(pixel(6,0),[0,255,0,255]); // fixed overlay
         drop(data);buffer.unmap();
-        eprintln!("GPU motion: prior texture copy, camera midpoint, independent actor and fixed overlay passed ({:?})",adapter.get_info().backend);
+        eprintln!("GPU motion: prior texture copy, odd camera midpoint, independent actor, fixed overlay and shadow parity passed ({:?})",adapter.get_info().backend);
     }
 
 }

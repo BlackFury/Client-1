@@ -822,3 +822,16 @@ Set `T5C_WORLD_INTERPOLATION=0` before the usual launcher to disable this
 experiment while retaining high-frequency refresh. `T5C_HIGH_REFRESH=0`
 also disables it. The `world-motion: presented=...` log counts real
 interpolated presents independently of gameplay cadence.
+
+
+### Screen-anchored NCK shadow phase
+Historical NCK shadows use alternating black pixels in the destination
+framebuffer. A one-pixel reprojection (for example during vertical movement
+with a two-pixel world tick) would invert the checkerboard and cause flicker.
+The motion shader now detects alternating black/lit 2x2 blocks only when
+the proposed displacement would flip their parity. It retains the exact
+current shadow pixel in that case, preserving camera and actor interpolation
+elsewhere. This is a conservative presentation-only fix, not a new shadow
+renderer; exact current-frame pixels and gameplay timing stay unchanged.
+The headless GPU regression covers odd midpoint camera offsets, stable NCK
+checkerboard parity, separate actor motion and fixed interface overlays.

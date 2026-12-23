@@ -31,6 +31,39 @@ fn color_error(a: vec3<f32>, b: vec3<f32>) -> f32 {
     let d = abs(a-b);
     return max(d.r,max(d.g,d.b));
 }
+// NCK run shadows write alternating opaque black pixels according to the
+// physical screen address, not the sprite anchor. Reprojecting by an odd
+// checkerboard phase swaps dark and lit pixels on the next refresh.
+// Identify the actual 2x2 alternating pattern, not arbitrary dark scenery.
+fn shadow_black(c: vec3<f32>) -> bool {
+    return max(c.r,max(c.g,c.b)) <= 1.0/255.0;
+}
+fn shadow_lit(c: vec3<f32>) -> bool {
+    return max(c.r,max(c.g,c.b)) >= 8.0/255.0;
+}
+fn shadow_checker(p: vec2<i32>, size: vec2<i32>, center: vec3<f32>) -> bool {
+    if !shadow_black(center) && !shadow_lit(center) { return false; }
+    // Try all four adjacent squares so partial blocks at shadow edges and
+    // clipped screen edges are handled too. Called only on phase inversions.
+    for (var y=-1; y<=1; y=y+2) {
+        for (var x=-1; x<=1; x=x+2) {
+            let px=p+vec2<i32>(x,0);
+            let py=p+vec2<i32>(0,y);
+            let pd=p+vec2<i32>(x,y);
+            if inside(px,size) && inside(py,size) && inside(pd,size) {
+                let a=textureLoad(lit_world,px,0).rgb;
+                let b=textureLoad(lit_world,py,0).rgb;
+                let d=textureLoad(lit_world,pd,0).rgb;
+                if shadow_black(center) {
+                    if shadow_lit(a) && shadow_lit(b) && shadow_black(d) { return true; }
+                } else {
+                    if shadow_black(a) && shadow_black(b) && shadow_lit(d) { return true; }
+                }
+            }
+        }
+    }
+    return false;
+}
 fn candidate(q: vec2<i32>, v: vec2<i32>, size: vec2<i32>) -> Candidate {
     let old = q - vec2<i32>(round(vec2<f32>(v)*params.phase));
     let now = old+v;
@@ -38,6 +71,18 @@ fn candidate(q: vec2<i32>, v: vec2<i32>, size: vec2<i32>) -> Candidate {
     let color = textureLoad(lit_world,now,0).rgb;
     var error = color_error(textureLoad(previous_world,old,0).rgb,color);
     if error > 0.14 { return Candidate(color,2.0); }
+    // Preserve the current screen-anchored shadow phase. Only reject a
+    // candidate if it would flip a black/lit sample in a detected checker.
+    // Even-parity shifts and normal scene pixels retain full interpolation.
+    let shift = now-q;
+    if (shift.x+shift.y)%2 != 0 {
+        let exact=textureLoad(lit_world,q,0).rgb;
+        if (shadow_black(color) && shadow_lit(exact)) || (shadow_lit(color) && shadow_black(exact)) {
+            if shadow_checker(q,size,exact) || shadow_checker(now,size,color) {
+                return Candidate(exact,2.0);
+            }
+        }
+    }
     // Require neighboring agreement, reducing accidental matches around moving
     // silhouettes/occlusions; never average two different sprites into a ghost.
     for (var i=0; i<2; i=i+1) {
