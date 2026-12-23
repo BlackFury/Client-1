@@ -856,3 +856,29 @@ passes, mirrors (which historically omit NCK shadows), and rejected captures
 keep the previous renderer. Logs report `shadow_draws` and `shadow_owned`
 in mixed staged messages. As in the previous ownership algorithm, unknown
 writes matching the same exact CPU pixel value are indistinguishable.
+
+### Exact actor identities in GPU motion (first geometry-aware step)
+
+The optional additive `t5c_wgpu_world_motion_tagged` export associates
+resident RAW/NCK draw records with the actual Sprite3D actor ID and kind.
+Only verified, visible opaque GPU-owned pixels receive an identity; shadows,
+transparent holes, CPU conflicts, static terrain and unsupported captures
+remain untracked. The internal RGBA8 lit texture carries a stable actor slot
+in its otherwise unused alpha byte; display composition still uses RGB and
+outputs opaque alpha. No full-size new texture, GPU readback, or new gameplay
+step is required. Slots persist across reordered draws; a departed slot is
+not reused for a newcomer during the immediately following frame.
+
+The GPU motion plan now holds up to four exact slot candidates per 16x16 cell.
+The shader verifies matching actor identity at the projected old/current
+pixels, even if animation colors changed or two vectors share a coarse cell.
+It rejects multiple valid projected actors rather than guessing intermediate
+depth. Existing color-based conservative reprojection remains for untagged
+geometry. This is not yet a full independent geometry renderer: changed
+silhouettes, unsupported/missing ownership, occlusion and crowded cells
+still fall back. The previous shadow phase guard, lighting, post-light UI,
+camera interpolation, CPU reference and server behavior are unchanged.
+`T5C_WORLD_GPU_ACTOR_IDS=0` restores the previous motion metadata path.
+Logs report `tagged_draws` in the `world-motion` line. The tests cover
+stable slot assignment, overlap overflow, RAW and NCK ownership, alpha
+shadow exclusion, changed animation colors, opposing vectors, and fixed UI.

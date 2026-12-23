@@ -144,6 +144,12 @@ public:
         }
         t5c_world_capture_record(current->handle_,&c);
     }
+    static t5c::render::SpriteActorKey CurrentActor() {
+        const auto* current=Active();
+        if (!current || !current->motion_) return {};
+        const auto& a=t5c::render::ActiveActorAnchor();
+        return {a.id,a.type};
+    }
     // Called at the exact legacy RAW BltFast branch after all legacy geometry
     // corrections/clipping. Never suppress the CPU draw; keep its HRESULT.
     static HRESULT RawBlt(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
@@ -173,7 +179,7 @@ public:
                 if (captured && result==DD_OK)
                     batch.AppendRaw(packed.data(),packed.size(),static_cast<unsigned>(destination.left),
                         static_cast<unsigned>(destination.top),static_cast<unsigned>(w),static_cast<unsigned>(h),
-                        keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue);
+                        keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,CurrentActor());
                 batch.rawCopyUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                     (capturedAt-start)+(std::chrono::steady_clock::now()-appendAt)).count());
                 return result; // exactly one CPU reference draw, even on capture failure
@@ -257,7 +263,7 @@ public:
                         const auto& meta=capture.meta;
                         if (capture.status==2 && (!meta.shadowWrites || capture.alphaShadows) && meta.width && meta.height) {
                             if (batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
-                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0) && meta.shadowWrites) {
+                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0,CurrentActor()) && meta.shadowWrites) {
                                 ++batch.shadowDraws;
                                 static thread_local bool reportedAlpha=false;
                                 if (!reportedAlpha) {
@@ -279,7 +285,7 @@ public:
                             mask.data(),mask.size(),&meta);
                         if (decoded==2 && !meta.shadowWrites)
                             batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
-                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0);
+                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0,CurrentActor());
                     } catch (...) {} // CPU result already exists
                     batch.decodeUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now()-decodedAt).count());

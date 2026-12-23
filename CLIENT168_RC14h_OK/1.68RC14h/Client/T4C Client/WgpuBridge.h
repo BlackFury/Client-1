@@ -27,6 +27,8 @@ class WgpuBridge {
     typedef int (__cdecl *RefreshFn)(void*,unsigned,unsigned,int,int);
     typedef int (__cdecl *MotionFn)(void*,unsigned,unsigned,int,int,unsigned long long,
         const t5c::render::MotionActor*,unsigned);
+    typedef int (__cdecl *MotionTaggedFn)(void*,unsigned,unsigned,int,int,unsigned long long,
+        const t5c::render::MotionActor*,unsigned,const t5c::render::SpriteActorKey*,unsigned);
     typedef int (__cdecl *DebugBitmapFn)(void*,const unsigned char*,size_t,unsigned,unsigned);
     typedef int (__cdecl *UploadSpriteFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
         int, int, int, int, int, int, unsigned, unsigned, unsigned);
@@ -65,6 +67,7 @@ class WgpuBridge {
     PresentedCountFn presentedCount_=nullptr;
     RefreshFn refresh_=nullptr;
     MotionFn motion_=nullptr;
+    MotionTaggedFn motionTagged_=nullptr;
     bool refreshReady_=false,refreshLogged_=false;
     int cursorX_=0,cursorY_=0;
     unsigned refreshW_=0,refreshH_=0;
@@ -115,6 +118,7 @@ class WgpuBridge {
         presentedCount_=reinterpret_cast<PresentedCountFn>(GetProcAddress(dll_,"t5c_wgpu_presented_count"));
         refresh_=reinterpret_cast<RefreshFn>(GetProcAddress(dll_,"t5c_wgpu_refresh_world"));
         motion_=reinterpret_cast<MotionFn>(GetProcAddress(dll_,"t5c_wgpu_world_motion"));
+        motionTagged_=reinterpret_cast<MotionTaggedFn>(GetProcAddress(dll_,"t5c_wgpu_world_motion_tagged"));
         debugBitmap_=reinterpret_cast<DebugBitmapFn>(GetProcAddress(dll_,"t5c_wgpu_debug_bitmap"));
         // Optional additive ABI; older presenter DLLs remain supported.
         uploadSprite_ = reinterpret_cast<UploadSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_upload_sprite"));
@@ -339,9 +343,14 @@ public:
                         const auto& motion=t5c::render::WorldMotion();
                         // Stage only complete, unzoomed resident world updates
                         // eligible for retained-cursor high-frequency presents.
-                        if (retainCursor && motion_ && motion.ready)
-                            motion_(presenter_,motion.sequence,motion.world,motion.cameraX,motion.cameraY,
+                        if (retainCursor && motion_ && motion.ready) {
+                            static const bool actorIds=!t5c::render::EnvEquals("T5C_WORLD_GPU_ACTOR_IDS","0");
+                            const bool tagged=actorIds && motionTagged_ && nck.owned &&
+                                motionTagged_(presenter_,motion.sequence,motion.world,motion.cameraX,motion.cameraY,
+                                    motion.time,motion.actors.data(),motion.count,nck.drawActors.data(),static_cast<unsigned>(nck.draws.size()))!=0;
+                            if (!tagged) motion_(presenter_,motion.sequence,motion.world,motion.cameraX,motion.cameraY,
                                 motion.time,motion.actors.data(),motion.count);
+                        }
                         if (++residentStaged_==1) Log("resident world lighting staged; no synchronous GPU readback");
                         if (nck.owned) ++residentSpritesStaged_;
                         if ((nck.owned && (residentSpritesStaged_==1 || residentSpritesStaged_%150==0)) ||

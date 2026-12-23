@@ -54,7 +54,7 @@ mod windows_presenter {
         resident: Option<super::world_resident::ResidentWorld>,
         resident_ready: bool,
         motion:Option<super::world_motion::MotionRenderer>,
-        motion_pending:Option<super::world_motion::Snapshot>,
+        motion_pending:Option<(super::world_motion::Snapshot,Vec<super::world_motion::ActorKey>)>,
         motion_failed:bool,
         resident_presented: u64,
         resident_sprite_ready: super::world_resident::SpriteStats,
@@ -341,7 +341,7 @@ mod windows_presenter {
             let view = output.texture.create_view(&Default::default());
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("T5C present") });
             let mut motion_active=false;
-            if let Some((snapshot,(lit,reference,epoch)))=motion_pending.zip(
+            if let Some(((snapshot,actor_keys),(lit,reference,epoch)))=motion_pending.zip(
                 if resident_ready {self.resident.as_ref().and_then(|r|r.motion_input())} else {None}) {
                 if self.motion.is_none() && !self.motion_failed {
                     match super::world_motion::MotionRenderer::new(&self.device,self.config.format) {
@@ -350,7 +350,9 @@ mod windows_presenter {
                     }
                 }
                 if let Some(m)=self.motion.as_mut() {
-                    motion_active=m.prepare(&self.device,&self.queue,&mut encoder,snapshot,lit,reference,&frame.texture,epoch);
+                    let (active,slots)=m.prepare(&self.device,&self.queue,&mut encoder,snapshot,lit,reference,&frame.texture,epoch,&actor_keys);
+                    motion_active=active;
+                    if let Some(r)=&self.resident {r.set_actor_slots(&self.queue,&slots);}
                 }
             } else if let Some(m)=self.motion.as_mut() {m.invalidate();}
             let resident = if resident_ready {
@@ -785,27 +787,56 @@ mod windows_presenter {
         }
     }
 
+    // Validate the frame's parallel draw IDs without changing the existing
+    // resident mixed ABI or the original motion export.
+    fn stage_motion(p:&mut Presenter,sequence:u32,world:u32,camera_x:i32,camera_y:i32,time_ms:u64,
+        samples:Vec<super::world_motion::ActorSample>,keys:Vec<super::world_motion::ActorKey>)->Result<(),String> {
+        use super::world_motion::Snapshot;
+        p.motion_pending=None;
+        if !p.resident_ready {return Err("motion requires staged resident world".into());}
+        if !keys.is_empty() && p.resident.as_ref().map(|r|r.draw_count())!=Some(keys.len()) {
+            return Err("motion draw keys must match the staged draw count".into());
+        }
+        let frame=p.frame.as_ref().ok_or("motion frame missing")?;
+        let snapshot=Snapshot {sequence,world,camera:[camera_x,camera_y],time_ms,dims:[frame.width,frame.height],actors:samples};
+        if !snapshot.valid() {return Err("invalid motion snapshot".into());}
+        p.motion_pending=Some((snapshot,keys));
+        Ok(())
+    }
     // Metadata belongs to the exact staged frame, never to a gameplay update.
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_world_motion(handle:*mut c_void,sequence:u32,world:u32,
         camera_x:i32,camera_y:i32,time_ms:u64,actors:*const super::world_motion::ActorSample,count:u32)->i32 {
         ffi_result(catch_unwind(AssertUnwindSafe(|| {
-            use super::world_motion::{Snapshot,MAX_ACTORS};
-            if handle.is_null() || count as usize>MAX_ACTORS || (count!=0 && actors.is_null()) {
+            use super::world_motion::{ActorSample,MAX_ACTORS};
+            if handle.is_null() || count as usize>MAX_ACTORS ||
+                (count!=0 && (actors.is_null() || actors as usize%std::mem::align_of::<ActorSample>()!=0)) {
                 return Err("invalid world motion ABI arguments".into());
             }
             let p=unsafe {&mut *handle.cast::<Presenter>()};
-            p.motion_pending=None;
-            if !p.resident_ready {return Err("motion requires staged resident world".into());}
-            let frame=p.frame.as_ref().ok_or("motion frame missing")?;
             let samples=if count==0 {Vec::new()} else {unsafe {std::slice::from_raw_parts(actors,count as usize)}.to_vec()};
-            let snapshot=Snapshot {sequence,world,camera:[camera_x,camera_y],time_ms,dims:[frame.width,frame.height],actors:samples};
-            if !snapshot.valid() {return Err("invalid motion snapshot".into());}
-            p.motion_pending=Some(snapshot);
-            Ok(())
+            stage_motion(p,sequence,world,camera_x,camera_y,time_ms,samples,Vec::new())
         })))
     }
 
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_world_motion_tagged(handle:*mut c_void,sequence:u32,world:u32,
+        camera_x:i32,camera_y:i32,time_ms:u64,actors:*const super::world_motion::ActorSample,count:u32,
+        keys:*const super::world_motion::ActorKey,key_count:u32)->i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            use super::world_motion::{ActorKey,ActorSample,MAX_ACTORS};
+            if handle.is_null() || count as usize>MAX_ACTORS || key_count==0 ||
+                key_count as usize>super::world_resident::MAX_SPRITES ||
+                (count!=0 && (actors.is_null() || actors as usize%std::mem::align_of::<ActorSample>()!=0)) ||
+                keys.is_null() || keys as usize%std::mem::align_of::<ActorKey>()!=0 {
+                return Err("invalid tagged world motion ABI arguments".into());
+            }
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            let samples=if count==0 {Vec::new()} else {unsafe {std::slice::from_raw_parts(actors,count as usize)}.to_vec()};
+            let keys=unsafe {std::slice::from_raw_parts(keys,key_count as usize)}.to_vec();
+            stage_motion(p,sequence,world,camera_x,camera_y,time_ms,samples,keys)
+        })))
+    }
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_resident_world(
         handle:*mut c_void,source:*const u8,source_len:usize,light:*const u8,light_len:usize,
@@ -933,6 +964,8 @@ mod windows_presenter {
                 assert_eq!(t5c_wgpu_world_nck_patch(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null_mut(),0,1,1),0);
                 assert_eq!(t5c_wgpu_world_nck_patch_async(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null_mut(),0,1,1),0);
                 assert_eq!(t5c_wgpu_world_motion(ptr::null_mut(),0,0,0,0,0,ptr::null(),0),0);
+                assert_eq!(t5c_wgpu_world_motion_tagged(ptr::null_mut(),0,0,0,0,0,ptr::null(),0,ptr::null(),0),0);
+                assert_eq!(std::mem::size_of::<super::super::world_motion::ActorKey>(),8);
                 assert_eq!(t5c_wgpu_resident_world(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null(),0,2,2,0,0,0),0);
                 assert_eq!(t5c_wgpu_resident_world_sprites(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null(),0,2,2,0,0,0,
                     ptr::null(),0,ptr::null(),0,ptr::null(),0,0),0);

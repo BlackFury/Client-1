@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include <array>
 
 // Portable ordered mixed sprite records. RAW data remains RGB565 (two pixels
 // per u32, last word padded when odd); NCK uses original-run RGBA8 masks.
@@ -11,6 +12,9 @@ struct ResidentSpriteDraw {
     std::uint32_t offsetWords,x,y,width,height,format,keyed,low,high;
 };
 static_assert(sizeof(ResidentSpriteDraw)==36,"resident mixed sprite ABI");
+// Parallel metadata, never reinterprets the existing mixed draw record.
+struct SpriteActorKey {std::uint32_t id=0,kind=0;};
+static_assert(sizeof(SpriteActorKey)==8,"resident draw actor ABI");
 
 class ResidentSpriteBatch {
 public:
@@ -30,21 +34,21 @@ public:
         if (!CanCapture() || raw>=MaxPerKind || rawAttempts>=MaxAttempts || rawBytes>=MaxRawBytes) return false;
         ++rawAttempts;return true;
     }
-    bool Append(const unsigned char* mask,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,bool mirrored) {
+    bool Append(const unsigned char* mask,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,bool mirrored,SpriteActorKey actor={}) {
         if (!ValidRect(mask,x,y,w,h) || normal+mirror>=MaxPerKind ||
             len!=static_cast<std::size_t>(w)*h*4 || len>MaxNckBytes-nckBytes) return false;
-        if (!AppendBytes(mask,len,len,x,y,w,h,Nck,0,0,0)) return false;
+        if (!AppendBytes(mask,len,len,x,y,w,h,Nck,0,0,0,actor)) return false;
         nckBytes+=static_cast<unsigned>(len);
         if (mirrored) ++mirror;else ++normal;
         return true;
     }
     bool AppendRaw(const unsigned char* packed,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,
-                   bool keyed,unsigned low,unsigned high) {
+                   bool keyed,unsigned low,unsigned high,SpriteActorKey actor={}) {
         if (!ValidRect(packed,x,y,w,h) || raw>=MaxPerKind ||
             len!=static_cast<std::size_t>(w)*h*2 || (keyed && low>high)) return false;
         const auto padded=(len+3)&~static_cast<std::size_t>(3);
         if (padded>MaxRawBytes-rawBytes ||
-            !AppendBytes(packed,len,padded,x,y,w,h,Raw,keyed?1u:0u,keyed?low:0u,keyed?high:0u)) return false;
+            !AppendBytes(packed,len,padded,x,y,w,h,Raw,keyed?1u:0u,keyed?low:0u,keyed?high:0u,actor)) return false;
         rawBytes+=static_cast<unsigned>(padded);++raw;if(keyed) ++rawKeyed;
         return true;
     }
@@ -113,6 +117,7 @@ public:
         return true;
     }
     std::vector<ResidentSpriteDraw> draws;
+    std::array<SpriteActorKey,MaxDraws> drawActors={};
     std::vector<unsigned char> pixels,owners;
     unsigned attempts=0,normal=0,mirror=0,rawAttempts=0,raw=0,rawKeyed=0,rawBytes=0,nckBytes=0,
         owned=0,nckOwned=0,rawOwned=0,conflicts=0,overlaps=0;
@@ -128,13 +133,14 @@ private:
             x<=width_ && y<=height_ && w<=width_-x && h<=height_-y;
     }
     bool AppendBytes(const unsigned char* data,std::size_t len,std::size_t padded,
-                     unsigned x,unsigned y,unsigned w,unsigned h,unsigned format,unsigned keyed,unsigned low,unsigned high) {
+                     unsigned x,unsigned y,unsigned w,unsigned h,unsigned format,unsigned keyed,unsigned low,unsigned high,SpriteActorKey actor) {
         const auto old=pixels.size();
         if (padded>MaxBytes-old) return false;
         try {
             pixels.insert(pixels.end(),data,data+len);
             pixels.resize(old+padded,0);
             draws.push_back({static_cast<std::uint32_t>(old/4),x,y,w,h,format,keyed,low,high});
+            drawActors[draws.size()-1]=actor;
         } catch (...) {
             pixels.resize(old);
             return false;

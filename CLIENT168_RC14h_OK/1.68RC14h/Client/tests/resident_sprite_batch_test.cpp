@@ -87,4 +87,17 @@ int main() {
     assert(batch.Prepare(blackSource,2,2));
     assert(batch.owners[0]==3 && batch.shadowOwned==1 && batch.pixels[8]==0 && batch.pixels[9]==0 && batch.pixels[10]==1);
     std::puts("Resident alpha shadows: coverage, union, opaque occlusion and CPU conflict PASS");
+
+    // Actor metadata is parallel to successfully appended records, not
+    // attempts, and resets with new draw indices after a frame reset.
+    batch.Reset(4,2);
+    assert(batch.Append(blue,sizeof(blue),0,0,1,1,false,{123,4}));
+    assert(!batch.Append(blue,sizeof(blue),4,0,1,1,false,{999,9}));
+    assert(batch.AppendRaw(black,2,1,0,1,1,false,0,0,{456,7}));
+    assert(batch.drawActors[0].id==123 && batch.drawActors[0].kind==4);
+    assert(batch.drawActors[1].id==456 && batch.drawActors[1].kind==7);
+    batch.Reset(2,2);
+    assert(batch.Append(blue,sizeof(blue),0,0,1,1,false));
+    assert(batch.drawActors[0].id==0 && batch.drawActors[0].kind==0);
+    std::puts("Resident parallel actor keys: RAW/NCK order, rejected draw, reset PASS");
 }

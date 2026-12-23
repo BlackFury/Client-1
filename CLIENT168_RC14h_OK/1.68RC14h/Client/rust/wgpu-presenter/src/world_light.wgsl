@@ -15,7 +15,11 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> VertexOut {
     out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
     return out;
 }
-struct LightParams { mode: u32, mask: u32, step: u32, sprite_count: u32, }
+struct LightParams {
+    mode: u32, mask: u32, step: u32, sprite_count: u32,
+    // Small parallel table of 32 actor tags, padded as vec4 uniforms.
+    actor_tags: array<vec4<u32>,8>,
+}
 @group(0) @binding(0) var source: texture_2d<u32>;
 @group(0) @binding(1) var lightmap: texture_2d<u32>;
 @group(0) @binding(2) var<uniform> light_params: LightParams;
@@ -32,7 +36,9 @@ fn prelight_pixel(pos: vec2<i32>) -> u32 {
     if light_params.sprite_count == 0u { return base; }
     let owner = textureLoad(sprite_owners, pos, 0).r;
     if owner == 0u || owner > light_params.sprite_count { return base; }
-    let d = sprite_draws[owner - 1u];
+    let draw_index=owner-1u;
+    let actor_tag=light_params.actor_tags[draw_index/4u][draw_index%4u];
+    let d = sprite_draws[draw_index];
     let xy = vec2<u32>(pos);
     if xy.x < d.x || xy.y < d.y { return base; }
     let sprite_pos = xy - vec2<u32>(d.x,d.y);
@@ -45,7 +51,7 @@ fn prelight_pixel(pos: vec2<i32>) -> u32 {
         if index >= arrayLength(&sprite_pixels) { return base; }
         let packed = (sprite_pixels[index] >> ((sprite_index & 1u) * 16u)) & 65535u;
         if d.keyed != 0u && packed >= d.low && packed <= d.high { return base; }
-        return packed;
+        return packed | (actor_tag << 24u);
     }
     if d.format != 0u { return base; }
     let index = d.offset_words + sprite_index;
@@ -61,7 +67,7 @@ fn prelight_pixel(pos: vec2<i32>) -> u32 {
     if coverage != 255u { return base; }
     // CPU upload is deliberately zero at owned pixels: resolve the original
     // NCK mask color directly on the GPU, then shade with the normal lightmap.
-    return (((rgba & 255u) >> 3u) << 11u) |
+    return (actor_tag << 24u) | (((rgba & 255u) >> 3u) << 11u) |
            ((((rgba >> 8u) & 255u) >> 2u) << 5u) |
            (((rgba >> 16u) & 255u) >> 3u);
 }
@@ -90,5 +96,9 @@ fn fs_light(in: VertexOut) -> @location(0) vec4<f32> {
     // Black alpha=0.5 over the lit RGB8 background, in the same display
     // color space as the legacy 50%-coverage black dither. No checker parity.
     let color=unpack565(shaded);
-    return vec4<f32>(color * select(1.0,0.5,(packed_sample & 65536u)!=0u), 1.0);
+    let tag=packed_sample >> 24u;
+    // The alpha byte of the internal lit texture is not output transparency:
+    // final composition reads RGB only. 255 denotes untracked geometry.
+    let identity=select(1.0,f32(tag)/255.0,tag>0u && tag<=128u);
+    return vec4<f32>(color * select(1.0,0.5,(packed_sample & 65536u)!=0u), identity);
 }

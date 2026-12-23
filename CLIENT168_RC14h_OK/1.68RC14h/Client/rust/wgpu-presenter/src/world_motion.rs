@@ -4,6 +4,35 @@ use std::time::Instant;
 
 pub const MAX_ACTORS:usize=128;
 const CELL:u32=16;
+const MAX_DRAW_KEYS:usize=super::world_resident::MAX_SPRITES;
+const PARAM_BYTES:usize=16+MAX_ACTORS*16;
+#[repr(C)]
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct ActorKey {pub id:u32,pub kind:u32}
+type Slots=[Option<ActorKey>;MAX_ACTORS];
+impl ActorSample {
+    fn key(&self)->ActorKey {ActorKey{id:self.id,kind:self.kind}}
+}
+// Keep an ID's slot while present. Never allocate a departed actor's slot to
+// a newcomer during the immediately following frame: history may still hold it.
+fn assign_slots(previous:&Slots,current:&Snapshot)->Slots {
+    let mut next=[None;MAX_ACTORS];
+    for a in current.actors.iter().filter(|a|a.ambiguous==0) {
+        let key=a.key();
+        if let Some(i)=previous.iter().position(|v|*v==Some(key)) {next[i]=Some(key);}
+        else if let Some(i)=(0..MAX_ACTORS).find(|&i|previous[i].is_none() && next[i].is_none()) {next[i]=Some(key);}
+    }
+    next
+}
+fn draw_slots(slots:&Slots,draws:&[ActorKey])->[u32;MAX_DRAW_KEYS] {
+    let mut result=[0;MAX_DRAW_KEYS];
+    for (i,key) in draws.iter().take(MAX_DRAW_KEYS).enumerate() {
+        if key.id!=0 {
+            if let Some(j)=slots.iter().position(|v|*v==Some(*key)) {result[i]=(j+1) as u32;}
+        }
+    }
+    result
+}
 #[repr(C)]
 #[derive(Clone,Copy,Debug,Default)]
 pub struct ActorSample {
@@ -24,19 +53,29 @@ impl Snapshot {
 }
 struct Plan {
     camera:[i32;2],grid_dims:[u32;2],grid:Vec<u8>,interval_ms:u64,actors:usize,
+    vectors:[[i32;4];MAX_ACTORS],
 }
 fn delta(a:i32,b:i32,limit:i32)->Option<i32> {
     let v=a.checked_sub(b)?;
     (v>=-limit && v<=limit).then_some(v)
 }
+#[cfg(test)]
 fn plan(prev:&Snapshot,curr:&Snapshot)->Option<Plan> {
+    let slots=assign_slots(&assign_slots(&[None;MAX_ACTORS],prev),curr);
+    plan_with_slots(prev,curr,&slots)
+}
+fn plan_with_slots(prev:&Snapshot,curr:&Snapshot,slots:&Slots)->Option<Plan> {
     if !prev.valid() || !curr.valid() || prev.dims!=curr.dims || prev.world!=curr.world ||
         curr.sequence!=prev.sequence.wrapping_add(1) {return None;}
     let interval_ms=curr.time_ms.checked_sub(prev.time_ms)?;
     if !(8..=100).contains(&interval_ms) {return None;}
     let camera=[delta(prev.camera[0],curr.camera[0],8)?,delta(prev.camera[1],curr.camera[1],4)?];
     let grid_dims=[curr.dims[0].div_ceil(CELL),curr.dims[1].div_ceil(CELL)];
-    let mut grid=vec![0; (grid_dims[0]*grid_dims[1]*4) as usize];
+    // First plane preserves the historical vector grid. Second plane stores
+    // up to four exact actor slots per cell; 255 marks overflow/ambiguity.
+    let plane=(grid_dims[0]*grid_dims[1]*4) as usize;
+    let mut grid=vec![0;plane*2];
+    let mut vectors=[[0;4];MAX_ACTORS];
     let mut actors=0;
     for a in &curr.actors {
         let Some(b)=prev.actors.iter().find(|b|b.id==a.id && b.kind==a.kind) else {continue;};
@@ -51,16 +90,28 @@ fn plan(prev:&Snapshot,curr:&Snapshot)->Option<Plan> {
         let right=((a.right.max(b.right)+2) as u32).min(curr.dims[0]).div_ceil(CELL);
         let bottom=((a.bottom.max(b.bottom)+2) as u32).min(curr.dims[1]).div_ceil(CELL);
         let value=[(dx+128) as u8,(dy+128) as u8,1,0];
+        let slot=slots.iter().position(|v|*v==Some(a.key()));
+        if let Some(i)=slot {vectors[i]=[dx,dy,1,0];}
         for y in top..bottom {for x in left..right {
             let at=((y*grid_dims[0]+x)*4) as usize;
             let block=&mut grid[at..at+4];
             if block[2]==0 {block.copy_from_slice(&value);}
             else if block!=&value[..] {block[2]=2;}
+            if let Some(i)=slot {
+                let tag=(i+1) as u8;
+                let list=&mut grid[plane+at..plane+at+4];
+                if list[0]!=255 && !list.contains(&tag) {
+                    if let Some(empty)=list.iter_mut().find(|p|**p==0) {*empty=tag;}
+                    else {list.fill(255);}
+                }
+            }
         }}
     }
-    let actor_motion=grid.chunks_exact(4).any(|p|p[2]==1 && [p[0] as i32-128,p[1] as i32-128]!=camera);
+    // Exact IDs also enable interpolation in cells with conflicting vectors.
+    let actor_motion=grid[..plane].chunks_exact(4).any(|p|p[2]==1 && [p[0] as i32-128,p[1] as i32-128]!=camera)
+        || vectors.iter().any(|v|v[2]!=0 && [v[0],v[1]]!=camera);
     if camera==[0,0] && !actor_motion {return None;}
-    Some(Plan {camera,grid_dims,grid,interval_ms,actors})
+    Some(Plan {camera,grid_dims:[grid_dims[0],grid_dims[1]*2],grid,interval_ms,actors,vectors})
 }
 fn extent(d:[u32;2])->wgpu::Extent3d {wgpu::Extent3d {width:d[0],height:d[1],depth_or_array_layers:1}}
 fn tex(device:&wgpu::Device,d:[u32;2],format:wgpu::TextureFormat)->wgpu::Texture {
@@ -75,7 +126,7 @@ pub struct MotionRenderer {
     layout:wgpu::BindGroupLayout,pipeline:wgpu::RenderPipeline,params:wgpu::Buffer,
     history:Option<(wgpu::Texture,wgpu::Texture,[u32;2])>,last:Option<(Snapshot,u64)>,
     bind:Option<wgpu::BindGroup>,active:Option<Plan>,start:Instant,
-    presents:u64,refreshes:u64,
+    presents:u64,refreshes:u64,slots:Slots,tagged_draws:usize,
 }
 impl MotionRenderer {
     pub fn new(device:&wgpu::Device,output:wgpu::TextureFormat)->Result<Self,String> {
@@ -87,23 +138,32 @@ impl MotionRenderer {
         }).collect();
         entries.push(wgpu::BindGroupLayoutEntry {binding:5,visibility:wgpu::ShaderStages::FRAGMENT,
             ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,
-                min_binding_size:wgpu::BufferSize::new(16)},count:None});
+                min_binding_size:wgpu::BufferSize::new(PARAM_BYTES as u64)},count:None});
         let layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {label:Some("motion inputs"),entries:&entries});
         let pipeline=super::world_resident::pipeline(device,"T5C motion composition",&layout,include_str!("world_motion.wgsl"),output,
             if output.is_srgb() {"fs_srgb"} else {"fs_linear"});
-        let params=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C motion parameters"),size:16,
+        let params=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C motion parameters"),size:PARAM_BYTES as u64,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("motion pipeline validation: {e}"));}
-        Ok(Self {layout,pipeline,params,history:None,last:None,bind:None,active:None,start:Instant::now(),presents:0,refreshes:0})
+        Ok(Self {layout,pipeline,params,history:None,last:None,bind:None,active:None,start:Instant::now(),presents:0,refreshes:0,slots:[None;MAX_ACTORS],tagged_draws:0})
     }
-    pub fn invalidate(&mut self) {self.last=None;self.bind=None;self.active=None;}
+    pub fn invalidate(&mut self) {self.last=None;self.bind=None;self.active=None;self.slots=[None;MAX_ACTORS];self.tagged_draws=0;}
     pub fn prepare(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,
-        snapshot:Snapshot,lit:&wgpu::Texture,reference:&wgpu::Texture,final_frame:&wgpu::Texture,epoch:u64)->bool {
+        snapshot:Snapshot,lit:&wgpu::Texture,reference:&wgpu::Texture,final_frame:&wgpu::Texture,epoch:u64,
+        draw_keys:&[ActorKey])->(bool,[u32;MAX_DRAW_KEYS]) {
         self.bind=None; self.active=None;
-        let next=self.last.as_ref().and_then(|(previous,old_epoch)|if *old_epoch==epoch {plan(previous,&snapshot)} else {None});
+        let current_slots=assign_slots(&self.slots,&snapshot);
+        let tags=draw_slots(&current_slots,draw_keys);
+        self.tagged_draws=tags.iter().filter(|&&t|t!=0).count();
+        let mut visible_slots=current_slots;
+        for (i,key) in visible_slots.iter_mut().enumerate() {
+            if !tags.contains(&((i+1) as u32)) {*key=None;}
+        }
+        let next=self.last.as_ref().and_then(|(previous,old_epoch)|if *old_epoch==epoch {plan_with_slots(previous,&snapshot,&visible_slots)} else {None});
+        self.slots=current_slots;
         let dims=snapshot.dims;
         self.last=Some((snapshot,epoch));
-        let Some(p)=next else {return false;};
+        let Some(p)=next else {return (false,tags);};
         if self.history.as_ref().map(|t|t.2)!=Some(dims) {
             self.history=Some((tex(device,dims,wgpu::TextureFormat::Rgba8Unorm),
                 tex(device,p.grid_dims,wgpu::TextureFormat::Rgba8Uint),dims));
@@ -118,9 +178,14 @@ impl MotionRenderer {
             binding:i as u32,resource:wgpu::BindingResource::TextureView(v)}).collect();
         entries.push(wgpu::BindGroupEntry {binding:5,resource:self.params.as_entire_binding()});
         self.bind=Some(device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("motion composition"),layout:&self.layout,entries:&entries}));
+        let mut vector_bytes=[0u8;MAX_ACTORS*16];
+        for (record,v) in vector_bytes.chunks_exact_mut(16).zip(&p.vectors) {
+            for (field,value) in record.chunks_exact_mut(4).zip(v) {field.copy_from_slice(&value.to_le_bytes());}
+        }
+        queue.write_buffer(&self.params,16,&vector_bytes);
         self.active=Some(p);
         self.phase(queue,0.5);
-        true
+        (true,tags)
     }
     pub fn phase(&self,queue:&wgpu::Queue,value:f32) {
         if let Some(p)=&self.active {
@@ -145,8 +210,8 @@ impl MotionRenderer {
         self.presents+=1;
         if refresh {self.refreshes+=1;}
         if self.presents==1 || self.presents%150==0 {
-            Some(format!("world-motion: presented={} interpolated_refreshes={} camera=({}, {}) actor_vectors={} interval_ms={} GPU history copy; screen-anchored shadow phase guard; no simulation step/readback",
-                self.presents,self.refreshes,p.camera[0],p.camera[1],p.actors,p.interval_ms))
+            Some(format!("world-motion: presented={} interpolated_refreshes={} camera=({}, {}) actor_vectors={} tagged_draws={} interval_ms={} GPU identity/motion history; shadow phase guard; no simulation step/readback",
+                self.presents,self.refreshes,p.camera[0],p.camera[1],p.actors,self.tagged_draws,p.interval_ms))
         } else {None}
     }
 }
@@ -182,7 +247,9 @@ mod tests {
     #[test] fn conflicting_actor_vectors_are_not_guessed() {
         let p=s(0,[0,0],vec![a(1,24,24),a(2,24,24)]);
         let n=s(1,[0,0],vec![a(1,26,24),a(2,22,24)]);
-        assert!(plan(&p,&n).is_none());
+        // Old grid rejects this region, but exact actor slots are independent.
+        let planned=plan(&p,&n).unwrap();
+        assert_eq!(planned.grid[20+2],2);
         let mut n=s(1,[0,0],vec![a(1,26,24)]);
         n.actors[0].ambiguous=1;
         assert!(plan(&p,&n).is_none());
@@ -226,8 +293,8 @@ mod tests {
         let output=wgpu::TextureFormat::Rgba8Unorm;
         let mut motion=MotionRenderer::new(&device,output).unwrap();
         let mut enc=device.create_command_encoder(&Default::default());
-        assert!(!motion.prepare(&device,&queue,&mut enc,p,&lit,&reference,&final_frame,1));
-        assert!(motion.prepare(&device,&queue,&mut enc,n,&lit,&reference,&final_frame,1));
+        assert!(!motion.prepare(&device,&queue,&mut enc,p,&lit,&reference,&final_frame,1,&[]).0);
+        assert!(motion.prepare(&device,&queue,&mut enc,n,&lit,&reference,&final_frame,1,&[]).0);
         enc.copy_texture_to_texture(image(&incoming),image(&lit),extent(dims));
         let target=device.create_texture(&wgpu::TextureDescriptor {label:Some("test motion output"),size:extent(dims),
             mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:output,
@@ -264,6 +331,101 @@ mod tests {
         assert_eq!(pixel(6,0),[0,255,0,255]); // fixed overlay
         drop(data);buffer.unmap();
         eprintln!("GPU motion: prior texture copy, odd camera midpoint, independent actor, fixed overlay and shadow parity passed ({:?})",adapter.get_info().backend);
+    }
+
+    #[test]
+    fn stable_tags_are_not_reused_for_departed_or_ambiguous_actors() {
+        let p=s(0,[0,0],vec![a(1,24,24),a(2,32,32)]);
+        let first=assign_slots(&[None;MAX_ACTORS],&p);
+        let mut n=s(1,[0,0],vec![a(2,30,32),a(3,30,30),a(4,32,32)]);
+        n.actors[2].ambiguous=1;
+        let second=assign_slots(&first,&n);
+        let tags=draw_slots(&second,&[ActorKey{id:2,kind:1},ActorKey{id:3,kind:1},
+            ActorKey{id:1,kind:1},ActorKey{id:4,kind:1},ActorKey{id:2,kind:9}]);
+        assert_eq!(&tags[..5],&[2,3,0,0,0]);
+        // Fifth overlapping actor overflows the four-entry candidate cell.
+        let prev=s(0,[0,0],(1..=5).map(|id|a(id,24,24)).collect());
+        let next=s(1,[1,0],(1..=5).map(|id|a(id,24,24)).collect());
+        let pl=plan(&prev,&next).unwrap();
+        assert_eq!(&pl.grid[64+20..64+24],&[255;4]);
+        assert_eq!(std::mem::size_of::<ActorKey>(),8);
+    }
+    #[test] fn headless_tagged_independent_actor_motion_and_overlay() {
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("motion GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("motion test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let dims=[64,16];
+        let make_lit=||device.create_texture(&wgpu::TextureDescriptor {label:Some("test motion lit"),
+            size:extent(dims),mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,
+            format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST|
+                wgpu::TextureUsages::COPY_SRC,view_formats:&[]});
+        let lit=make_lit();let incoming=make_lit();
+        let reference=tex(&device,dims,wgpu::TextureFormat::R16Uint);
+        let final_frame=tex(&device,dims,wgpu::TextureFormat::R16Uint);
+        let pixels=|a_x:u32,b_x:u32,a_color:[u8;4],b_color:[u8;4]|->Vec<u8> {
+            (0..dims[1]).flat_map(|y|(0..dims[0]).flat_map(|x| {
+                if y<8 && (a_x..a_x+4).contains(&x) {a_color}
+                else if y>=8 && (b_x..b_x+4).contains(&x) {b_color}
+                else {[20,20,20,255]}
+            }).collect::<Vec<_>>()).collect()
+        };
+        let upload=|t:&wgpu::Texture,data:&[u8],bpp:u32|queue.write_texture(image(t),data,
+            wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(dims[0]*bpp),rows_per_image:Some(dims[1])},extent(dims));
+        // Both actor bounds occupy the same coarse 16x16 cell; they move in
+        // opposite directions and their animation RGB changes completely.
+        upload(&lit,&pixels(4,14,[255,0,0,1],[0,0,255,2]),4);
+        upload(&incoming,&pixels(8,10,[255,255,0,1],[0,255,0,2]),4);
+        upload(&reference,&vec![0;64*16*2],2);
+        let mut final_bytes=vec![0;64*16*2];
+        final_bytes[(64+7)*2..(64+8)*2].copy_from_slice(&0xf81fu16.to_le_bytes());
+        upload(&final_frame,&final_bytes,2);
+        let mut p=s(0,[0,0],vec![a(1,5,4),a(2,15,12)]);p.dims=dims;
+        // Reorder the actor list; stable tags cannot depend on draw order.
+        let mut n=s(1,[0,0],vec![a(2,11,12),a(1,9,4)]);n.dims=dims;
+        let keys=[ActorKey{id:1,kind:1},ActorKey{id:2,kind:1}];
+        let output=wgpu::TextureFormat::Rgba8Unorm;
+        let mut motion=MotionRenderer::new(&device,output).unwrap();
+        let mut enc=device.create_command_encoder(&Default::default());
+        let (active,old_tags)=motion.prepare(&device,&queue,&mut enc,p,&lit,&reference,&final_frame,1,&keys);
+        assert!(!active);assert_eq!(&old_tags[..2],&[1,2]);
+        let (active,new_tags)=motion.prepare(&device,&queue,&mut enc,n,&lit,&reference,&final_frame,1,&keys);
+        assert!(active);assert_eq!(&new_tags[..2],&[1,2]);
+        assert_eq!(motion.active.as_ref().unwrap().grid[2],2); // coarse conflict
+        enc.copy_texture_to_texture(image(&incoming),image(&lit),extent(dims));
+        let target=device.create_texture(&wgpu::TextureDescriptor {label:Some("test motion output"),size:extent(dims),
+            mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:output,
+            usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]});
+        let view=target.create_view(&Default::default());
+        let buffer=device.create_buffer(&wgpu::BufferDescriptor {label:Some("TEST ONLY motion readback"),
+            size:64*16*4,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
+        {
+            let at=[Some(wgpu::RenderPassColorAttachment {view:&view,resolve_target:None,
+                ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
+            let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor {label:Some("motion midpoint"),color_attachments:&at,
+                depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+            assert!(motion.draw(&mut pass));
+        }
+        enc.copy_texture_to_buffer(image(&target),wgpu::ImageCopyBuffer {buffer:&buffer,
+            layout:wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(256),rows_per_image:Some(16)}},extent(dims));
+        queue.submit(Some(enc.finish()));
+        let slice=buffer.slice(..);let (tx,rx)=std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read,move |v|{let _=tx.send(v);});device.poll(wgpu::Maintain::Wait);
+        rx.recv().unwrap().unwrap();
+        let data=slice.get_mapped_range();
+        let pixel=|x:usize,y:usize|->[u8;4] {data[(y*64+x)*4..(y*64+x+1)*4].try_into().unwrap()};
+        assert_eq!(pixel(6,4),[255,255,0,255]); // yellow actor moves independently
+        assert_eq!(pixel(9,4),[255,255,0,255]);
+        assert_eq!(pixel(5,4),[20,20,20,255]);
+        assert_eq!(pixel(15,12),[0,255,0,255]); // green actor moves the other way
+        assert_eq!(pixel(12,12),[0,255,0,255]);
+        assert_eq!(pixel(16,12),[20,20,20,255]);
+        assert_eq!(pixel(7,1),[255,0,255,255]); // post-light overlay remains fixed
+        drop(data);buffer.unmap();
+        eprintln!("GPU motion: stable exact identities, changing animation RGB, opposite actor motion, fixed overlay PASS ({:?})",adapter.get_info().backend);
     }
 
 }

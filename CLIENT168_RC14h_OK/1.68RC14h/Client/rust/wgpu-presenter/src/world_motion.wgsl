@@ -21,7 +21,10 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> VertexOut {
 @group(0) @binding(3) var cpu_final: texture_2d<u32>;
 
 @group(0) @binding(4) var motion_grid: texture_2d<u32>;
-struct Params { phase: f32, dx: i32, dy: i32, unused: u32 }
+struct Params {
+    phase: f32, dx: i32, dy: i32, unused: u32,
+    actor_vectors: array<vec4<i32>,128>,
+}
 @group(0) @binding(5) var<uniform> params: Params;
 struct Candidate { color: vec3<f32>, error: f32 }
 fn inside(p: vec2<i32>, size: vec2<i32>) -> bool {
@@ -64,12 +67,42 @@ fn shadow_checker(p: vec2<i32>, size: vec2<i32>, center: vec3<f32>) -> bool {
     }
     return false;
 }
+fn actor_tag(c: vec4<f32>) -> u32 {
+    let v=u32(round(c.a*255.0));
+    return select(0u,v,v>0u && v<=128u);
+}
+fn tagged_candidate(q:vec2<i32>,tag:u32,size:vec2<i32>) -> Candidate {
+    if tag==0u || tag>128u {return Candidate(vec3<f32>(0.0),2.0);}
+    let v=params.actor_vectors[tag-1u];
+    if v.z==0 {return Candidate(vec3<f32>(0.0),2.0);}
+    let old=q-vec2<i32>(round(vec2<f32>(v.xy)*params.phase));
+    let now=old+v.xy;
+    if !inside(old,size) || !inside(now,size) {return Candidate(vec3<f32>(0.0),2.0);}
+    let previous=textureLoad(previous_world,old,0);
+    let current=textureLoad(lit_world,now,0);
+    // Exact visible sprite identity in both frames permits a changing
+    // animation or lighting color without confusing it with the background.
+    if actor_tag(previous)!=tag || actor_tag(current)!=tag {
+        return Candidate(vec3<f32>(0.0),2.0);
+    }
+    return Candidate(current.rgb,0.0);
+}
 fn candidate(q: vec2<i32>, v: vec2<i32>, size: vec2<i32>) -> Candidate {
     let old = q - vec2<i32>(round(vec2<f32>(v)*params.phase));
     let now = old+v;
     if !inside(old,size) || !inside(now,size) { return Candidate(vec3<f32>(0.0),2.0); }
-    let color = textureLoad(lit_world,now,0).rgb;
-    var error = color_error(textureLoad(previous_world,old,0).rgb,color);
+    let current_pixel=textureLoad(lit_world,now,0);
+    let previous_pixel=textureLoad(previous_world,old,0);
+    let color = current_pixel.rgb;
+    let current_tag=actor_tag(current_pixel);
+    let previous_tag=actor_tag(previous_pixel);
+    if current_tag!=0u || previous_tag!=0u {
+        // Do not drag a known actor along with the camera or another actor.
+        if current_tag!=previous_tag {return Candidate(color,2.0);}
+        let expected=params.actor_vectors[current_tag-1u];
+        if expected.z==0 || any(expected.xy!=v) {return Candidate(color,2.0);}
+    }
+    var error = color_error(previous_pixel.rgb,color);
     if error > 0.14 { return Candidate(color,2.0); }
     // Preserve the current screen-anchored shadow phase. Only reject a
     // candidate if it would flip a black/lit sample in a detected checker.
@@ -110,6 +143,22 @@ fn compose(in: VertexOut) -> vec3<f32> {
     let current = textureLoad(lit_world,coord,0).rgb;
     if params.phase >= 1.0 { return current; }
     let cam = vec2<i32>(params.dx,params.dy);
+    // Project exact actor silhouettes first, even where old coarse motion
+    // cells overlap. If two projected actors claim a pixel, keep the current
+    // ordered frame instead of guessing their depth at an intermediate time.
+    let grid_half=i32(textureDimensions(motion_grid).y)/2;
+    let list=textureLoad(motion_grid,coord/16+vec2<i32>(0,grid_half),0);
+    if list.x!=0u && list.x!=255u {
+        var count=0u;
+        var matched_color=vec3<f32>(0.0);
+        for (var i=0u;i<4u;i=i+1u) {
+            if list[i]==0u {break;}
+            let hit=tagged_candidate(coord,list[i],size);
+            if hit.error==0.0 {count+=1u;matched_color=hit.color;}
+        }
+        if count==1u {return matched_color;}
+        if count>1u {return current;}
+    }
     var best = candidate(coord,cam,size);
     let cell = textureLoad(motion_grid,coord/16,0);
     if cell.b == 1u {
