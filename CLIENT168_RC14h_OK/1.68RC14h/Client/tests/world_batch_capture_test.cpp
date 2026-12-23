@@ -1,4 +1,5 @@
 #include "WorldBatchCapture.h"
+#include "WorldLivePatch.h"
 #include <cassert>
 #include <vector>
 #include <iostream>
@@ -38,5 +39,17 @@ int main() {
     bounded.SetSize(4,2);
     for(unsigned i=0;i<BatchCapture::MaxAttempts;++i) {assert(bounded.BeginAttempt());bounded.Reject();}
     assert(!bounded.CanAttempt());
+    // Transactional live GPU patch publication: compare every row first,
+    // a mismatch in the LAST row may not overwrite earlier rows or padding.
+    Bytes dest={1,2,3,4,99,99,5,6,7,8,99,99};
+    const Bytes original=dest;
+    const Bytes prior={1,2,3,4,5,6,7,8}, next={8,7,6,5,4,3,2,1};
+    Bytes stale=prior;stale[7]=0;
+    assert(!TryPublishPatch(dest.data(),dest.size(),6,2,2,stale.data(),next.data(),next.size()) && dest==original);
+    assert(!TryPublishPatch(dest.data(),9,6,2,2,prior.data(),next.data(),next.size()) && dest==original);
+    assert(!TryPublishPatch(dest.data(),dest.size(),6,2,2,prior.data(),next.data(),7) && dest==original);
+    assert(TryPublishPatch(dest.data(),dest.size(),6,2,2,prior.data(),next.data(),next.size()));
+    assert(dest==Bytes({8,7,6,5,99,99,4,3,2,1,99,99}));
+    std::cout<<"Live NCK patch: checked full region, padding preserved, conflict atomic\n";
     std::cout<<"Ordered world capture: overlap, invisible CPU barrier, longest run, bounds passed\n";
 }

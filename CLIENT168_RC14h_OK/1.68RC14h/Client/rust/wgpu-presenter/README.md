@@ -575,3 +575,45 @@ attempts, decoded masks, no-ops, and rejected candidates. A RAW-only pass
 does not validate NCK. Walk near NPCs/players and change facing, ideally get a
 mixed overlapping batch with both formats and zero mismatches. Diagnostic
 readback/copies may cause short pauses. Unsupported operations remain CPU.
+
+### First opt-in live NCK world patch
+
+The last real-game Vulkan run passed all 31 full-frame comparisons
+(31,744,000 pixels, 227 NCK sprite draws including 103 mirrored, 320
+overlapping rectangle pairs and two mixed RAW/NCK batches). The 175
+intervening CPU write barriers and the absence of sampled NCK shadow writes
+mean it is not safe to defer entire world batches yet.
+
+`Lancer-T5C-GPU-monde.cmd` enables T5C_WORLD_GPU_LIVE=1 (windowed; use
+the argument plein-ecran for borderless). The normal launchers remain
+unchanged. This is a true, conservative GPU replacement of at most one
+eligible NCK draw per normal world frame, with at most two eligibility
+attempts. It does NOT run the direct CPU NCK draw after successful publication.
+The source is the original packed run stream and palette; only the clipped
+sprite extent and its current RGB565 background are uploaded. Shadow-writing
+NCK cases remain CPU until sampled in Vulkan gameplay. Other sprite types,
+world effects, terrain, lighting and subsequent legacy drawing remain CPU.
+
+The GPU composes into RGBA8 using the same tested pipelines as the parity
+probe. The readback is verified exactly (including transparent preservation,
+opaque black and lossless RGB565 expansion/repacking); output consists of
+actual GPU bytes repacked to RGB565, not software-composited pixels.
+The live surface is unlocked during GPU submit/poll. On relock all original
+rows and the layout must still match before any byte is overwritten; row
+padding is untouched. Rejected geometry, allocation failure, concurrent
+change, or GPU timeout/error fall back synchronously to the original CPU draw.
+The GPU live path is disabled for the draw thread after its first GPU failure;
+normal wgpu presentation and the previous diagnostic remain independent.
+A readback polling deadline of 40 ms is used in non-test builds, not a
+guarantee on GPU/driver calls. Diagnostic samples, if enabled simultaneously,
+use the original CPU reference path instead of live draws.
+
+The world-gpu-live lines are cumulative for the draw thread: frames, attempts,
+applied (actual GPU patch writes), normal/mirror, committed_pixels, fallback,
+rejected, shadows_deferred, gpu_failed, conflicts, lock_errors, elapsed
+total/max milliseconds and disabled. A successful live test requires applied
+greater than zero, both orientations where encountered, no unexpected fallback
+or visual regressions, and normal shutdown. Because each live patch still
+requires synchronous readback and verification, this first migration is not
+expected to be a performance improvement; later ordered GPU batches and
+GPU-resident lighting remove that synchronization.

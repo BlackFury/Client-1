@@ -8,18 +8,28 @@
 #include "WorldProbeAbi.h"
 #include "WorldBatchCapture.h"
 #include "RustNckDraw.h"
+#include "WorldLivePatch.h"
 
 namespace t5c { namespace world_capture {
 
-// Only used on sampled UpdateView calls. The old renderer still executes
-// every draw synchronously, with its original ordering and return values.
+// Live is explicitly opt-in. The diagnostic remains a separate CPU-reference
+// path. Live GPU patches are published synchronously at the exact NCK call site.
 class FrameScope {
 public:
     FrameScope(LPDIRECTDRAWSURFACE preLight,unsigned width,unsigned height,bool normalWorld)
         : previous_(Active()) {
         // Nested passes do not leak into the outer sample.
         Active()=nullptr;
-        if (previous_ || !normalWorld || !Enabled()) return;
+        if (previous_ || !normalWorld) return;
+        // A live scope spans every normal UpdateView; diagnostic sampling
+        // still uses the original five-second interval and original CPU draw.
+        live_=LiveEnabled() && preLight && width && height &&
+            width<=BatchCapture::MaxSide && height<=BatchCapture::MaxSide;
+        if (live_) {
+            preLight_=preLight;probeWidth_=width;probeHeight_=height;
+            Active()=this;
+        }
+        if (!Enabled()) return;
         static thread_local unsigned long long frame=0,next=0;
         frame_ = ++frame;
         const auto now=GetTickCount64();
@@ -39,6 +49,7 @@ public:
     }
     ~FrameScope() {
         Active()=previous_;
+        if (live_) FinishLive();
         if (!handle_) return;
         Summary s={};
         if (!t5c_world_capture_finish(handle_,complete_?1u:0u,&s)) {
@@ -65,7 +76,7 @@ public:
 
     static void Observe(const CV2Sprite& sprite,LONG x,LONG y,const V2SPRITEFX* fx,bool semi,unsigned char alpha) {
         auto* current=Active();
-        if (!current || !sprite.m_lpV2SpriteInfo || !fx) return;
+        if (!current || !current->handle_ || !sprite.m_lpV2SpriteInfo || !fx) return;
         const auto& h=sprite.m_lpV2SpriteInfo->Header;
         Command c={};
         c.comp=h.dwCompType;c.width=h.dwWidth;c.height=h.dwHeight;c.transparency=h.ushTransparency;c.transColor=h.ushTransColor;
@@ -95,7 +106,7 @@ public:
                           RECT& destination,RECT& sourceRect,bool keyed,bool simple) {
         const DWORD flags=DDBLTFAST_WAIT | (keyed ? DDBLTFAST_SRCCOLORKEY : 0);
         auto* current=Active();
-        if (!simple || !current || current->probeFailed_ || !target || target!=current->preLight_ ||
+        if (!simple || !current || !current->handle_ || current->probeFailed_ || !target || target!=current->preLight_ ||
             !source || source==target || !ProbeEnabled() || !current->probe_.CanAttempt() || current->rawAttempts_>=8) {
             return target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
         }
@@ -132,12 +143,39 @@ public:
     }
 
     // NCK original packed runs + palette + exact CPU destination layout.
-    // Always execute the authoritative CPU renderer once, independently of
-    // the mask; no CPU-result pixels are used as NCK texture inputs.
+    // Live mode replaces the CPU renderer only after committing verified GPU bytes.
+    // The diagnostic executes the original CPU draw independently.
     static HRESULT NckDraw(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,
                           const BYTE* palette,const NckDrawParams& params) {
         auto* current=Active();
-        if (!current || current->probeFailed_ || !target || target!=current->preLight_ ||
+        if (current && current->live_ && !current->handle_ && !current->liveDone_ &&
+            target && target==current->preLight_ && !LiveCounters().disabled &&
+            current->liveCandidates_<2) {
+            ++current->liveCandidates_;
+            auto& counters=LiveCounters();
+            ++counters.attempts;
+            const auto tick=GetTickCount64();
+            HRESULT result=DD_OK;
+            const LiveStatus status=current->LiveNck(target,data,dataLen,palette,params,result);
+            const auto elapsed=GetTickCount64()-tick;
+            counters.totalMs+=elapsed;
+            if (elapsed>counters.maxMs) counters.maxMs=elapsed;
+            if (status==LiveApplied) {
+                ++counters.applied;
+                if (FAILED(result)) ++counters.lockErrors;
+                if (params.flags&NckMirror) ++counters.mirror;else ++counters.normal;
+                current->liveDone_=true;
+                return result; // GPU bytes already written. DO NOT execute CPU draw.
+            }
+            if (status==LiveLockError) {++counters.lockErrors;current->liveDone_=true;return result;}
+            if (status==LiveGpuFailed) {++counters.gpuFailed;counters.disabled=true;current->liveDone_=true;}
+            else if (status==LiveBusy) {++counters.busy;current->liveDone_=true;}
+            else if (status==LiveConflict) {++counters.conflicts;current->liveDone_=true;}
+            else if (status==LiveShadow) ++counters.shadows;
+            else ++counters.rejected;
+            ++counters.fallback;
+        }
+        if (!current || !current->handle_ || current->probeFailed_ || !target || target!=current->preLight_ ||
             !ProbeEnabled() || !data || !dataLen || !palette || dataLen>1024*1024 ||
             params.spriteHeight>BatchCapture::MaxSprite || !current->probe_.BeginAttempt())
             return t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params);
@@ -168,6 +206,102 @@ public:
     }
 
 private:
+    enum LiveStatus { LiveRejected,LiveShadow,LiveGpuFailed,LiveBusy,LiveConflict,LiveLockError,LiveApplied };
+    struct LiveStats {
+        unsigned long long frames=0,attempts=0,applied=0,normal=0,mirror=0,shadows=0,rejected=0,
+            gpuFailed=0,busy=0,conflicts=0,fallback=0,lockErrors=0,pixels=0,totalMs=0,maxMs=0,nextLog=0;
+        bool disabled=false;
+    };
+    static LiveStats& LiveCounters() {static thread_local LiveStats stats;return stats;}
+    static bool LiveEnabled() {
+        static const bool enabled=[]() {
+            const bool on=t5c::render::EnvEquals("T5C_WORLD_GPU_LIVE","1");
+            if (on) t5c::render::TraceRenderLaunch("world-gpu-live",
+                "enabled: one verified NCK patch per normal world frame, CPU fallback, shadows excluded");
+            return on;
+        }();
+        return enabled;
+    }
+    void FinishLive() {
+        auto& s=LiveCounters();++s.frames;
+        const auto now=GetTickCount64();
+        if (now<s.nextLog) return;
+        s.nextLog=now+5000;
+        char msg[512]={};
+        sprintf_s(msg,sizeof(msg),
+            "frames=%llu attempts=%llu applied=%llu nck_normal=%llu nck_mirror=%llu committed_pixels=%llu "
+            "fallback=%llu rejected=%llu shadows_deferred=%llu gpu_failed=%llu bridge_busy=%llu conflicts=%llu lock_errors=%llu "
+            "total_ms=%llu max_ms=%llu disabled=%u mode=authoritative-verified-patch",
+            s.frames,s.attempts,s.applied,s.normal,s.mirror,s.pixels,s.fallback,s.rejected,s.shadows,s.gpuFailed,s.busy,
+            s.conflicts,s.lockErrors,s.totalMs,s.maxMs,s.disabled?1u:0u);
+        t5c::render::TraceRenderLaunch("world-gpu-live",msg);
+    }
+    LiveStatus LiveNck(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,const BYTE* palette,
+                       const NckDrawParams& params,HRESULT& status) {
+        if (!data || !dataLen || dataLen>1024*1024 || !palette || params.spriteHeight>BatchCapture::MaxSprite)
+            return LiveRejected;
+        DDPIXELFORMAT format={};format.dwSize=sizeof(format);
+        if (target->GetPixelFormat(&format)!=DD_OK || format.dwRGBBitCount!=16 ||
+            format.dwRBitMask!=0xf800 || format.dwGBitMask!=0x07e0 || format.dwBBitMask!=31) return LiveRejected;
+        // All buffers reserved before locks. No GPU work under a surface lock.
+        // Reuse per-thread storage (only the draw thread owns these buffers).
+        struct Scratch {std::vector<unsigned char> mask,before,after;};
+        static thread_local Scratch scratch;
+        try {
+            scratch.mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*4);
+            scratch.before.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*2);
+            scratch.after.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*2);
+        } catch (...) {return LiveRejected;}
+        NckGpuSprite meta={};NckSurfaceLayout layout={};
+        t5c::render::SpriteSurfaceLock snapshot(target);
+        if (FAILED(snapshot.Lock())) return LiveRejected;
+        const auto& d=snapshot.Desc();
+        unsigned char* base=nullptr;size_t span=0;
+        int decoded=0;
+        if (t5c::render::SpriteRegion(d,0,0,d.dwWidth,d.dwHeight,base,span)) {
+            layout={d.dwWidth,d.dwHeight,static_cast<uint32_t>(d.lPitch),static_cast<uint32_t>(reinterpret_cast<uintptr_t>(base)&3)};
+            decoded=t5c_nck_mask_rgba(data,dataLen,palette,256*3,&layout,&params,
+                scratch.mask.data(),scratch.mask.size(),&meta);
+        }
+        const bool valid=decoded==2 && meta.width && meta.height &&
+            meta.width<=BatchCapture::MaxSprite && meta.height<=BatchCapture::MaxSprite &&
+            meta.x<=probeWidth_ && meta.width<=probeWidth_-meta.x &&
+            meta.y<=probeHeight_ && meta.height<=probeHeight_-meta.y;
+        const auto row=static_cast<size_t>(meta.width)*2;
+        const auto bytes=row*meta.height;
+        unsigned char* region=nullptr;
+        const bool copied=valid && !meta.shadowWrites &&
+            t5c::render::SpriteRegion(d,static_cast<LONG>(meta.x),static_cast<LONG>(meta.y),meta.width,meta.height,region,span);
+        if (copied) for (unsigned y=0;y<meta.height;++y)
+            memcpy(scratch.before.data()+static_cast<size_t>(y)*row,region+static_cast<size_t>(y)*d.lPitch,row);
+        status=snapshot.Unlock();
+        if (FAILED(status)) return LiveLockError;
+        if (valid && meta.shadowWrites) return LiveShadow; // not yet sampled in real Vulkan gameplay
+        if (!copied) return LiveRejected;
+
+        const int gpu=t5c::render::ComposeWorldNckPatchRgb565(scratch.before.data(),bytes,scratch.mask.data(),bytes*2,
+            scratch.after.data(),bytes,meta.width,meta.height);
+        if (gpu<0) return LiveBusy;
+        if (!gpu) return LiveGpuFailed;
+
+        t5c::render::SpriteSurfaceLock publish(target);
+        if (FAILED(publish.Lock())) return LiveConflict;
+        const auto& p=publish.Desc();
+        const bool sameLayout=p.dwWidth==layout.width && p.dwHeight==layout.height && p.lPitch==static_cast<LONG>(layout.pitch) &&
+            (reinterpret_cast<uintptr_t>(p.lpSurface)&3)==layout.baseMod4;
+        region=nullptr;
+        const bool applied=sameLayout &&
+            t5c::render::SpriteRegion(p,static_cast<LONG>(meta.x),static_cast<LONG>(meta.y),meta.width,meta.height,region,span) &&
+            TryPublishPatch(region,span,p.lPitch,meta.width,meta.height,scratch.before.data(),scratch.after.data(),bytes);
+        status=publish.Unlock();
+        if (applied) {
+            LiveCounters().pixels+=static_cast<unsigned long long>(meta.width)*meta.height;
+            return LiveApplied; // preserve even a FAILED Unlock HRESULT; no CPU replay after writing.
+        }
+        if (FAILED(status)) return LiveLockError;
+        return LiveConflict; // never partially write before checking ALL original rows
+    }
+
     static FrameScope*& Active() {
         static thread_local FrameScope* current=nullptr;
         return current;
@@ -261,6 +395,8 @@ private:
     unsigned long long frame_=0,start_=0;
     bool complete_=false;
     bool probeFailed_=false;
+    bool live_=false,liveDone_=false;
+    unsigned liveCandidates_=0;
     unsigned probeWidth_=0,probeHeight_=0;
     unsigned rawAttempts_=0,nckAttempts_=0,nckDecoded_=0,nckNoop_=0,nckRejected_=0;
     BatchCapture probe_;

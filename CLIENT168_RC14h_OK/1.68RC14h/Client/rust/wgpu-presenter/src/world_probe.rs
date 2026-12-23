@@ -82,6 +82,30 @@ fn validate_mixed(draws:&[MixedProbeDraw],sprites:&[u8],w:u32,h:u32)->Result<(),
     Ok(())
 }
 
+// A guard, not a fallback compositor: validate only, and pack the ACTUAL
+// GPU channels. All source colors must be exact historical RGB565 expansions.
+// Opaque black is a real write, while alpha=0 must preserve the prior pixel.
+fn checked_nck_patch(before:&[u8],mask:&[u8],rgba:&[u8])->Result<Vec<u8>,String> {
+    if before.len()%2!=0 || before.len().checked_mul(2)!=Some(mask.len()) || rgba.len()!=mask.len() {
+        return Err("invalid live GPU patch verification lengths".into());
+    }
+    let mut result=Vec::with_capacity(before.len());
+    fn expand(v:u16)->[u8;4] {
+        let v=u32::from(v);
+        [(((v>>11)*255+15)/31) as u8,((((v>>5)&63)*255+31)/63) as u8,(((v&31)*255+15)/31) as u8,255]
+    }
+    for (i,((old,m),actual)) in before.chunks_exact(2).zip(mask.chunks_exact(4)).zip(rgba.chunks_exact(4)).enumerate() {
+        let v=((u16::from(actual[0])>>3)<<11)|((u16::from(actual[1])>>2)<<5)|(u16::from(actual[2])>>3);
+        let expected=match m[3] {0=>expand(u16::from_le_bytes([old[0],old[1]])),255=>[m[0],m[1],m[2],255],
+            _=>return Err("invalid live NCK coverage".into())};
+        if actual!=expected || actual!=expand(v) {
+            return Err(format!("live NCK GPU pixel {i} mismatch: actual={actual:?} expected={expected:?}"));
+        }
+        result.extend_from_slice(&v.to_le_bytes());
+    }
+    Ok(result)
+}
+
 pub struct WorldProbe {
     base: NativeFramePipeline,
     layer: SpriteLayer,
@@ -117,11 +141,13 @@ impl WorldProbe {
         self.compare_mixed(device,queue,before,after,sprites,&mixed,w,h)
     }
 
-    pub fn compare_mixed(&mut self, device:&wgpu::Device,queue:&wgpu::Queue,
-                         before:&[u8],after:&[u8],sprites:&[u8],draws:&[MixedProbeDraw],
-                         w:u32,h:u32)->Result<ProbeResult,String> {
+    // Real GPU output, tightly packed RGBA8. Comparing and publishing a
+    // patch deliberately share the exact same shader and readback path.
+    fn render_mixed(&mut self, device:&wgpu::Device,queue:&wgpu::Queue,
+                    before:&[u8],sprites:&[u8],draws:&[MixedProbeDraw],
+                    w:u32,h:u32,timeout_ms:u64)->Result<Vec<u8>,String> {
         let bytes=frame_bytes(w,h).ok_or("invalid world batch dimensions")?;
-        if before.len()!=bytes || after.len()!=bytes || w>device.limits().max_texture_dimension_2d ||
+        if before.len()!=bytes || w>device.limits().max_texture_dimension_2d ||
             h>device.limits().max_texture_dimension_2d {
             return Err("invalid world batch frame lengths or texture limits".into());
         }
@@ -190,9 +216,9 @@ impl WorldProbe {
         let slice=buffer.slice(..);
         let (tx,rx)=mpsc::channel();
         slice.map_async(wgpu::MapMode::Read,move |r|{let _=tx.send(r);});
-        // Opt-in diagnostic only. Do not wait indefinitely in the drawing
+        // No surface lock may be held by the native caller. Do not wait indefinitely in the drawing
         // thread. Device polling does not take a surface or object lock.
-        let deadline=Instant::now()+Duration::from_millis(if cfg!(test) {5000} else {250});
+        let deadline=Instant::now()+Duration::from_millis(if cfg!(test) {5000} else {timeout_ms});
         loop {
             device.poll(wgpu::Maintain::Poll);
             match rx.try_recv() {
@@ -203,22 +229,43 @@ impl WorldProbe {
                 Err(mpsc::TryRecvError::Empty)=>std::thread::sleep(Duration::from_millis(1)),
             }
         }
-        let mut reference=Vec::new();
-        pixels::convert(after,w,h,w as usize*2,RGB565,&mut reference)?;
         let data=slice.get_mapped_range();
-        let mut result=ProbeResult::default();
+        let mut rgba=Vec::with_capacity(w as usize*h as usize*4);
         for y in 0..h as usize {
-            let actual=&data[y*row as usize..y*row as usize+w as usize*4];
-            let expected=&reference[y*w as usize*4..(y+1)*w as usize*4];
-            for (x,(a,b)) in actual.chunks_exact(4).zip(expected.chunks_exact(4)).enumerate() {
-                if a!=b {
-                    if cfg!(test) && result.mismatches<4 { eprintln!("world pixel ({x},{y}) actual={a:?} expected={b:?}"); }
-                    result.mismatches+=1;
-                }
-            }
+            rgba.extend_from_slice(&data[y*row as usize..y*row as usize+w as usize*4]);
         }
         drop(data);
         buffer.unmap();
+        Ok(rgba)
+    }
+
+    /// Compose one bounded NCK patch. The returned bytes come exclusively
+    /// from GPU readback, not a software draw. Strict coverage and color
+    /// verification gates publication during this first live migration.
+    pub fn compose_nck_patch(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,
+                             before:&[u8],mask:&[u8],w:u32,h:u32)->Result<Vec<u8>,String> {
+        let n=required_bytes(w,h).ok_or("invalid live world patch dimensions")?;
+        if before.len()!=n || mask.len()!=n*2 {return Err("invalid live world patch lengths".into());}
+        let draw=MixedProbeDraw {length:mask.len() as u32,width:w,height:h,format:1,..Default::default()};
+        let rgba=self.render_mixed(device,queue,before,mask,&[draw],w,h,40)?;
+        checked_nck_patch(before,mask,&rgba)
+    }
+
+    pub fn compare_mixed(&mut self, device:&wgpu::Device,queue:&wgpu::Queue,
+                         before:&[u8],after:&[u8],sprites:&[u8],draws:&[MixedProbeDraw],
+                         w:u32,h:u32)->Result<ProbeResult,String> {
+        let bytes=frame_bytes(w,h).ok_or("invalid world batch dimensions")?;
+        if after.len()!=bytes {return Err("invalid world reference length".into());}
+        let rgba=self.render_mixed(device,queue,before,sprites,draws,w,h,250)?;
+        let mut reference=Vec::new();
+        pixels::convert(after,w,h,w as usize*2,RGB565,&mut reference)?;
+        let mut result=ProbeResult::default();
+        for (i,(a,b)) in rgba.chunks_exact(4).zip(reference.chunks_exact(4)).enumerate() {
+            if a!=b {
+                if cfg!(test) && result.mismatches<4 { eprintln!("world pixel ({},{}) actual={a:?} expected={b:?}",i%w as usize,i/w as usize); }
+                result.mismatches+=1;
+            }
+        }
         result.cpu_changed=before.chunks_exact(2).zip(after.chunks_exact(2)).filter(|(a,b)|a!=b).count() as u32;
         for d in draws.iter().filter(|d|d.keyed==1) {
             let start=d.offset as usize;
@@ -238,6 +285,23 @@ impl WorldProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_nck_patch_guard_is_exact_and_transactional() {
+        let before=[0x1f,0x00,0x00,0xf8];
+        let mask=[0,0,0,0,0,0,0,255];
+        let rgba=[0,0,255,255,0,0,0,255];
+        assert_eq!(checked_nck_patch(&before,&mask,&rgba).unwrap(),[0x1f,0,0,0]);
+        let mut wrong=rgba;wrong[4]=255;
+        assert!(checked_nck_patch(&before,&mask,&wrong).is_err());
+        let mut wrong=rgba;wrong[2]=254;
+        assert!(checked_nck_patch(&before,&mask,&wrong).is_err());
+        assert!(checked_nck_patch(&before,&mask,&rgba[..4]).is_err());
+        // Every possible RGB565 value must survive the GPU-return packing.
+        let mut packed=Vec::new(); for v in 0..=u16::MAX {packed.extend_from_slice(&v.to_le_bytes());}
+        let mut colors=Vec::new(); pixels::convert(&packed,256,256,512,RGB565,&mut colors).unwrap();
+        assert_eq!(checked_nck_patch(&packed,&vec![0;colors.len()],&colors).unwrap(),packed);
+    }
+
     #[test]
     fn bounded_probe_dimensions() {
         assert_eq!(required_bytes(3,2),Some(12));
@@ -324,6 +388,12 @@ mod tests {
         assert_eq!(std::mem::size_of::<MixedProbeDraw>(),48);
         let mut invalid=mixed.clone();invalid[7]=128;
         assert!(probe.compare_mixed(&device,&queue,&base,&final_mixed,&invalid,&[raw,nck],4,2).is_err());
+        let live_before=[0x1f,0x00,0x00,0xf8,0xe0,0x07,0xff,0xff];
+        let live_mask=[0,0,0,0,0,0,0,255,255,0,0,255,0,0,0,0];
+        let live=probe.compose_nck_patch(&device,&queue,&live_before,&live_mask,2,2).unwrap();
+        assert_eq!(live,[0x1f,0,0,0,0,0xf8,0xff,0xff]);
+        assert!(probe.compose_nck_patch(&device,&queue,&live_before,&live_mask[..12],2,2).is_err());
+        eprintln!("Authoritative NCK GPU patch bytes, opaque black, transparent preservation and RGB565 round-trip passed ({:?})",adapter.get_info().backend);
         eprintln!("Mixed RAW/NCK native GPU parity, transparent hole and opaque black shadow passed ({:?})",adapter.get_info().backend);
         eprintln!("Ordered native world batch parity and reversed-order negative control passed ({:?})",adapter.get_info().backend);
         eprintln!("World intermediate GPU parity and negative control passed ({:?})",adapter.get_info().backend);

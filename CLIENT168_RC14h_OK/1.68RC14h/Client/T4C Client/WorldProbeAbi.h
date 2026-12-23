@@ -24,5 +24,7 @@ bool ProbeWorldBatchRgb565(const unsigned char* before,const unsigned char* afte
 bool ProbeWorldMixedRgb565(const unsigned char* before,const unsigned char* after,std::size_t frameLen,
     const unsigned char* pixels,std::size_t pixelLen,const WorldMixedProbeDraw* draws,unsigned count,
     unsigned width,unsigned height,WorldProbeResult& result);
+int ComposeWorldNckPatchRgb565(const unsigned char* before,std::size_t frameLen,
+    const unsigned char* mask,std::size_t maskLen,unsigned char* output,std::size_t outputLen,unsigned width,unsigned height);
 }}
 #endif
