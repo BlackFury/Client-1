@@ -24,10 +24,11 @@ struct SpritePlacement {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let p=clamp(vec2<i32>(in.uv * vec2<f32>(placement.frame_size)),vec2<i32>(0),placement.frame_size-vec2<i32>(1));
-    if (any(p < placement.bounds.xy) || any(p >= placement.bounds.zw)) { discard; }
+    if (any(p < placement.bounds.xy) || any(p >= placement.bounds.zw)) { return vec4<f32>(0.0); }
     let local=p-placement.origin;
-    if (any(local < vec2<i32>(0)) || any(local >= vec2<i32>(textureDimensions(sprite)))) { discard; }
+    if (any(local < vec2<i32>(0)) || any(local >= vec2<i32>(textureDimensions(sprite)))) { return vec4<f32>(0.0); }
+    // Same straight-alpha convention as the packed pipeline. Avoid fragment
+    // discard on DX12/FXC; zero-alpha output preserves the destination.
     let rgba=textureLoad(sprite,local,0);
-    if (rgba.a == 0.0) { discard; }
     return rgba;
 }
