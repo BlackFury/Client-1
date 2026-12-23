@@ -21,6 +21,17 @@ int main() {
     c.BeginWorld(0xfffffff8u,true); // timeGetTime wrap
     assert(c.Due(0u,0xfffffff7u,29));
     assert(!c.Due(100u,0xfffffff7u,29));
+    c.BeginWorld(100,true);
+    c.Complete(108,150,true); // severe stall
+    assert(c.Budget()==40);
+    c.BeginWorld(151,true);
+    assert(!c.Due(159,151,29));
+    for (unsigned i=1;i<=9;++i) c.BeginWorld(151+i*30,true);
+    assert(c.Budget()==5);
+    assert(c.Due(429,421,29));
+    assert(c.IdleSleep(426,421,29,true)==3);
+    assert(c.IdleSleep(450,421,29,true)==1);
+    assert(c.IdleSleep(450,421,29,false)==5);
     c.BeginWorld(0,false);
     assert(!c.Due(10,0,29));
     std::puts("Independent refresh budget and legacy deadline PASS");

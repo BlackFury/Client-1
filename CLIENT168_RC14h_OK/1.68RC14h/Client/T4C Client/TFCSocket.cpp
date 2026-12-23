@@ -921,15 +921,15 @@ UINT WINAPI DrawThread(LPVOID pParam)
          // network work is performed by a refresh. The next legacy tick
          // retains priority; skip while transitioning/minimized.
          const DWORD now=timeGetTime();
-         if (!g_Var.minimizeState && g_Var.inGame && !NoDRAW && !WantPreGame &&
-             !QuitFirstLoop && !Custom.TakeScreenShot &&
-             refreshClock.Due(now,tLastFrame,g_Var.tWaitFPSTime)) {
+         const bool canIdleRefresh=highRefresh && !g_Var.minimizeState && g_Var.inGame && !NoDRAW && !WantPreGame &&
+             !QuitFirstLoop && !Custom.TakeScreenShot;
+         if (canIdleRefresh && refreshClock.Due(now,tLastFrame,g_Var.tWaitFPSTime)) {
             int cursorX=0,cursorY=0;
             Mouse2.GetPosition(&cursorX,&cursorY);
             const bool ok=lpDXDirectDraw->RefreshWorld(cursorX,cursorY);
             refreshClock.Complete(now,timeGetTime(),ok);
          } else {
-            Sleep(5); // preserve the historical idle wait when no refresh is due
+            Sleep(refreshClock.IdleSleep(now,tLastFrame,g_Var.tWaitFPSTime,canIdleRefresh));
          }
          
       }
