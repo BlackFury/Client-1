@@ -784,3 +784,23 @@ CPU/GPU/RAM counters. Actual GPU counter availability depends on the Windows
 driver and OS. The Win32 test exercises bitmap output, counters, resize, start
 and stop without requiring GPU telemetry availability, and the portable test
 covers rate calculations including 32-bit wrap and CPU normalization.
+
+
+### Independent GPU presentation clock (first stage)
+The historical world update cadence (including its 16/32 FPS game option,
+movement steps per tile, attack frames, weather, water and UI counters)
+is unchanged. After a successful world frame with a deferred static cursor,
+the drawing loop can submit additional GPU refreshes in idle time, using
+the already calculated resident lighting, final frame texture, and ordered
+sprite tail. Only the cursor placement uniform is updated; no new CPU world
+render, sprite decode, light pass, texture upload or network action occurs.
+The original FIFO/VSync policy remains. Extra presents are opportunistic:
+the scheduler reserves time before the next world update, increases the
+reserve when the driver blocks, and skips during transitions, screenshots,
+resize, minimization, unavailable GPU/static cursor paths or failed presents.
+T5C_HIGH_REFRESH=0 restores the previous behavior for comparison.
+The debug HUD reports actual presented FPS separately from world Hz; logs
+also report refresh_hz and the first successful retained-world refresh.
+This is not yet interpolated world motion: the historical scene and animated
+sprites still update at their original cadence. Further migration will
+separate scene animation/state from rendering and interpolate coordinates.

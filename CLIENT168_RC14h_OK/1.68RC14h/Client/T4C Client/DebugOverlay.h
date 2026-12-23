@@ -102,6 +102,11 @@ inline bool WorkingMiB(double& mib) {
 
 // The worker creates a tiny, cached RGBA image at 1 Hz. The renderer never
 // calls PDH/GDI or waits on it. It uploads only a changed complete snapshot.
+inline volatile LONG& WorldTicks() {static volatile LONG ticks=0;return ticks;}
+inline void CountWorldTick() {InterlockedIncrement(&WorldTicks());}
+inline volatile LONG& ExtraPresents() {static volatile LONG frames=0;return frames;}
+inline void CountExtraPresent() {InterlockedIncrement(&ExtraPresents());}
+
 class Overlay {
 public:
     enum : unsigned { Width=288,Height=106 };
@@ -178,6 +183,7 @@ private:
             std::uint64_t oldCpu=0;bool oldOk=CpuTicks(oldCpu);
             auto& net=Net();
             std::uint32_t oldFrames=ReadCounter(state->presented),oldRx=ReadCounter(net.received),oldTx=ReadCounter(net.sent);
+            auto oldWorld=ReadCounter(WorldTicks()),oldExtra=ReadCounter(ExtraPresents());
             auto oldTime=GetTickCount64();
             Pixels bitmap={};
             unsigned samples=0;
@@ -186,6 +192,9 @@ private:
                 if (!elapsed) continue;
                 auto frames=ReadCounter(state->presented),rx=ReadCounter(net.received),tx=ReadCounter(net.sent);
                 const double fps=PerSecond(frames,oldFrames,elapsed);
+                auto world=ReadCounter(WorldTicks()),extra=ReadCounter(ExtraPresents());
+                const double worldHz=PerSecond(world,oldWorld,elapsed),refreshHz=PerSecond(extra,oldExtra,elapsed);
+                oldWorld=world;oldExtra=extra;
                 const double down=PerSecond(rx,oldRx,elapsed)/1024.0,up=PerSecond(tx,oldTx,elapsed)/1024.0;
                 std::uint64_t cpu=0;const bool cpuOk=CpuTicks(cpu);
                 const double cpuPct=cpuOk&&oldOk?ProcessCpu(cpu,oldCpu,elapsed,cpus):-1.0;
@@ -195,7 +204,7 @@ private:
                 oldTime=now;oldFrames=frames;oldRx=rx;oldTx=tx;oldCpu=cpu;oldOk=cpuOk;
                 char lines[6][80]={};
                 strcpy_s(lines[0],"T5C DEBUG");
-                if (fps>0) sprintf_s(lines[1],"FPS %5.1f   |   %5.1f ms",fps,1000.0/fps);
+                if (fps>0) sprintf_s(lines[1],"FPS %5.1f | World %5.1f Hz",fps,worldHz);
                 else strcpy_s(lines[1],"FPS   0.0   |       - ms");
                 char cpuText[20]={},ramText[20]={};
                 if(cpuPct>=0) sprintf_s(cpuText,"%.1f%%",cpuPct);else strcpy_s(cpuText,"N/A");
@@ -212,9 +221,9 @@ private:
                 }
                 // Sparse telemetry for comparison with in-game reports.
                 if (++samples==1 || samples%30==0) {
-                    char msg[256]={};
-                    sprintf_s(msg,"fps=%.1f interval_ms=%.2f cpu_pct=%.2f gpu_engine_max_pct=%.2f working_mib=%.2f udp_rx_kib_s=%.3f udp_tx_kib_s=%.3f",
-                        fps,fps>0?1000.0/fps:0.0,cpuPct,gpuPct,ramOk?ram:-1.0,down,up);
+                    char msg[320]={};
+                    sprintf_s(msg,"fps=%.1f interval_ms=%.2f world_hz=%.1f refresh_hz=%.1f cpu_pct=%.2f gpu_engine_max_pct=%.2f working_mib=%.2f udp_rx_kib_s=%.3f udp_tx_kib_s=%.3f",
+                        fps,fps>0?1000.0/fps:0.0,worldHz,refreshHz,cpuPct,gpuPct,ramOk?ram:-1.0,down,up);
                     t5c::render::TraceRenderLaunch("debug-overlay",msg);
                 }
             }

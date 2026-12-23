@@ -92,6 +92,8 @@ class IDirectXDraw {
         void ReleaseFDC( HDC x);
         void Flip();
         void FlipWithOverlay(t5c::render::StaticSpriteBatch& sprites);
+        bool FlipWorldWithOverlay(t5c::render::StaticSpriteBatch& sprites,bool cursor,int x,int y);
+        bool RefreshWorld(int x,int y);
         void Blt( LPDIRECTDRAWSURFACE x );
         void Blt2( LPDIRECTDRAWSURFACE x ,RECT *rcSource,RECT *rcDest);
         void RestoreView();

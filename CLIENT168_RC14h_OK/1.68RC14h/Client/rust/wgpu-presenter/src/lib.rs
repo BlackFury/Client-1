@@ -47,6 +47,7 @@ mod windows_presenter {
         debug_frame: [u32;2],
         debug_drawn: bool,
         presented_count: u64,
+        replay: Option<(bool,usize)>,
         world_probe: Option<super::world_probe::WorldProbe>,
         resident: Option<super::world_resident::ResidentWorld>,
         resident_ready: bool,
@@ -186,11 +187,13 @@ mod windows_presenter {
             };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
             Ok(Self { surface, device, queue, config, bind_layout, pipeline, native_pipeline,
-                presented_native_frame: false, frame: None, sprites, debug_layer:None, debug_frame:[0,0], debug_drawn:false, presented_count:0, world_probe: None, resident:None, resident_ready:false, resident_presented:0, resident_sprite_ready:Default::default(), resident_nck_presented:0, resident_nck_total_pixels:0, resident_raw_presented:0, resident_raw_total_pixels:0, resident_mixed_presented:0,
+                presented_native_frame: false, frame: None, sprites, debug_layer:None, debug_frame:[0,0], debug_drawn:false, presented_count:0, replay:None, world_probe: None, resident:None, resident_ready:false, resident_presented:0, resident_sprite_ready:Default::default(), resident_nck_presented:0, resident_nck_total_pixels:0, resident_raw_presented:0, resident_raw_total_pixels:0, resident_mixed_presented:0,
                 presented_sprite: false, presented_rgba_sprite: false, presented_packed_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
         fn upload(&mut self, input: &[u8], width: u32, height: u32, pitch: usize, fmt: PackedFormat) -> Result<(), String> {
+            // No replay may outlive the next frame upload or its sprite slots.
+            self.replay=None;
             // A new upload invalidates the previous resident world frame.
             self.resident_ready=false;
             self.resident_sprite_ready=Default::default();
@@ -300,6 +303,7 @@ mod windows_presenter {
         }
 
         fn present(&mut self, width: u32, height: u32) -> Result<(), String> {
+            self.replay=None;
             let resident_ready=std::mem::take(&mut self.resident_ready);
             let sprite_stats=std::mem::take(&mut self.resident_sprite_ready);
             let sprite_count = self.sprites.as_mut().map_or(0,SpriteLayer::take);
@@ -367,6 +371,7 @@ mod windows_presenter {
             self.queue.submit(Some(encoder.finish()));
             output.present();
             self.presented_count=self.presented_count.wrapping_add(1);
+            self.replay=Some((resident.is_some(),sprite_count));
             if debug_drawn && !self.debug_drawn {
                 self.debug_drawn=true;
                 log("debug overlay first actually presented; persistent isolated RGBA texture");
@@ -430,6 +435,44 @@ mod windows_presenter {
                 self.presented_first = true;
             }
             Ok(())
+        }
+        // A successful original presentation owns all immutable resources.
+        // Re-use the exact composed light/reference textures and ordered
+        // overlay slots, moving only the proven GPU cursor at their tail.
+        fn refresh_world(&mut self,width:u32,height:u32,delta:[i32;2])->bool {
+            let Some((resident_ready,count))=self.replay else {return false;};
+            if (width,height)!=(self.config.width,self.config.height) || self.failed.load(Ordering::Acquire) {
+                self.replay=None;return false;
+            }
+            let Some(frame)=self.frame.as_ref() else {return false;};
+            let Some(layer)=self.sprites.as_mut() else {return false;};
+            if !layer.move_cursor(&self.queue,count,delta) {self.replay=None;return false;}
+            let output=match self.surface.get_current_texture() {
+                Ok(output)=>output,Err(_)=>{self.replay=None;return false;}
+            };
+            let view=output.texture.create_view(&Default::default());
+            let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("T5C cached world refresh")});
+            {
+                let attachments=[Some(wgpu::RenderPassColorAttachment {view:&view,resolve_target:None,
+                    ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
+                let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {label:Some("T5C cached world refresh"),
+                    color_attachments:&attachments,depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+                let resident=if resident_ready {self.resident.as_ref()} else {None};
+                if !resident.map_or(false,|r|r.draw(&mut pass)) {
+                    let pipeline=if frame.packed {
+                        let Some(p)=self.native_pipeline.as_ref() else {return false;}; &p.pipeline
+                    } else {&self.pipeline};
+                    pass.set_pipeline(pipeline);pass.set_bind_group(0,&frame.bind_group,&[]);pass.draw(0..3,0..1);
+                }
+                if self.debug_frame==[frame.width,frame.height] {
+                    if let Some(debug)=&self.debug_layer {debug.draw(&mut pass,1,[width,height]);}
+                }
+                layer.draw(&mut pass,count,[width,height]);
+            }
+            self.queue.submit(Some(encoder.finish()));
+            output.present();
+            self.presented_count=self.presented_count.wrapping_add(1);
+            true
         }
     }
 
@@ -799,6 +842,17 @@ mod windows_presenter {
     }
 
     #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_refresh_world(handle:*mut c_void,w:u32,h:u32,dx:i32,dy:i32)->i32 {
+        if handle.is_null() {return 0;}
+        match catch_unwind(AssertUnwindSafe(|| {
+            unsafe {&mut *handle.cast::<Presenter>()}.refresh_world(w,h,[dx,dy])
+        })) {
+            Ok(true)=>1,Ok(false)=>0,
+            Err(_)=>{log("cached world refresh panic; resume full frames");0}
+        }
+    }
+
+    #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_destroy(handle: *mut c_void) {
         if !handle.is_null() {
             let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -817,6 +871,7 @@ mod windows_presenter {
                 assert_eq!(t5c_wgpu_upload(ptr::null_mut(), ptr::null(), 0, 1, 1, 2, 16, 0xf800, 0x07e0, 31), 0);
                 assert_eq!(t5c_wgpu_present(ptr::null_mut(), 1, 1), 0);
                 assert_eq!(t5c_wgpu_presented_count(ptr::null_mut()),0);
+                assert_eq!(t5c_wgpu_refresh_world(ptr::null_mut(),640,480,0,0),0);
                 assert_eq!(t5c_wgpu_debug_bitmap(ptr::null_mut(),ptr::null(),0,1,1),0);
                 assert_eq!(t5c_wgpu_upload_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0),0);
                 assert_eq!(t5c_wgpu_queue_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0,1),0);

@@ -2,6 +2,8 @@
 #include "RenderBackend.h"
 #include "WorldLoadingVisibility.h"
 #include "StaticSpriteOverlay.h"
+#include "FrameRefreshClock.h"
+#include "DebugOverlay.h"
 #pragma warning( disable : 4291 )
 
 #define uMinus(a, b) (b > a ? (0) : (a - b))
@@ -197,10 +199,10 @@ QWORD FileTime2QWord(FILETIME *);
 //++NMNMNM [NEW GUI CV2Sprite Sprite]
 //extern Sprite IntroP[NM_CONNECT_SCREEN_NBR_BACK_ANIM];
 extern CV2Sprite    Intro[NM_CONNECT_SCREEN_NBR_BACK_ANIM];
-//extern CV2Sprite    Connect_D_Anim[36]; // steph désactivation
+//extern CV2Sprite    Connect_D_Anim[36]; // steph dÃ©sactivation
 extern CV2Sprite    Connect_Title2;
 /* extern CV2Sprite    Connect_D;
-extern CV2Sprite    Connect_V; */ // steph désactivation
+extern CV2Sprite    Connect_V; */ // steph dÃ©sactivation
 extern CV2Sprite    Connect_Main_Back;
 extern CV2Sprite    Connect_Main_BtnN;
 extern CV2Sprite    Connect_Main_BtnD;
@@ -363,12 +365,17 @@ UINT WINAPI DrawThread(LPVOID pParam)
    string cachedText;
    MouseDevice Mouse2;
    DWORD tLastFrame = 0;
+   t5c::render::FrameRefreshClock refreshClock;
+   const bool highRefresh = !t5c::render::EnvEquals("T5C_HIGH_REFRESH", "0");
+   t5c::render::TraceRenderLaunch("frame-clock", highRefresh ?
+       "independent GPU refresh enabled; legacy movement/animation cadence unchanged" :
+       "independent GPU refresh disabled; historical cadence");
    DWORD tTimeFrame = 0;
    //DWORD tWaitFPSTime = 1000/16;
    DWORD dwTextOnFullScreenCnt = 0;
 
    DWORD tLastTick = 0;
-   float FramePerSecond=0;//BLBLBL initialisation à 0
+   float FramePerSecond=0;//BLBLBL initialisation Ã  0
    
    // Wait for the existing server ready signal, then allow the loading artwork
    // to remain readable. Do not hold any game/render lock while waiting.
@@ -385,11 +392,11 @@ UINT WINAPI DrawThread(LPVOID pParam)
 
 #if 0
    //sprintf(Buf2, "%s","Alpha"); 
-   //sprintf(Buf2, "%s","Bêta");     //1-3   (3)
+   //sprintf(Buf2, "%s","BÃªta");     //1-3   (3)
    //sprintf(Buf2, "%s","Gamma");  //2-4   (2)
    //sprintf(Buf2, "%s","Delta");  //1-4   (1)
    //sprintf(Buf2, "%s","Epsilon");    //1-2-3 (3)
-   //sprintf(Buf2, "%s","Zêta");  //3-4   (1)
+   //sprintf(Buf2, "%s","ZÃªta");  //3-4   (1)
 #endif
    int dwCode1 = 0; //0 to block code
    int dwCode2 = 0; //0 to block code
@@ -397,7 +404,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
    switch(dwCode1)
    {
       case 1: sprintf(strCode,"%s","Alpha"); break;
-      case 2: sprintf(strCode,"%s","Bêta"); break;
+      case 2: sprintf(strCode,"%s","BÃªta"); break;
       case 3: sprintf(strCode,"%s","Gamma"); break;
       case 4: sprintf(strCode,"%s","Delta"); break;
       case 5: sprintf(strCode,"%s","Epsilon"); break;
@@ -547,7 +554,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
 
       if ((timeGetTime() - tLastFrame) > g_Var.tWaitFPSTime ) 
       {
-         tLastFrame = timeGetTime(); 
+         tLastFrame = timeGetTime();
+         t5c::debug::CountWorldTick();
          MousePos &mp = RootBoxUI::GetInstance()->GetRootScreenOffset();
          bool isMaximized = RootBoxUI::GetInstance()->IsMaximized();
          
@@ -845,7 +853,11 @@ UINT WINAPI DrawThread(LPVOID pParam)
          Mouse2.GetPosition(&x, &y);
          // Keep the historical screenshot path CPU-composited.
          if (Custom.TakeScreenShot) finalSprites.FlushCpu(overlayTarget);
-         CMouseCursor::GetInstance()->DrawCursor(x, y, Custom.TakeScreenShot ? nullptr : &finalSprites);   
+         const int cursorX=x, cursorY=y;
+         const auto beforeCursor=finalSprites.Size();
+         CMouseCursor::GetInstance()->DrawCursor(x, y, Custom.TakeScreenShot ? nullptr : &finalSprites);
+         const bool retainedCursor=highRefresh && !Custom.TakeScreenShot &&
+            finalSprites.Size()==beforeCursor+1;   
          x = (x+48-16)/32;
          y = (y-8)/16;
          
@@ -869,7 +881,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
             Custom.TakeScreenShot = FALSE;
          }
 
-         lpDXDirectDraw->FlipWithOverlay(finalSprites);
+         const bool canRefresh=lpDXDirectDraw->FlipWorldWithOverlay(finalSprites,retainedCursor,cursorX,cursorY);
+         refreshClock.BeginWorld(timeGetTime(),canRefresh);
          if (t5c::render::WorldLoading().Finish()) {
             t5c::render::TraceRenderLaunch("world-loading", "first world frame presented; loading screen released");
          }
@@ -904,13 +917,19 @@ UINT WINAPI DrawThread(LPVOID pParam)
       }
       else
       {
-         if(g_Var.minimizeState)
-         {
-            Sleep(5);//BLBLBL changé 100 à 5 pour que le jeu aille même vitesse quand réduit
-         }
-         else
-         {
-            Sleep(5);
+         // No world animation, pathfinding, UI mutation, sprite decode or
+         // network work is performed by a refresh. The next legacy tick
+         // retains priority; skip while transitioning/minimized.
+         const DWORD now=timeGetTime();
+         if (!g_Var.minimizeState && g_Var.inGame && !NoDRAW && !WantPreGame &&
+             !QuitFirstLoop && !Custom.TakeScreenShot &&
+             refreshClock.Due(now,tLastFrame,g_Var.tWaitFPSTime)) {
+            int cursorX=0,cursorY=0;
+            Mouse2.GetPosition(&cursorX,&cursorY);
+            const bool ok=lpDXDirectDraw->RefreshWorld(cursorX,cursorY);
+            refreshClock.Complete(now,timeGetTime(),ok);
+         } else {
+            Sleep(5); // preserve the historical idle wait when no refresh is due
          }
          
       }
@@ -1022,9 +1041,9 @@ void TFCSocket::MainThread(void) {
         } 
         
         if ( WantPreGame && bSendPreGame ) {//BLBLBL 26 mars test de renvoi de demande de pregame si on recoit vraiment rien
-			Sleep (4000); //on attends au moins 4 secondes pour laisser le temps au serveur de répondre
+			Sleep (4000); //on attends au moins 4 secondes pour laisser le temps au serveur de rÃ©pondre
 
-            //on reprépare le paquet et on le renvoie :
+            //on reprÃ©pare le paquet et on le renvoie :
 			TFCPacket Send;
             Send << (short)13; //PutPlayerIngame
             Send << (char)strlen(MenuName);
@@ -1271,7 +1290,7 @@ void TFCSocket::MainThread(void) {
 
 				
 				  CAutoLock lock( RootBoxUI::GetInstance()->GetLock() );
-				//ChatterUI *chatterUI = ChatterUI::GetInstance(); // steph désactivation
+				//ChatterUI *chatterUI = ChatterUI::GetInstance(); // steph dÃ©sactivation
 
 				BOOL boIsAnyInterfaceUIBlockingMove = FALSE;
 				{	
@@ -1279,7 +1298,7 @@ void TFCSocket::MainThread(void) {
 						  (chatterUI->IsShown() && chatterUI->IsMinimized() == FALSE)
 						  || (ChestUI::GetInstance()->IsShown())
 						  || (TradeUI::GetInstance()->IsShown())
-						) */ // steph désactivation
+						) */ // steph dÃ©sactivation
 
 
 					/////////////////////////
@@ -1744,7 +1763,7 @@ void TFCSocket::MenuThread(void)
    diLoading.LoadImage(strISPName,g_Global.GetScreenW(),g_Global.GetScreenH());
    //DXDClear();
    DXDBlt(diLoading);
-   DXDFlip();*///BLBLBL test de désactivation ISP.PCX
+   DXDFlip();*///BLBLBL test de dÃ©sactivation ISP.PCX
    
     
    unsigned short  Type;
@@ -2010,7 +2029,7 @@ void TFCSocket::MenuThread(void)
             
 
 
-            //Connect_Title2.DrawSpriteN((g_Global.GetScreenW()-Connect_Title2.GetWidth())/2, dwOffset, &vsffx2); // steph désactivation
+            //Connect_Title2.DrawSpriteN((g_Global.GetScreenW()-Connect_Title2.GetWidth())/2, dwOffset, &vsffx2); // steph dÃ©sactivation
             //Connect_D    .DrawSpriteN(10                           , g_Global.GetScreenH()-85, &vsffx2);
 
             /* Connect_D_Anim[dwDisplayIndexLA].DrawSpriteN(15 , g_Global.GetScreenH()-Connect_D_Anim[dwDisplayIndexLA].GetHeight()-15, &vsffx2);
@@ -2024,7 +2043,7 @@ void TFCSocket::MenuThread(void)
                {
                   dwDisplayIndexLA = 0;
                }
-            } */ // steph désactivation
+            } */ // steph dÃ©sactivation
          }
          
          
@@ -2255,7 +2274,7 @@ void TFCSocket::MenuThread(void)
                dwYBtn = dwYBox+67;
                
                int dwTPos = 0;
-               for(ib=0;ib<3;ib++) // DaP int retiré
+               for(ib=0;ib<3;ib++) // DaP int retirÃ©
                {
                   if(ib == 0)
                      dwTPos = 105;    //entrer
@@ -2752,13 +2771,13 @@ void TFCSocket::MenuThread(void)
                              Intro[i].Release();
 
                           /* for(int i=0;i<36;i++) // steph ajout de int
-                             Connect_D_Anim[i].Release(); */ // steph désactivation
+                             Connect_D_Anim[i].Release(); */ // steph dÃ©sactivation
 
 
                           //Connect_Title.Release();
 						  /* Connect_Title2.Release();
                           Connect_D.Release();
-                          Connect_V.Release(); */ // steph désactivation
+                          Connect_V.Release(); */ // steph dÃ©sactivation
                           Connect_Main_Back.Release();
                           Connect_Main_BtnN.Release();
                           Connect_Main_BtnD.Release();
@@ -3155,7 +3174,7 @@ void TFCSocket::MenuThread(void)
                dwYBtn = dwYBox+67;
                int dwBtnMouseClick = -1;
 			   int ib; // DaP ajout
-               for(ib=0;ib<3;ib++) // DaP int retiré
+               for(ib=0;ib<3;ib++) // DaP int retirÃ©
                {
                   if(ib == 1 && NbOfPlayer >= MaxCharactersPerAccount) 
                   {
@@ -3260,12 +3279,12 @@ void TFCSocket::MenuThread(void)
                               Intro[i].Release();
 
                            /* for(int i=0;i<36;i++) // steph ajout de int
-                                Connect_D_Anim[i].Release(); */ // steph désactivation
+                                Connect_D_Anim[i].Release(); */ // steph dÃ©sactivation
                         
                            //Connect_Title.Release();
 						   /* Connect_Title2.Release();
                            Connect_D.Release();
-                           Connect_V.Release(); */ // steph désactivation
+                           Connect_V.Release(); */ // steph dÃ©sactivation
                            Connect_Main_Back.Release();
                            Connect_Main_BtnN.Release();
                            Connect_Main_BtnD.Release();
@@ -3645,7 +3664,7 @@ void TFCSocket::MenuThread(void)
                int dwYBtn = dwYBox+74;
                int dwSelectedZone = -1;
 			   int ib; // DaP ajout
-               for(ib=0;ib<2;ib++) // DaP int retiré
+               for(ib=0;ib<2;ib++) // DaP int retirÃ©
                {
                   if(IsOnButton(Chose,x,y,&PS_Btn_N,dwXBtn,dwYBtn))
 				  {
@@ -3771,12 +3790,12 @@ void ManageAutoMove(char* strKeyInput)
       else if(strKeyInput[t5c::platform::KeyLeft])
          NMAutoDir = 4;
 
-      if(NMAutoDir > 0) */ // steph désactivation
+      if(NMAutoDir > 0) */ // steph dÃ©sactivation
       {
          NMAutoMove = true;
          ChatterUI::GetInstance()->AddBackscrollItem("","AutoMove enabled.",RGB(255,255,255),true); // steph AutoMove enabled. au lieu de Starting AutoMove...
          
-      //} // steph désactivation
+      //} // steph dÃ©sactivation
    }
    else if(NMAutoMove)
    {
@@ -3784,7 +3803,7 @@ void ManageAutoMove(char* strKeyInput)
       /* if(/*strKeyInput[t5c::platform::KeyLeftControl] ||*/ /*strKeyInput[t5c::platform::KeyKeypad5] ||
          strKeyInput[t5c::platform::KeyF1 ] || strKeyInput[t5c::platform::KeyF2 ] || strKeyInput[t5c::platform::KeyF3 ] || strKeyInput[t5c::platform::KeyF4 ] ||
          strKeyInput[t5c::platform::KeyF5 ] || strKeyInput[t5c::platform::KeyF6 ] || strKeyInput[t5c::platform::KeyF7 ] || strKeyInput[t5c::platform::KeyF8 ] ||
-         strKeyInput[t5c::platform::KeyF9 ] || strKeyInput[t5c::platform::KeyF10] || strKeyInput[t5c::platform::KeyF11] || strKeyInput[t5c::platform::KeyF12]    ) */ // steph désactivation
+         strKeyInput[t5c::platform::KeyF9 ] || strKeyInput[t5c::platform::KeyF10] || strKeyInput[t5c::platform::KeyF11] || strKeyInput[t5c::platform::KeyF12]    ) */ // steph dÃ©sactivation
 		  if (strKeyInput[t5c::platform::KeyDelete]) // steph ajout
       {
          NMAutoMove = false;

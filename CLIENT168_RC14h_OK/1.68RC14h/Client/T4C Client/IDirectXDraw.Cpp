@@ -314,6 +314,21 @@ void IDirectXDraw::FlipWithOverlay(t5c::render::StaticSpriteBatch& sprites) {
     Flip();
 }
 
+// Retain the completed GPU scene only after successful full composition.
+bool IDirectXDraw::FlipWorldWithOverlay(t5c::render::StaticSpriteBatch& sprites,bool cursor,int x,int y) {
+    if (!lpBackBuffer) return false;
+    if (sprites.Size()) {
+        if (wgpuPresentation.TryPresent(siGethWnd(),lpBackBuffer,&sprites,cursor,x,y))
+            return wgpuPresentation.CanRefresh();
+        sprites.FlushCpu(lpBackBuffer);
+    }
+    Flip();
+    return false;
+}
+bool IDirectXDraw::RefreshWorld(int x,int y) {
+    return wgpuPresentation.TryRefresh(siGethWnd(),x,y);
+}
+
 void IDirectXDraw::Blt(LPDIRECTDRAWSURFACE src) {
     if (lpBackBuffer) lpBackBuffer->Blt(NULL, src, NULL, DDBLT_WAIT, NULL);
 }

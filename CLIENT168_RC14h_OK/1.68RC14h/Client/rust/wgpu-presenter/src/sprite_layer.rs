@@ -79,6 +79,12 @@ impl Placement {
         Some(Self { origin, frame: [frame[0] as i32,frame[1] as i32], bounds })
     }
 
+    pub fn translated(self,image:[u32;2],delta:[i32;2])->Option<Self> {
+        let origin=[self.origin[0].checked_add(delta[0])?,self.origin[1].checked_add(delta[1])?];
+        Self::new([self.frame[0] as u32,self.frame[1] as u32],image,origin,
+            [0,0,self.frame[0],self.frame[1]])
+    }
+
     pub fn uniform(self) -> [u8;32] {
         let v = [self.origin[0],self.origin[1],self.frame[0],self.frame[1],
                  self.bounds[0],self.bounds[1],self.bounds[2],self.bounds[3]];
@@ -150,6 +156,16 @@ mod tests {
         assert!(copy_rgba(&input[..17],2,2,10,&mut output).is_err());
         assert!(rgba_required_bytes(513,1,513*4).is_none());
         assert!(rgba_required_bytes(2,2,7).is_none());
+    }
+    #[test]
+    fn retained_cursor_reclips_without_changing_frame_or_sprite() {
+        let p=Placement::new([100,80],[16,20],[-5,4],[0,0,100,80]).unwrap();
+        let q=p.translated([16,20],[10,70]).unwrap();
+        assert_eq!(q.origin,[5,74]);
+        assert_eq!(q.bounds,[5,74,21,80]);
+        assert_eq!(q.translated([16,20],[-10,-70]),Some(p));
+        assert!(p.translated([16,20],[1000,0]).is_none());
+        assert!(p.translated([16,20],[i32::MIN,0]).is_none());
     }
     #[test]
     fn clip_edges_and_fractional_scaling() {

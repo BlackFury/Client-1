@@ -40,6 +40,12 @@ jobs:
           cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
           g++ -std=c++14 -Wall -Wextra -Werror -pedantic -I 'T4C Client' tests/debug_math_test.cpp -o "$RUNNER_TEMP/t5c-debug-math-test"
           "$RUNNER_TEMP/t5c-debug-math-test"
+      - name: Test independent GPU refresh vs legacy world cadence
+        shell: bash
+        run: |
+          cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
+          g++ -std=c++14 -Wall -Wextra -Werror -pedantic -I 'T4C Client' tests/frame_refresh_clock_test.cpp -o "$RUNNER_TEMP/t5c-refresh-clock-test"
+          "$RUNNER_TEMP/t5c-refresh-clock-test"
       - name: Test VSB converter format recognition and XOR boundaries
         shell: bash
         run: python3 'CLIENT168_RC14h_OK/1.68RC14h/Client/tests/test_vsb_converter.py'

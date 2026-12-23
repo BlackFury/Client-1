@@ -24,6 +24,7 @@ class WgpuBridge {
                                     size_t, unsigned, unsigned, unsigned, unsigned);
     typedef int (__cdecl *PresentFn)(void*, unsigned, unsigned);
     typedef unsigned long long (__cdecl *PresentedCountFn)(void*);
+    typedef int (__cdecl *RefreshFn)(void*,unsigned,unsigned,int,int);
     typedef int (__cdecl *DebugBitmapFn)(void*,const unsigned char*,size_t,unsigned,unsigned);
     typedef int (__cdecl *UploadSpriteFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
         int, int, int, int, int, int, unsigned, unsigned, unsigned);
@@ -60,6 +61,10 @@ class WgpuBridge {
     UploadFn upload_;
     PresentFn present_;
     PresentedCountFn presentedCount_=nullptr;
+    RefreshFn refresh_=nullptr;
+    bool refreshReady_=false,refreshLogged_=false;
+    int cursorX_=0,cursorY_=0;
+    unsigned refreshW_=0,refreshH_=0;
     DebugBitmapFn debugBitmap_=nullptr;
     t5c::debug::Overlay debugOverlay_;
     UploadSpriteFn uploadSprite_;
@@ -105,6 +110,7 @@ class WgpuBridge {
         upload_ = reinterpret_cast<UploadFn>(GetProcAddress(dll_, "t5c_wgpu_upload"));
         present_ = reinterpret_cast<PresentFn>(GetProcAddress(dll_, "t5c_wgpu_present"));
         presentedCount_=reinterpret_cast<PresentedCountFn>(GetProcAddress(dll_,"t5c_wgpu_presented_count"));
+        refresh_=reinterpret_cast<RefreshFn>(GetProcAddress(dll_,"t5c_wgpu_refresh_world"));
         debugBitmap_=reinterpret_cast<DebugBitmapFn>(GetProcAddress(dll_,"t5c_wgpu_debug_bitmap"));
         // Optional additive ABI; older presenter DLLs remain supported.
         uploadSprite_ = reinterpret_cast<UploadSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_upload_sprite"));
@@ -128,6 +134,7 @@ class WgpuBridge {
     }
 
     void Disable(const char* reason) {
+        refreshReady_=false;
         debugOverlay_.Stop();
         Log(reason);
         InterlockedExchange(&active_, 0);
@@ -256,9 +263,10 @@ public:
     }
 
     bool TryPresent(HWND hwnd, LPDIRECTDRAWSURFACE surface,
-                    const t5c::render::StaticSpriteBatch* sprites = nullptr) {
+                    const t5c::render::StaticSpriteBatch* sprites = nullptr,bool retainCursor=false,int cursorX=0,int cursorY=0) {
         if (!InterlockedCompareExchange(&active_, 0, 0)) return false;
         Guard guard(lock_);
+        refreshReady_=false;
         if (!presenter_ || hwnd != hwnd_) return false;
         if (sprites && (!spriteEnabled_ || !sprites->Size() ||
             (!queueSprite_ && (!uploadSprite_ || sprites->Size() != 1)))) return false;
@@ -405,13 +413,51 @@ public:
                 Log("debug bitmap rejected; overlay disabled, gameplay unchanged");
             }
         }
+        const auto before=presentedCount_?presentedCount_(presenter_):0;
         if (!present_(presenter_, static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom))) {
             Disable("falling back to native GDI: presentation failed");
             return false;
         }
         if (debugOverlay_.Active())
             debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
+        if (retainCursor && refresh_ && presentedCount_ && presentedCount_(presenter_)!=before) {
+            refreshReady_=true;cursorX_=cursorX;cursorY_=cursorY;
+            refreshW_=static_cast<unsigned>(rect.right);refreshH_=static_cast<unsigned>(rect.bottom);
+        }
         t5c::diagnostics::FramePresented();
+        return true;
+    }
+
+    bool CanRefresh() {
+        Guard guard(lock_);
+        return refreshReady_ && InterlockedCompareExchange(&active_,0,0)!=0;
+    }
+    bool TryRefresh(HWND hwnd,int cursorX,int cursorY) {
+        if (!InterlockedCompareExchange(&active_,0,0)) return false;
+        struct TryGuard {
+            CRITICAL_SECTION& cs;bool acquired;
+            explicit TryGuard(CRITICAL_SECTION& c):cs(c),acquired(TryEnterCriticalSection(&c)!=FALSE) {}
+            ~TryGuard() {if (acquired) LeaveCriticalSection(&cs);}
+        } guard(lock_);
+        if (!guard.acquired) return false;
+        if (!refreshReady_ || !presenter_ || !refresh_ || hwnd!=hwnd_) return false;
+        RECT rect={};
+        if (IsIconic(hwnd) || !GetClientRect(hwnd,&rect) ||
+            rect.right<=0 || rect.bottom<=0 || static_cast<unsigned>(rect.right)!=refreshW_ ||
+            static_cast<unsigned>(rect.bottom)!=refreshH_) {refreshReady_=false;return false;}
+        if (!refresh_(presenter_,refreshW_,refreshH_,cursorX-cursorX_,cursorY-cursorY_)) {
+            // Retry only after a complete new world frame, never use a stale
+            // cursor/scene after a skipped or rejected swap-chain acquisition.
+            refreshReady_=false;return false;
+        }
+        cursorX_=cursorX;cursorY_=cursorY;
+        t5c::debug::CountExtraPresent();
+        if (debugOverlay_.Active())
+            debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
+        if (!refreshLogged_) {
+            refreshLogged_=true;
+            Log("first independent GPU refresh presented; retained lighting and sprite textures, fresh cursor placement, no legacy world tick");
+        }
         return true;
     }
 
@@ -478,6 +524,7 @@ public:
 
     void Stop() {
         Guard guard(lock_);
+        refreshReady_=false;
         debugOverlay_.Stop();
         InterlockedExchange(&active_, 0);
         if (presenter_) {

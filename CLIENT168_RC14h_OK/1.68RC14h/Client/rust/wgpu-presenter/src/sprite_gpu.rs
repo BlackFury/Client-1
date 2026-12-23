@@ -21,6 +21,7 @@ struct Slot {
     placement: Placement,
     interface_sprite: bool,
     native_rgba: bool,
+    key: Option<(u32,u32)>,
 }
 
 // Device-owned ordered tail layer. Every command uses its own texture and
@@ -177,7 +178,7 @@ impl SpriteLayer {
                     wgpu::BindGroupEntry {binding:1,resource:uniform.as_entire_binding()},
                 ],
             });
-            let slot=Slot {texture:Texture {texture,group,size,packed,uploaded:Vec::new()},uniform,placement,interface_sprite,native_rgba};
+            let slot=Slot {texture:Texture {texture,group,size,packed,uploaded:Vec::new()},uniform,placement,interface_sprite,native_rgba,key};
             if index == self.slots.len() { self.slots.push(slot); }
             else { self.slots[index]=slot; }
         }
@@ -198,6 +199,7 @@ impl SpriteLayer {
         else { queue.write_buffer(&slot.uniform,0,&placement.uniform()); }
         slot.interface_sprite=interface_sprite;
         slot.native_rgba=native_rgba;
+        slot.key=key;
         self.pending+=1;
         Ok(())
     }
@@ -205,6 +207,20 @@ impl SpriteLayer {
     // Consume this frame's count before swapchain acquisition; even a
     // skipped/failed present must not leak commands into subsequent frames.
     pub fn take(&mut self) -> usize { std::mem::take(&mut self.pending) }
+
+    // A replay never re-uploads the sprite pixels. Only the final cursor's
+    // placement changes, with clipping recomputed in logical coordinates.
+    pub fn move_cursor(&mut self,queue:&wgpu::Queue,count:usize,delta:[i32;2])->bool {
+        let Some(slot)=count.checked_sub(1).and_then(|i|self.slots.get_mut(i)) else {return false;};
+        if slot.interface_sprite {return false;}
+        let Some(placement)=slot.placement.translated(slot.texture.size,delta) else {return false;};
+        if slot.placement!=placement {
+            slot.placement=placement;
+            if slot.texture.packed {queue.write_buffer(&slot.uniform,0,&placement.packed_uniform(slot.key));}
+            else {queue.write_buffer(&slot.uniform,0,&placement.uniform());}
+        }
+        true
+    }
 
     pub fn draw<'a>(&'a self, pass:&mut wgpu::RenderPass<'a>, count:usize, output:[u32;2]) -> (usize,usize,usize,usize) {
         let mut drawn=0;
@@ -342,9 +358,17 @@ mod tests {
         let debug_place=Placement::new([4,2],[2,1],[0,0],[0,0,4,2]).unwrap();
         debug.append_rgba(&device,&queue,&[255,0,0,255,0,255,0,255],[2,1],8,debug_place,false).unwrap();
         let cursor_place=Placement::new([4,2],[1,1],[0,0],[0,0,4,2]).unwrap();
-        for _ in 0..2 {
-            layer.append(&device,&queue,&[0x1f,0],[1,1],2,None,cursor_place,false).unwrap();
-            let count=layer.take();
+        layer.append(&device,&queue,&[0x1f,0],[1,1],2,None,cursor_place,false).unwrap();
+        let count=layer.take();
+        // The second pass moves the retained cursor to the far right;
+        // the old pixel must reveal the untouched HUD and the new pixel
+        // must be blue, without staging any new texture.
+        for replay in 0..2 {
+            if replay==1 {
+                assert!(layer.move_cursor(&queue,count,[3,0]));
+                assert_eq!(layer.slots[0].texture.uploaded,[0x1f,0]);
+                assert_eq!(layer.take(),0);
+            }
             let mut encoder=device.create_command_encoder(&Default::default());
             {
                 let attachments=[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,
@@ -365,9 +389,10 @@ mod tests {
             device.poll(wgpu::Maintain::Wait);
             rx.recv().unwrap().unwrap();
             let data=slice.get_mapped_range();
-            assert_eq!(&data[0..4],&[0,0,255,255]); // cursor
+            assert_eq!(&data[0..4],if replay==0 {&[0,0,255,255]} else {&[255,0,0,255]});
             assert_eq!(&data[8..12],&[0,255,0,255]); // cached overlay
             assert_eq!(&data[12..16],&[0,0,0,255]); // outside HUD
+            assert_eq!(&data[20..24],if replay==0 {&[0,0,0,255]} else {&[0,0,255,255]});
             drop(data);read.unmap();
         }
         eprintln!("Persistent independent debug layer and cursor priority passed ({:?}).",adapter.get_info().backend);
