@@ -501,8 +501,9 @@ is compared pixel-for-pixel against the CPU RGB565 result expanded to RGBA8.
 The existing CPU world, lighting, zoom, HUD, presentation and protocol remain
 authoritative. No screenshot or raw pixel file is written.
 
-Use the same opt-in T5C_WORLD_CAPTURE=1 diagnostic. If the launcher loses the
-environment variable, use setx T5C_WORLD_CAPTURE 1 and start a fresh launcher.
+Use the diagnostic launcher (explicit --t5c-world-diagnostic, overrides
+stale environment variables), or opt in using T5C_WORLD_CAPTURE=1 with the
+ordinary launcher. Avoid persistent setx values; the explicit mode wins.
 Set T5C_WORLD_GPU_PROBE=0 for metadata-only capture, or T5C_WORLD_CAPTURE=0 to
 disable both on the next launch. Normal launch defaults to no diagnostics.
 The log contains world-gpu-probe lines: geometry, keyed/opaque mode, examined
@@ -584,8 +585,11 @@ overlapping rectangle pairs and two mixed RAW/NCK batches). The 175
 intervening CPU write barriers and the absence of sampled NCK shadow writes
 mean it is not safe to defer entire world batches yet.
 
-`Lancer-T5C-GPU-monde.cmd` enables T5C_WORLD_GPU_LIVE=1 (windowed; use
-the argument plein-ecran for borderless). The normal launchers remain
+`Lancer-T5C-GPU-monde.cmd` passes --t5c-world-live explicitly (windowed; use
+the argument plein-ecran for borderless). This overrides inherited
+T5C_WORLD_CAPTURE=1 and survives the client restart. The diagnostic launcher
+explicitly selects diagnostic mode. The world-launch log line reports the
+effective mode, its source and the two environment flags independently. The normal launchers remain
 unchanged. This is a true, conservative GPU replacement of at most one
 eligible NCK draw per normal world frame, with at most two eligibility
 attempts. It does NOT run the direct CPU NCK draw after successful publication.

@@ -215,9 +215,10 @@ private:
     static LiveStats& LiveCounters() {static thread_local LiveStats stats;return stats;}
     static bool LiveEnabled() {
         static const bool enabled=[]() {
-            const bool on=t5c::render::EnvEquals("T5C_WORLD_GPU_LIVE","1");
-            if (on) t5c::render::TraceRenderLaunch("world-gpu-live",
-                "enabled: one verified NCK patch per normal world frame, CPU fallback, shadows excluded");
+            const bool on=t5c::render::ReadLaunchOptions().world.live;
+            t5c::render::TraceRenderLaunch("world-gpu-live", on ?
+                "enabled: one verified NCK patch per normal world frame, CPU fallback, shadows excluded" :
+                "disabled by launch mode");
             return on;
         }();
         return enabled;
@@ -308,10 +309,10 @@ private:
     }
     static bool Enabled() {
         static const bool enabled=[]() {
-            const bool on=t5c::render::EnvEquals("T5C_WORLD_CAPTURE","1");
+            const bool on=t5c::render::ReadLaunchOptions().world.capture;
             t5c::render::TraceRenderLaunch("world-capture",on ?
-                "enabled: ordered diagnostic samples every 5 s; legacy renderer still active" :
-                "disabled (set T5C_WORLD_CAPTURE=1 to sample); legacy renderer still active");
+                "enabled: ordered CPU-reference diagnostic samples every 5 s" :
+                "disabled by launch mode (use diagnostic launcher to sample)");
             return on;
         }();
         return enabled;

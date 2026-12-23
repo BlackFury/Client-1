@@ -28,6 +28,12 @@ jobs:
           cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
           g++ -std=c++14 -Wall -Wextra -Werror -pedantic -I 'T4C Client' tests/world_batch_capture_test.cpp -o "$RUNNER_TEMP/t5c-world-batch-test"
           "$RUNNER_TEMP/t5c-world-batch-test"
+      - name: Test explicit world mode selection and restart precedence
+        shell: bash
+        run: |
+          cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
+          g++ -std=c++14 -Wall -Wextra -Werror -pedantic -I 'T4C Client' tests/world_launch_mode_test.cpp -o "$RUNNER_TEMP/t5c-world-launch-test"
+          "$RUNNER_TEMP/t5c-world-launch-test"
       - name: Test VSB converter format recognition and XOR boundaries
         shell: bash
         run: python3 'CLIENT168_RC14h_OK/1.68RC14h/Client/tests/test_vsb_converter.py'
@@ -88,6 +94,21 @@ jobs:
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-world-capture-test.exe"
           if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\world_launch_windows_test.cpp /Fe:"%RUNNER_TEMP%\t5c-world-launch-windows-test.exe" shell32.lib
+          if errorlevel 1 exit /b 1
+          set "T5C_WORLD_CAPTURE=1"
+          set "T5C_WORLD_GPU_LIVE=0"
+          set "T5C_WGPU_BORDERLESS=0"
+          "%RUNNER_TEMP%\t5c-world-launch-windows-test.exe" live --t5c-world-live
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\t5c-world-launch-windows-test.exe" diagnostic
+          if errorlevel 1 exit /b 1
+          set "T5C_WORLD_GPU_LIVE=1"
+          "%RUNNER_TEMP%\t5c-world-launch-windows-test.exe" diagnostic --t5c-world-diagnostic
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\t5c-world-launch-windows-test.exe" cpu --t5c-world-cpu
+          if errorlevel 1 exit /b 1
+          echo Windows world launch mode tests PASS
       - name: Test native resource pack resolver with real Rust PNG pixels
         shell: cmd
         run: |
