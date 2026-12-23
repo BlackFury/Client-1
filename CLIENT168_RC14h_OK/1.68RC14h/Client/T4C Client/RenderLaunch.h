@@ -17,6 +17,7 @@ struct LaunchOptions {
     bool borderless;
     bool explicitArgument;
     WorldLaunchMode world;
+    bool debugOverlay;
 };
 
 inline bool EnvEquals(const char* key, const char* value) {
@@ -29,12 +30,13 @@ inline bool EnvEquals(const char* key, const char* value) {
 // launches through Explorer, elevation and the legacy client's own restart.
 inline LaunchOptions ReadLaunchOptions() {
     LaunchOptions options = {true, false, false,
-        {EnvEquals("T5C_WORLD_GPU_LIVE", "1"), EnvEquals("T5C_WORLD_CAPTURE", "1"), false}};
+        {EnvEquals("T5C_WORLD_GPU_LIVE", "1"), EnvEquals("T5C_WORLD_CAPTURE", "1"), false},EnvEquals("T5C_DEBUG_OVERLAY","1")};
     int count = 0;
     LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (args) {
         for (int i = 1; i < count; ++i) {
             options.world.Apply(args[i]);
+            if (wcscmp(args[i],L"--t5c-debug-overlay")==0) options.debugOverlay=true;
             if (wcscmp(args[i], L"--t5c-wgpu") == 0) {
                 options.wgpu = true;
                 options.explicitArgument = true;
@@ -112,6 +114,7 @@ inline void PreserveRendererOnRestart(std::string& params) {
         params += flag;
     }
     options.world.AppendRestartFlag(params);
+    if (options.debugOverlay && params.find("--t5c-debug-overlay")==std::string::npos) params+=" --t5c-debug-overlay";
 }
 
 }

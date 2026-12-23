@@ -757,3 +757,30 @@ remain available for unported effects, lighting parity and GPU fallback.
 The Rust parity tests compare normal/mirror, clipping, pitch, padding,
 transparency, opaque black, shadow values, malformed streams and capacity
 rejection with the prior direct and mask paths. No server changes.
+
+
+### Opt-in lightweight debug HUD
+
+Use Lancer-T5C-debug.cmd (or Lancer-T5C-GPU-monde.cmd debug). Append
+plein-ecran for borderless. The normal launcher stays unchanged; restart
+preserves the explicit --t5c-debug-overlay flag. The HUD is drawn at the upper
+left in the logical game frame and does not interact with input or game state.
+It displays successful wgpu presents per second and mean frame interval,
+T4C.exe CPU usage normalized over logical processors, working-set RAM, the
+busiest Windows GPU Engine counter matching the process PID, and application
+UDP received/sent KiB per second (successful socket datagram lengths, including
+the game's own packet headers/retries, excluding IP/UDP link overhead).
+GPU unavailable/unsupported is N/A, not a guessed utilization value. GPU
+engine time is not GPU memory bandwidth or VRAM. All system counter calls and
+GDI rasterization happen on a separate sampling worker at approximately 1 Hz.
+One small persistent RGBA texture is updated only on a new sample or logical
+resize. It has its own layer, independent from the regular GPU cursor/UI tail;
+a failure disables only telemetry. No GPU readback, no network protocol
+changes, no new redistributable DLL. The worker is not created when disabled;
+normal frames only increment a successful-present counter and the UDP hook
+checks the enabled flag. Optional per-sample telemetry is written to
+T5C-render.log once initially then every 30 samples; -1 denotes unavailable
+CPU/GPU/RAM counters. Actual GPU counter availability depends on the Windows
+driver and OS. The Win32 test exercises bitmap output, counters, resize, start
+and stop without requiring GPU telemetry availability, and the portable test
+covers rate calculations including 32-bit wrap and CPU normalization.

@@ -41,6 +41,12 @@ mod windows_presenter {
         presented_native_frame: bool,
         frame: Option<FrameTexture>,
         sprites: Option<SpriteLayer>,
+        // Independent, persistent overlay. No allocation when disabled and
+        // never consumes a regular cursor/UI sprite slot.
+        debug_layer: Option<SpriteLayer>,
+        debug_frame: [u32;2],
+        debug_drawn: bool,
+        presented_count: u64,
         world_probe: Option<super::world_probe::WorldProbe>,
         resident: Option<super::world_resident::ResidentWorld>,
         resident_ready: bool,
@@ -180,7 +186,7 @@ mod windows_presenter {
             };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
             Ok(Self { surface, device, queue, config, bind_layout, pipeline, native_pipeline,
-                presented_native_frame: false, frame: None, sprites, world_probe: None, resident:None, resident_ready:false, resident_presented:0, resident_sprite_ready:Default::default(), resident_nck_presented:0, resident_nck_total_pixels:0, resident_raw_presented:0, resident_raw_total_pixels:0, resident_mixed_presented:0,
+                presented_native_frame: false, frame: None, sprites, debug_layer:None, debug_frame:[0,0], debug_drawn:false, presented_count:0, world_probe: None, resident:None, resident_ready:false, resident_presented:0, resident_sprite_ready:Default::default(), resident_nck_presented:0, resident_nck_total_pixels:0, resident_raw_presented:0, resident_raw_total_pixels:0, resident_mixed_presented:0,
                 presented_sprite: false, presented_rgba_sprite: false, presented_packed_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
@@ -255,6 +261,26 @@ mod windows_presenter {
             layer.append_rgba(&self.device,&self.queue,input,[w,h],pitch,placement,interface_sprite)
         }
 
+        fn debug_bitmap(&mut self,input:&[u8],w:u32,h:u32)->Result<(),String> {
+            // A rejected update hides only the debug texture.
+            self.debug_frame=[0,0];
+            if self.failed.load(Ordering::Acquire) {return Err("debug bitmap device failed".into());}
+            let frame=self.frame.as_ref().ok_or("debug bitmap has no frame")?;
+            let frame_size=[frame.width,frame.height];
+            let placement=Placement::new(frame_size,[w,h],[8,8],[0,0,frame.width as i32,frame.height as i32])
+                .ok_or("debug bitmap placement rejected")?;
+            if self.debug_layer.is_none() {
+                self.debug_layer=Some(SpriteLayer::new(&self.device,self.config.format,false)?);
+            }
+            let layer=self.debug_layer.as_mut().ok_or("debug layer unavailable")?;
+            layer.reset();
+            layer.append_rgba(&self.device,&self.queue,input,[w,h],w as usize*4,placement,false)?;
+            // The one slot persists until another sample replaces it. Unlike
+            // the normal sprite tail it is intentionally NOT consumed per frame.
+            self.debug_frame=frame_size;
+            Ok(())
+        }
+
         fn stage_resident(&mut self,desc:super::world_resident::LightDesc,source:&[u8],light:&[u8],
             reference:&[u8],sprites:Option<&super::world_resident::SpriteInput<'_>>)->Result<(),String> {
             self.resident_ready=false;
@@ -310,6 +336,7 @@ mod windows_presenter {
             let mut ui_drawn = 0;
             let mut rgba_drawn = 0;
             let mut packed_drawn = 0;
+            let mut debug_drawn=false;
             {
                 let attachments = [Some(wgpu::RenderPassColorAttachment {
                     view: &view, resolve_target: None,
@@ -327,12 +354,23 @@ mod windows_presenter {
                     pass.set_bind_group(0, &frame.bind_group, &[]);
                     pass.draw(0..3, 0..1);
                 }
+                if self.debug_frame==[frame.width,frame.height] {
+                    if let Some(layer)=&self.debug_layer {
+                        debug_drawn=layer.draw(&mut pass,1,[width,height]).0!=0;
+                    }
+                }
+                // Cursor/interface tail still has priority over the HUD.
                 if let Some(layer) = &self.sprites {
                     (sprite_drawn,ui_drawn,rgba_drawn,packed_drawn) = layer.draw(&mut pass,sprite_count,[width,height]);
                 }
             }
             self.queue.submit(Some(encoder.finish()));
             output.present();
+            self.presented_count=self.presented_count.wrapping_add(1);
+            if debug_drawn && !self.debug_drawn {
+                self.debug_drawn=true;
+                log("debug overlay first actually presented; persistent isolated RGBA texture");
+            }
             if resident.is_some() {
                 self.resident_presented+=1;
                 if sprite_stats.nck_pixels>0 {
@@ -491,6 +529,30 @@ mod windows_presenter {
             if let Some(layer)=presenter.sprites.as_mut() { layer.reset(); }
         }
         ffi_result(result)
+    }
+
+    // Optional debug-only ABI. It never resets the ordinary sprite batch.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_debug_bitmap(
+        handle:*mut c_void,input:*const u8,len:usize,w:u32,h:u32,
+    )->i32 {
+        if handle.is_null() {return 0;}
+        let presenter=unsafe {&mut *handle.cast::<Presenter>()};
+        presenter.debug_frame=[0,0];
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            if input.is_null() || w>512 || h>512 {return Err("invalid debug bitmap".into());}
+            let needed=sprite_layer::rgba_required_bytes(w,h,w as usize*4).ok_or("invalid debug bitmap geometry")?;
+            if len!=needed {return Err("invalid debug bitmap length".into());}
+            let pixels=unsafe {std::slice::from_raw_parts(input,needed)};
+            presenter.debug_bitmap(pixels,w,h)
+        })))
+    }
+
+    // Only successful output.present() calls count. Timeouts/lost frames do not.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_presented_count(handle:*mut c_void)->u64 {
+        if handle.is_null() {return 0;}
+        unsafe {(&*handle.cast::<Presenter>()).presented_count}
     }
 
     // Independent offscreen world region. The caller owns all three tightly
@@ -754,6 +816,8 @@ mod windows_presenter {
             unsafe {
                 assert_eq!(t5c_wgpu_upload(ptr::null_mut(), ptr::null(), 0, 1, 1, 2, 16, 0xf800, 0x07e0, 31), 0);
                 assert_eq!(t5c_wgpu_present(ptr::null_mut(), 1, 1), 0);
+                assert_eq!(t5c_wgpu_presented_count(ptr::null_mut()),0);
+                assert_eq!(t5c_wgpu_debug_bitmap(ptr::null_mut(),ptr::null(),0,1,1),0);
                 assert_eq!(t5c_wgpu_upload_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0),0);
                 assert_eq!(t5c_wgpu_queue_sprite(ptr::null_mut(),ptr::null(),0,1,1,2,0,0,0,0,1,1,0,0,0,1),0);
                 assert_eq!(t5c_wgpu_queue_rgba_sprite(ptr::null_mut(),ptr::null(),0,1,1,4,0,0,0,0,1,1,0),0);

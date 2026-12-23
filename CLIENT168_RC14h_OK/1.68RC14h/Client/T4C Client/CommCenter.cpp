@@ -14,6 +14,7 @@
    #include "ThreadMonitor.h"
 #else
    #include "Random.h"
+   #include "DebugNetCounters.h"
 #endif
 
 
@@ -24,7 +25,7 @@
 #define TRACELOG true ? (void)0 : CT4CLog::GetLog( LOG_DEBUG)->AsyncLog
 
 #ifndef USE_CLIENT_CONNECTION
-   #define NM_WAIT_IO  60000 // BLBLBL 10/12/2010 60000, je baisse à 5000 comme pour le serveur, pour voir//13/12/2010 ça change rien car cette ligne c'est pour le serveur..
+   #define NM_WAIT_IO  60000 // BLBLBL 10/12/2010 60000, je baisse Ã  5000 comme pour le serveur, pour voir//13/12/2010 Ã§a change rien car cette ligne c'est pour le serveur..
 #else
    #define NM_WAIT_IO  5000
 #endif
@@ -358,7 +359,7 @@ BOOL CCommCenter::Create(COMM_INTR_CALLBACK lpRead,WORD wRecvPort/*=0*/,WORD wSe
       hhUDPSendPacketThread    = (HANDLE)_beginthread( UDPSendPacketThread   , 0, this );        
       hhUDPMaintenancePacket   = (HANDLE)_beginthread( UDPMaintenancePacket  , 0, this );   
       hhUDPAnalyseThread       = (HANDLE)_beginthread( UDPAnalyseThread      , 0, this );   
-/*      #ifdef USE_CLIENT_CONNECTION //BLBLBL 08/12/2010 ??? un thread à la con ?_
+/*      #ifdef USE_CLIENT_CONNECTION //BLBLBL 08/12/2010 ??? un thread Ã  la con ?_
          hhUDPCheckServer      = (HANDLE)_beginthread( UDPCheckServer      , 0, this );   
       #endif*/
       
@@ -448,7 +449,7 @@ void CCommCenter::SendPacket(sockaddr_in sockAddr,LPBYTE lpBuffer,int nBufferSiz
              dwCnt = 0;
        }
        else
-          pPacket->packetHeader->Reserved = 0; */ // steph désactivation
+          pPacket->packetHeader->Reserved = 0; */ // steph dÃ©sactivation
 
        pPacket->packetHeader->packetID  = lpConnection->GetUnfragmentedPacketID();
        //Send the packet to Pre Sending queue
@@ -489,7 +490,7 @@ void CCommCenter::SendPacket(sockaddr_in sockAddr,LPBYTE lpBuffer,int nBufferSiz
              pPacket2->dwTimeout    = 0xFFFFFFFF;
              pPacket2->dwAckCount   = 0;
              //Send the packet to Pre Sending queue
-             //PostPreSendData(pPacket2); // steph désactivation
+             //PostPreSendData(pPacket2); // steph dÃ©sactivation
              m_bSendCRC = FALSE;
           }
       #endif
@@ -740,12 +741,15 @@ void CCommCenter::UDPReceiveDataThread(LPVOID lpData)
             pPacket->nBufferLen = recvfrom(lpComm->sRecvSocket, (char *)lpBuffer, MAX_PACKET_SIZE, 0, (sockaddr *)&pPacket->sockAddr, &nLen);
       #endif
       
+      #ifdef USE_CLIENT_CONNECTION
+         t5c::debug::CountUdp(false,pPacket->nBufferLen);
+      #endif
       //char strTmp[100];
       //sprintf(strTmp,"[%d]receive [%d]\n",HEADER_SIZE,pPacket->nBufferLen);
       //OutputDebugString(strTmp);
       
       // If a socket error occured.
-      if( pPacket->nBufferLen < 0 /*|| rand() % 100<5*/)//BLBL simulation mauvaise connexion où des paquets sont perdus.
+      if( pPacket->nBufferLen < 0 /*|| rand() % 100<5*/)//BLBL simulation mauvaise connexion oÃ¹ des paquets sont perdus.
       {
          delete pPacket;
 		 OutputDebugString(" ++ deleted a network packet which was empty\n");
@@ -885,7 +889,11 @@ void CCommCenter::UDPSendDataThread(LPVOID lpData)
                pPacket->nBufferLen = 5;
             }
             // Send message.
-            if( sendto(lpComm->sSendSocket, (char *)pPacket->lpBuffer, pPacket->nBufferLen, 0, (sockaddr *)&pPacket->sockAddr, sizeof( sockaddr_in ) ) == SOCKET_ERROR)
+            const int sentBytes=sendto(lpComm->sSendSocket, (char *)pPacket->lpBuffer, pPacket->nBufferLen, 0, (sockaddr *)&pPacket->sockAddr, sizeof( sockaddr_in ) );
+            #ifdef USE_CLIENT_CONNECTION
+               if (sentBytes>0) t5c::debug::CountUdp(true,sentBytes);
+            #endif
+            if(sentBytes == SOCKET_ERROR)
             {
                // Handle connection lost errors.
                switch( WSAGetLastError() )
@@ -1393,7 +1401,7 @@ void CCommCenter::UDPSendPacketThread(LPVOID lpData)
             }*/
          #endif
           
-         //if (pPacket->packetHeader->safe ) //BLBLBL Bug spotted par Chaotik, à cet instant pPacket n'est plus valable à cause de la fonction Encrypt qui modifie le pointeur.
+         //if (pPacket->packetHeader->safe ) //BLBLBL Bug spotted par Chaotik, Ã  cet instant pPacket n'est plus valable Ã  cause de la fonction Encrypt qui modifie le pointeur.
          if (pPacket->HeaderSave.safe) 
 		 //if (pPacket->needAck)//BLBLBL tentative de simplification
 		 {
@@ -1613,7 +1621,7 @@ void CCommCenter::AnalyzeUPPData(UDPPacket* pPacket)
 #ifdef USE_CLIENT_CONNECTION
    void CCommCenter::UDPStopClient(LPVOID lpData)
    {
-      return;//NMNMNM//BLBLBL viré cette merde.
+      return;//NMNMNM//BLBLBL virÃ© cette merde.
 	   
       CoInitialize( NULL );
 
@@ -2141,7 +2149,7 @@ inline void CNMConnection::AddPending(UDPPacket* pPacket)
       pPacketPend->packetHeader->packetID = pPacket->packetHeader->packetID;
       pPacketPend->packetHeader->Reserved = pPacket->packetHeader->Reserved;
 
-	  pPacketPend->HeaderSave=pPacket->HeaderSave;//BLBLBL Correctif de Chaotik pour pouvoir accéder aux infos header après cryptage.
+	  pPacketPend->HeaderSave=pPacket->HeaderSave;//BLBLBL Correctif de Chaotik pour pouvoir accÃ©der aux infos header aprÃ¨s cryptage.
 
       pPacketPend->dwTimeout = GetRunTime() + pPacketPend->dwAckDelay;
       // If the other packet gets retransmitted, then maybe this is a bad connection. 
@@ -2167,7 +2175,7 @@ bool CNMConnection::DestroyPending (WORD packetID)
 		//if ((*i)->packetHeader->packetID == packetID)
 		if ((*i)->HeaderSave.packetID == packetID)//BLBLBL Correctif de chaotik pour que ce soit pas foireux ^^
       {
-		 //BLBLBL à voir si on entre effectivement dans ce bloc un jour, à tester avec un breakpoint.
+		 //BLBLBL Ã  voir si on entre effectivement dans ce bloc un jour, Ã  tester avec un breakpoint.
          UDPPacket* pPacket = (*i);
 
 			if(pPacket->lpBuffer)
@@ -2230,7 +2238,7 @@ inline void CNMConnection::VerifyTimedoutPending()
    DWORD dwCurrentTime = GetRunTime();
    
    m_pendingLock.Lock();
-   std::list<UDPPacket*>::iterator i = m_pendingPackets.begin();///BLBLBL remplacé vector par une std::list 06/12/2010
+   std::list<UDPPacket*>::iterator i = m_pendingPackets.begin();///BLBLBL remplacÃ© vector par une std::list 06/12/2010
    while ( i != m_pendingPackets.end() ) 
    {
       if ( /*(*i) != NULL && */(*i)->dwTimeout <= dwCurrentTime ) //BLBLBL ajout d'un test null//07/12/2010 je le vire
@@ -2239,7 +2247,7 @@ inline void CNMConnection::VerifyTimedoutPending()
          if(pResentPacket!=NULL) //BLBLBL ajout d'un test different de null
          {
             // It timed out, lets get it ready for retransmission!
-            pResentPacket->dwTimeout = GetRunTime() + pResentPacket->dwAckDelay;//0xFFFFFFFF;//BLBLBL remplacé (*i) par pResentPacket et mis valeur correcte pour le delai
+            pResentPacket->dwTimeout = GetRunTime() + pResentPacket->dwAckDelay;//0xFFFFFFFF;//BLBLBL remplacÃ© (*i) par pResentPacket et mis valeur correcte pour le delai
             //pResentPacket->dwTimeout = 0xFFFFFFFF;//BLBLBL pb de timeout je remet FFFFF pour voir
 			pResentPacket->dwAckCount--;
             if(pResentPacket->dwAckCount == 0)
@@ -2263,7 +2271,7 @@ inline void CNMConnection::VerifyTimedoutPending()
                // because dwAckCount == 0 :P
             }
             else
-			{/// 06/12/2010 : BLBLBL ajout de braces il ne faut pas envoyer un pak supprimé
+			{/// 06/12/2010 : BLBLBL ajout de braces il ne faut pas envoyer un pak supprimÃ©
               
             //Send the packet to Sending queue
             m_CommCenter->ReSendPacket(pResentPacket);

@@ -336,5 +336,40 @@ mod tests {
         layer.reset();
         assert_eq!(layer.take(),0);
         eprintln!("Headless GPU ordered native RGB565 + native RGBA alpha composition passed ({:?}).",adapter.get_info().backend);
+        // The debug texture lives in a separate layer and remains drawable
+        // across frames without re-staging. The cursor tail wins if they overlap.
+        let mut debug=SpriteLayer::new(&device,wgpu::TextureFormat::Rgba8Unorm,false).unwrap();
+        let debug_place=Placement::new([4,2],[2,1],[0,0],[0,0,4,2]).unwrap();
+        debug.append_rgba(&device,&queue,&[255,0,0,255,0,255,0,255],[2,1],8,debug_place,false).unwrap();
+        let cursor_place=Placement::new([4,2],[1,1],[0,0],[0,0,4,2]).unwrap();
+        for _ in 0..2 {
+            layer.append(&device,&queue,&[0x1f,0],[1,1],2,None,cursor_place,false).unwrap();
+            let count=layer.take();
+            let mut encoder=device.create_command_encoder(&Default::default());
+            {
+                let attachments=[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,
+                    ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
+                let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("persistent debug overlay"),
+                    color_attachments:&attachments,depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+                assert_eq!(debug.draw(&mut pass,1,[6,3]).0,1);
+                assert_eq!(layer.draw(&mut pass,count,[6,3]).0,1);
+            }
+            encoder.copy_texture_to_buffer(
+                wgpu::ImageCopyTexture{texture:&target,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+                wgpu::ImageCopyBuffer{buffer:&read,layout:wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(256),rows_per_image:Some(3)}},
+                wgpu::Extent3d{width:6,height:3,depth_or_array_layers:1});
+            queue.submit(Some(encoder.finish()));
+            let slice=read.slice(..);
+            let (tx,rx)=std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read,move |r|{let _=tx.send(r);});
+            device.poll(wgpu::Maintain::Wait);
+            rx.recv().unwrap().unwrap();
+            let data=slice.get_mapped_range();
+            assert_eq!(&data[0..4],&[0,0,255,255]); // cursor
+            assert_eq!(&data[8..12],&[0,255,0,255]); // cached overlay
+            assert_eq!(&data[12..16],&[0,0,0,255]); // outside HUD
+            drop(data);read.unmap();
+        }
+        eprintln!("Persistent independent debug layer and cursor priority passed ({:?}).",adapter.get_info().backend);
     }
 }

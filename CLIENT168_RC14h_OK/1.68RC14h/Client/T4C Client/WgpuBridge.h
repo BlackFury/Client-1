@@ -10,6 +10,7 @@
 #include "StaticSpriteOverlay.h"
 #include "WorldProbeAbi.h"
 #include "ResidentWorldFrame.h"
+#include "DebugOverlay.h"
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -22,6 +23,8 @@ class WgpuBridge {
     typedef int (__cdecl *UploadFn)(void*, const unsigned char*, size_t, unsigned, unsigned,
                                     size_t, unsigned, unsigned, unsigned, unsigned);
     typedef int (__cdecl *PresentFn)(void*, unsigned, unsigned);
+    typedef unsigned long long (__cdecl *PresentedCountFn)(void*);
+    typedef int (__cdecl *DebugBitmapFn)(void*,const unsigned char*,size_t,unsigned,unsigned);
     typedef int (__cdecl *UploadSpriteFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
         int, int, int, int, int, int, unsigned, unsigned, unsigned);
     typedef int (__cdecl *QueueSpriteFn)(void*, const unsigned char*, size_t, unsigned, unsigned, size_t,
@@ -56,6 +59,9 @@ class WgpuBridge {
     CreateFn create_;
     UploadFn upload_;
     PresentFn present_;
+    PresentedCountFn presentedCount_=nullptr;
+    DebugBitmapFn debugBitmap_=nullptr;
+    t5c::debug::Overlay debugOverlay_;
     UploadSpriteFn uploadSprite_;
     QueueSpriteFn queueSprite_;
     QueueRgbaFn queueRgba_;
@@ -98,6 +104,8 @@ class WgpuBridge {
         create_ = reinterpret_cast<CreateFn>(GetProcAddress(dll_, "t5c_wgpu_create"));
         upload_ = reinterpret_cast<UploadFn>(GetProcAddress(dll_, "t5c_wgpu_upload"));
         present_ = reinterpret_cast<PresentFn>(GetProcAddress(dll_, "t5c_wgpu_present"));
+        presentedCount_=reinterpret_cast<PresentedCountFn>(GetProcAddress(dll_,"t5c_wgpu_presented_count"));
+        debugBitmap_=reinterpret_cast<DebugBitmapFn>(GetProcAddress(dll_,"t5c_wgpu_debug_bitmap"));
         // Optional additive ABI; older presenter DLLs remain supported.
         uploadSprite_ = reinterpret_cast<UploadSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_upload_sprite"));
         queueSprite_ = reinterpret_cast<QueueSpriteFn>(GetProcAddress(dll_, "t5c_wgpu_queue_sprite"));
@@ -120,6 +128,7 @@ class WgpuBridge {
     }
 
     void Disable(const char* reason) {
+        debugOverlay_.Stop();
         Log(reason);
         InterlockedExchange(&active_, 0);
         if (presenter_) {
@@ -234,6 +243,11 @@ public:
         if (!presenter_) {
             Log("using native GDI fallback: wgpu initialization failed");
             return;
+        }
+        if (options.debugOverlay) {
+            if (presentedCount_ && debugBitmap_ && debugOverlay_.Start())
+                Log("debug overlay enabled; isolated persistent GPU texture, asynchronous 1 Hz telemetry");
+            else Log("debug overlay unavailable; gameplay unchanged");
         }
         TryBorderless(hwnd, srcWidth, srcHeight, options.borderless);
         host.DrainEvents(); // observe any initial borderless resize before the game loop
@@ -382,10 +396,21 @@ public:
                 return false;
             }
         }
+        if (debugOverlay_.Active()) {
+            if (!debugOverlay_.Update(desc.dwWidth,desc.dwHeight,
+                [&](const unsigned char* pixels,size_t len,unsigned w,unsigned h) {
+                    return debugBitmap_(presenter_,pixels,len,w,h)!=0;
+                })) {
+                debugOverlay_.Stop();
+                Log("debug bitmap rejected; overlay disabled, gameplay unchanged");
+            }
+        }
         if (!present_(presenter_, static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom))) {
             Disable("falling back to native GDI: presentation failed");
             return false;
         }
+        if (debugOverlay_.Active())
+            debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
         t5c::diagnostics::FramePresented();
         return true;
     }
@@ -453,6 +478,7 @@ public:
 
     void Stop() {
         Guard guard(lock_);
+        debugOverlay_.Stop();
         InterlockedExchange(&active_, 0);
         if (presenter_) {
             destroy_(presenter_);

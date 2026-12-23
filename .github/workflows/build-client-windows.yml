@@ -34,6 +34,12 @@ jobs:
           cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
           g++ -std=c++14 -Wall -Wextra -Werror -pedantic -I 'T4C Client' tests/world_launch_mode_test.cpp -o "$RUNNER_TEMP/t5c-world-launch-test"
           "$RUNNER_TEMP/t5c-world-launch-test"
+      - name: Test debug telemetry portable rate calculations
+        shell: bash
+        run: |
+          cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
+          g++ -std=c++14 -Wall -Wextra -Werror -pedantic -I 'T4C Client' tests/debug_math_test.cpp -o "$RUNNER_TEMP/t5c-debug-math-test"
+          "$RUNNER_TEMP/t5c-debug-math-test"
       - name: Test VSB converter format recognition and XOR boundaries
         shell: bash
         run: python3 'CLIENT168_RC14h_OK/1.68RC14h/Client/tests/test_vsb_converter.py'
@@ -113,6 +119,10 @@ jobs:
           "%RUNNER_TEMP%\t5c-world-launch-windows-test.exe" cpu --t5c-world-cpu
           if errorlevel 1 exit /b 1
           echo Windows world launch mode tests PASS
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\debug_overlay_windows_test.cpp /Fe:"%RUNNER_TEMP%\t5c-debug-overlay-test.exe" gdi32.lib user32.lib shell32.lib
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\t5c-debug-overlay-test.exe" --t5c-debug-overlay
+          if errorlevel 1 exit /b 1
       - name: Test native resource pack resolver with real Rust PNG pixels
         shell: cmd
         run: |
@@ -569,6 +579,7 @@ jobs:
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-wgpu-plein-ecran.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-diagnostic-monde.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-GPU-monde.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-debug.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-audio-T5C.py' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-musiques-T5C.cmd' package/
@@ -578,3 +589,4 @@ jobs:
           name: T5C-Client-Wgpu-Windows-Win32
           path: package/
           if-no-files-found: error
+
