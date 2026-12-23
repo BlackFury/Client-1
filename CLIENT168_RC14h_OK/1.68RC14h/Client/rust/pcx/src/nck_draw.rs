@@ -7,6 +7,11 @@ const MIRROR: u32 = 1;
 const OUTLINE: u32 = 2;
 const INVISIBLE: u32 = 4;
 const OVERLAP: u32 = 8;
+// Capture-only flag: caller guarantees the pre-light surface is initialized.
+// Not accepted by the standalone historical renderer or independent mask ABI.
+const CAPTURE_ALPHA_SHADOW: u32 = 0x100;
+const SHADOW_UNPAINTED: u8 = 128;
+const SHADOW_PAINTED: u8 = 129;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -42,6 +47,10 @@ trait PixelTarget {
     fn put(&mut self, x: i64, y: usize, color: [u8; 2]);
     fn aligned4(&self, x: i64, y: usize) -> bool;
     fn shadow(&mut self, x: i64, y: usize) { self.put(x,y,[0,0]); }
+    fn shadow_run(&mut self, first:i64, y:usize, lo:i64, hi:i64, phase:i64) {
+        let i=lo+((phase-lo).rem_euclid(2));
+        for i in (i..hi).step_by(2) { self.shadow(first+i,y); }
+    }
     fn visible_indices(&self, first: i64, len: i64, mirror: bool) -> (i64, i64) {
         let w = self.width() as i64;
         if mirror { ((first-w+1).max(0), (first+1).min(len)) }
@@ -134,10 +143,7 @@ fn draw_run(
             }
             let phase = if len > 1 && (target.aligned4(first, y) != (y % 2 == 0)) { 1 } else { 0 };
             // Intersect physical bounds *after* computing the historical phase.
-            let i = lo + ((phase - lo).rem_euclid(2));
-            for i in (i..hi).step_by(2) {
-                target.shadow(first + i, y);
-            }
+            target.shadow_run(first,y,lo,hi,phase);
         }
     }
 }
@@ -227,7 +233,7 @@ pub struct NckGpuSprite { pub x:u32,pub y:u32,pub width:u32,pub height:u32,pub s
 
 struct MaskTarget<'a> {
     layout:NckSurfaceLayout, min_x:u32,min_y:u32,max_x:u32,max_y:u32,
-    wrote:bool,shadow_writes:u32, region:Option<(NckGpuSprite,&'a mut [u8])>, escaped:bool,
+    wrote:bool,shadow_writes:u32, region:Option<(NckGpuSprite,&'a mut [u8])>, escaped:bool, full_shadows:bool,
 }
 impl PixelTarget for MaskTarget<'_> {
     fn width(&self)->usize {self.layout.width as usize}
@@ -254,10 +260,43 @@ impl PixelTarget for MaskTarget<'_> {
         }
     }
     fn shadow(&mut self,x:i64,y:usize) {self.shadow_writes+=1;self.put(x,y,[0,0]);}
+    fn shadow_run(&mut self,first:i64,y:usize,lo:i64,hi:i64,phase:i64) {
+        if self.full_shadows {
+            for i in lo..hi { self.shadow_coverage(first+i,y,[0,0],(i-phase).rem_euclid(2)==0); }
+        } else {
+            for i in (lo+((phase-lo).rem_euclid(2))..hi).step_by(2) {self.shadow(first+i,y);}
+        }
+    }
 }
 impl<'a> MaskTarget<'a> {
+    // RG = exact packed background, B = reserved ownership bookkeeping,
+    // A = 128/129 distinguish unchanged/black legacy checker samples.
+    fn shadow_coverage(&mut self,x:i64,y:usize,mut background:[u8;2],painted:bool) {
+        if x<0 || x>=self.layout.width as i64 || y>=self.height() {return;}
+        let (x,y)=(x as u32,y as u32);
+        self.wrote=true;self.shadow_writes+=1;
+        self.min_x=self.min_x.min(x);self.min_y=self.min_y.min(y);
+        self.max_x=self.max_x.max(x);self.max_y=self.max_y.max(y);
+        if let Some((r,bytes))=self.region.as_mut() {
+            if x<r.x || y<r.y || x>=r.x+r.width || y>=r.y+r.height {self.escaped=true;return;}
+            let i=(((y-r.y)*r.width+x-r.x)*4) as usize;
+            // Repeated shadow runs within one sprite: retain the original
+            // underlay when the next run sees the previous checker result.
+            let prior=bytes[i+3];
+            if prior==SHADOW_UNPAINTED || prior==SHADOW_PAINTED {
+                let previous=[bytes[i],bytes[i+1]];
+                let expected=if prior==SHADOW_PAINTED {[0,0]} else {previous};
+                if background==expected {background=previous;}
+            }
+            // If an earlier run already painted this pixel black, the
+            // final legacy expectation is still black even on a gap.
+            let painted=painted || prior==SHADOW_PAINTED;
+            bytes[i..i+4].copy_from_slice(&[background[0],background[1],0,
+                if painted {SHADOW_PAINTED} else {SHADOW_UNPAINTED}]);
+        }
+    }
     fn new(layout:NckSurfaceLayout,region:Option<(NckGpuSprite,&'a mut [u8])>)->Self {
-        Self {layout,min_x:u32::MAX,min_y:u32::MAX,max_x:0,max_y:0,wrote:false,shadow_writes:0,region,escaped:false}
+        Self {layout,min_x:u32::MAX,min_y:u32::MAX,max_x:0,max_y:0,wrote:false,shadow_writes:0,region,escaped:false,full_shadows:false}
     }
 }
 /// Generate a tight RGBA8 mask for RGB565 parity. Two bounded passes preserve
@@ -300,12 +339,13 @@ pub unsafe extern "C" fn t5c_nck_mask_rgba(data:*const u8,data_len:usize,palette
 struct FusedTarget<'a,'b> {
     cpu: Target<'a>,
     mask: MaskTarget<'b>,
+    modern:bool,
 }
 impl PixelTarget for FusedTarget<'_,'_> {
     fn width(&self)->usize {self.cpu.width()}
     fn height(&self)->usize {self.cpu.height()}
     fn valid(&self)->bool {self.cpu.valid()}
-    fn wrote(&self)->bool {self.cpu.wrote()}
+    fn wrote(&self)->bool {self.cpu.wrote() || (self.modern && self.mask.wrote())}
     fn aligned4(&self,x:i64,y:usize)->bool {self.cpu.aligned4(x,y)}
     fn put(&mut self,x:i64,y:usize,color:[u8;2]) {
         self.cpu.put(x,y,color);
@@ -314,6 +354,22 @@ impl PixelTarget for FusedTarget<'_,'_> {
     fn shadow(&mut self,x:i64,y:usize) {
         self.cpu.shadow(x,y);
         self.mask.shadow(x,y);
+    }
+    fn shadow_run(&mut self,first:i64,y:usize,lo:i64,hi:i64,phase:i64) {
+        if !self.modern {
+            for i in (lo+((phase-lo).rem_euclid(2))..hi).step_by(2) {self.shadow(first+i,y);}
+            return;
+        }
+        // Only the explicit initialized pre-light capture path may read.
+        // lo/hi are physically clipped; y was checked by draw().
+        for i in lo..hi {
+            let x=first+i;
+            let at=y*self.cpu.pitch+x as usize*2;
+            let background=unsafe {[self.cpu.bytes[at].assume_init(),self.cpu.bytes[at+1].assume_init()]};
+            let painted=(i-phase).rem_euclid(2)==0;
+            self.mask.shadow_coverage(x,y,background,painted);
+            if painted {self.cpu.shadow(x,y);}
+        }
     }
 }
 
@@ -335,7 +391,11 @@ fn clipped_mask_rect(p:&NckDrawParams,width:usize,height:usize)->Option<NckGpuSp
 /// CPU writes), -1 = unsupported capture (no CPU writes, caller draws normally).
 /// On a successful CPU draw, a zero-size meta means capture is unavailable.
 /// Safety: all ranges must be valid, disjoint, and aligned for typed pointers;
-/// destination may be uninitialized, only the visible CPU pixels are written.
+/// Destination may be uninitialized unless CAPTURE_ALPHA_SHADOW is set:
+/// that capture-only flag requires an initialized destination, and reads only
+/// the visible shadow-run pixels. The CPU checker stays byte-for-byte intact.
+/// A visible shadow-only gap may produce capture status 2 even if CPU made no write.
+/// The independent mask ABI remains opaque-only.
 #[no_mangle]
 pub unsafe extern "C" fn t5c_nck_draw_capture_rgb16(
     data:*const u8,data_len:usize,palette:*const u8,palette_len:usize,
@@ -350,19 +410,37 @@ pub unsafe extern "C" fn t5c_nck_draw_capture_rgb16(
         palette_len!=PALETTE_SIZE || width==0 || height==0 || width>8192 || height>8192 ||
         pitch<width*2 || pitch>32768 || output_len>512*512*4 ||
         image_len(width,height,pitch,2).map_or(true,|n|n>dest_len) {return -1;}
-    let p=unsafe {&*params};
-    let rect=match clipped_mask_rect(p,width,height) {Some(r)=>r,None=>return -1};
-    let count=(rect.width*rect.height*4) as usize;
-    if count>output_len {return -1;}
+    let mut p=unsafe {*params};
+    let modern=p.flags&CAPTURE_ALPHA_SHADOW!=0;
+    p.flags&=!CAPTURE_ALPHA_SHADOW;
+    if p.flags&!MIRROR!=0 || p.sprite_height>512 || p.down!=[3,2,3] || p.up!=[11,5,0] {return -1;}
     let data=unsafe {slice::from_raw_parts(data,data_len)};
     let palette=unsafe {slice::from_raw_parts(palette,palette_len)};
+    let layout=NckSurfaceLayout{width:width as u32,height:height as u32,pitch:pitch as u32,base_mod4:(dest as usize&3) as u32};
+    let rect=match clipped_mask_rect(&p,width,height) {
+        Some(r)=>r,
+        None if modern=>{
+            // A broad clip can exceed scratch limits despite a small actual
+            // sprite. Scan only the original run bounds, with no CPU reads.
+            let mut bounds=MaskTarget::new(layout,None);bounds.full_shadows=true;
+            match draw(data,palette,&mut bounds,&p) {
+                Some(true)=>{},Some(false)=>return 1,None=>return -1,
+            }
+            let r=NckGpuSprite{x:bounds.min_x,y:bounds.min_y,width:bounds.max_x-bounds.min_x+1,
+                height:bounds.max_y-bounds.min_y+1,shadow_writes:0};
+            if r.width>512 || r.height>512 {return -1;}
+            r
+        },
+        None=>return -1,
+    };
+    let count=(rect.width*rect.height*4) as usize;
+    if count>output_len {return -1;}
     let bytes=unsafe {slice::from_raw_parts_mut(dest.cast::<MaybeUninit<u8>>(),dest_len)};
     let mask_bytes=unsafe {slice::from_raw_parts_mut(output,count)};
     mask_bytes.fill(0);
-    let layout=NckSurfaceLayout{width:width as u32,height:height as u32,pitch:pitch as u32,base_mod4:(dest as usize&3) as u32};
     let mut target=FusedTarget{cpu:Target{bytes,width,height,pitch,wrote:false},
-        mask:MaskTarget::new(layout,Some((rect,mask_bytes)))};
-    match draw(data,palette,&mut target,p) {
+        mask:MaskTarget::new(layout,Some((rect,mask_bytes))),modern};
+    match draw(data,palette,&mut target,&p) {
         None=>return 0,
         Some(false)=>return 1,
         Some(true)=>{}
@@ -627,4 +705,46 @@ mod tests {
         assert_eq!(meta.width,0);
     }
 
+
+    #[test]
+    fn alpha_shadow_full_run_keeps_cpu_checker_and_exact_underlay() {
+        // Four shadow pixels, a true black opaque write, and a second shadow
+        // row. Include the broad-clip fallback, clipping and pitched surfaces.
+        let data=[0,0,0,4,1,1, 4,0,0,1,0,0,2, 0,0,0,4,1,0];
+        let mut pal=palette();pal[..3].fill(0);
+        let mut mask=vec![0;512*512*4];
+        for width in [9usize,640] {for offset in [0,2] {for x in [-2,1,7] {
+            let pitch=width*2+2;
+            let mut p=params();p.anchor_x=x;p.clip_end=width as i32;
+            let mut dst=vec![0;pitch*2+4];
+            for i in 0..pitch {dst[i*2..i*2+2].copy_from_slice(&((i as u16).wrapping_mul(17)|0x4000).to_le_bytes());}
+            let original=dst.clone();
+            let legacy=abi(&data,&pal,&mut dst[offset..],width,2,pitch,&p);
+            let expected=dst.clone();dst.copy_from_slice(&original);
+            let mut meta=NckGpuSprite::default();
+            p.flags=CAPTURE_ALPHA_SHADOW;
+            let status=unsafe {t5c_nck_draw_capture_rgb16(data.as_ptr(),data.len(),pal.as_ptr(),pal.len(),
+                dst[offset..].as_mut_ptr(),dst.len()-offset,width,2,pitch,&p,mask.as_mut_ptr(),mask.len(),&mut meta)};
+            assert_eq!(legacy,2);assert_eq!(status,2);
+            assert_eq!(dst,expected,"CPU fallback parity width={width}, x={x}, offset={offset}");
+            let mut covered=0;let mut opaque=0;
+            for y in 0..meta.height {for x in 0..meta.width {
+                let i=((y*meta.width+x)*4) as usize;
+                let at=offset+(meta.y+y) as usize*pitch+(meta.x+x) as usize*2;
+                match mask[i+3] {
+                    SHADOW_UNPAINTED | SHADOW_PAINTED=>{
+                        covered+=1;
+                        assert_eq!(&mask[i..i+2],&original[at..at+2]);
+                        if mask[i+3]==SHADOW_PAINTED {assert_eq!(&dst[at..at+2],&[0,0]);}
+                        else {assert_eq!(&dst[at..at+2],&original[at..at+2]);}
+                    },
+                    255=>{opaque+=1;assert_eq!(&mask[i..i+3],&[0,0,0]);},
+                    0=>{},
+                    other=>panic!("unexpected coverage {other}"),
+                }
+            }}
+            assert_eq!(covered,meta.shadow_writes);
+            assert!(covered>=4);assert!(opaque<=1);
+        }}}
+    }
 }

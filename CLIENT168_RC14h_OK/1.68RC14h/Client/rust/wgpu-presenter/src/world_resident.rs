@@ -432,4 +432,49 @@ mod tests {
         eprintln!("GPU resident RAW/NCK mixed: packed odd widths, inclusive color keys, CPU holes, conflicts, order and negative control passed ({:?})",adapter.get_info().backend);
     }
 
+
+    #[test]
+    fn headless_resident_true_alpha_shadow() {
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("resident alpha shadow GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("resident alpha shadow test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let desc=LightDesc {width:4,height:2,mode:0,mask:0,step:0};
+        let draw=[SpriteDraw{width:4,height:2,..Default::default()}];
+        // Red under two different checker phases, opaque black, and a
+        // shadow that will be superseded by a post-light overlay.
+        // Second row is not GPU-owned and must remain the CPU background.
+        let pixels=[0,0xf8,0,129, 0,0xf8,0,128, 0,0,0,255, 0xe0,7,0,129,
+                    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+        let owners=[1,1,1,1,0,0,0,0];
+        let source=[0,0,0,0,0xffff,0x4321,0x7bef,0x07e0];
+        let sprites=SpriteInput {owners:&owners,draws:&draw,pixels:&pixels,owned:4};
+        let light=[0x7fff,0x7fff];
+        let original=[0,0xf800,0,0,0xffff,0x4321,0x7bef,0x07e0];
+        for mode in [0,1] {
+            let d=LightDesc {mode,mask:if mode==0 {0}else{0x7bef},step:mode,..desc};
+            let shade=|v:u16|if mode==0 {cpu_light(v,light[0])}else{(v>>1)&0x7bef};
+            let reference:Vec<u16>=original.iter().map(|&v|shade(v)).collect();
+            let mut final_pixels=reference.clone();final_pixels[3]=0x07e0;
+            for format in [wgpu::TextureFormat::Rgba8Unorm,wgpu::TextureFormat::Rgba8UnormSrgb] {
+                let mut r=ResidentWorld::new(&device,format).unwrap();
+                let out=render_sprites(&device,&queue,&mut r,d,&words(&source),&words(&light[..if mode==0 {2}else{1}]),
+                    &words(&reference),&words(&final_pixels),format,Some(&sprites));
+                let red=rgb(shade(0xf800))[0];
+                assert!((i16::from(out[0])*2-i16::from(red)).abs()<=2);
+                assert_eq!(&out[0..4],&out[4..8],"checker gap and painted pixel must have identical translucency");
+                assert_eq!(&out[8..12],&rgb(0));assert_eq!(&out[12..16],&rgb(0x07e0));
+                for i in 4..8 {assert_eq!(&out[i*4..i*4+4],&rgb(reference[i]));}
+                // Negative control: without the ownership data, the original
+                // CPU checker (not the modern color) remains the reference.
+                let old=render(&device,&queue,&mut r,d,&words(&original),&words(&light[..if mode==0 {2}else{1}]),
+                    &words(&reference),&words(&final_pixels),format);
+                assert_eq!(&old[..4],&rgb(0));assert_eq!(&old[4..8],&rgb(shade(0xf800)));
+            }
+        }
+        eprintln!("GPU resident alpha shadows: both phases, lighting, opaque black, UI and CPU fallback PASS");
+    }
 }

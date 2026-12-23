@@ -11768,7 +11768,8 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
       capture.Camera(Player.World,
           static_cast<int>(Player.xPos)*32-MovX2*Done2*TileSet::GetInstance()->GetMOVX(),
           static_cast<int>(Player.yPos)*16-MovY2*Done2*TileSet::GetInstance()->GetMOVY());
-      lpPreLightSurface->Blt(&ScreenDest, lpSmoothSurface2, &SmoothSource2, DDBLT_WAIT, NULL);
+      const HRESULT terrainResult=lpPreLightSurface->Blt(&ScreenDest, lpSmoothSurface2, &SmoothSource2, DDBLT_WAIT, NULL);
+      capture.TerrainInitialized(terrainResult,ScreenDest);
    }
 
 

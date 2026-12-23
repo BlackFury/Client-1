@@ -21,7 +21,8 @@ struct NckDrawParams {
 static_assert(sizeof(NckDrawParams) == 60, "NCK drawing C ABI layout");
 
 enum NckDrawFlags : uint32_t {
-    NckMirror = 1, NckOutline = 2, NckInvisible = 4, NckOverlap = 8
+    NckMirror = 1, NckOutline = 2, NckInvisible = 4, NckOverlap = 8,
+    NckCaptureAlphaShadow = 0x100 // fused capture only; initialized prelight surface
 };
 
 // The RGB16 surface may contain uninitialized bytes. Only visible run pixels
@@ -41,6 +42,8 @@ extern "C" int __cdecl t5c_nck_mask_rgba(const unsigned char* data,size_t dataLe
 // Single traversal for ordinary resident NCK draws. -1 means rejected before
 // any CPU write; 0/1/2 preserve the direct renderer status. A zero-size meta
 // means no usable mask; the CPU result must still be retained.
+ // NckCaptureAlphaShadow requires initialized destination pixels; mask A=128
+ // or 129 encodes a shadow coverage sample with the original RGB565 in RG.
 extern "C" int __cdecl t5c_nck_draw_capture_rgb16(const unsigned char* data,size_t dataLen,
     const unsigned char* palette,size_t paletteLen,unsigned char* dest,size_t destLen,
     size_t width,size_t height,size_t pitch,const NckDrawParams* params,

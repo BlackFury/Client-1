@@ -51,7 +51,14 @@ fn prelight_pixel(pos: vec2<i32>) -> u32 {
     let index = d.offset_words + sprite_index;
     if index >= arrayLength(&sprite_pixels) { return base; }
     let rgba = sprite_pixels[index];
-    if (rgba >> 24u) != 255u { return base; }
+    let coverage=rgba >> 24u;
+    // 128/129 are both genuine full shadow coverage; the distinction is
+    // only for checking the unchanged historical CPU checker reference.
+    // Restore the exact captured background and flag a black 50% blend.
+    if coverage == 128u || coverage == 129u {
+        return (rgba & 65535u) | 65536u;
+    }
+    if coverage != 255u { return base; }
     // CPU upload is deliberately zero at owned pixels: resolve the original
     // NCK mask color directly on the GPU, then shade with the normal lightmap.
     return (((rgba & 255u) >> 3u) << 11u) |
@@ -68,7 +75,8 @@ fn unpack565(p: u32) -> vec3<f32> {
 @fragment
 fn fs_light(in: VertexOut) -> @location(0) vec4<f32> {
     let pos = vec2<i32>(in.position.xy);
-    let p = prelight_pixel(pos);
+    let packed_sample = prelight_pixel(pos);
+    let p = packed_sample & 65535u;
     var shaded: u32;
     if light_params.mode == 1u {
         shaded = (p >> light_params.step) & light_params.mask;
@@ -79,5 +87,8 @@ fn fs_light(in: VertexOut) -> @location(0) vec4<f32> {
         let b = ((p & 31u) * (l & 31u)) >> 5u;
         shaded = (r << 11u) | (g << 5u) | b;
     }
-    return vec4<f32>(unpack565(shaded), 1.0);
+    // Black alpha=0.5 over the lit RGB8 background, in the same display
+    // color space as the legacy 50%-coverage black dither. No checker parity.
+    let color=unpack565(shaded);
+    return vec4<f32>(color * select(1.0,0.5,(packed_sample & 65536u)!=0u), 1.0);
 }

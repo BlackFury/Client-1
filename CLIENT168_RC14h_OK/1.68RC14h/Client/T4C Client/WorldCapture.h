@@ -81,6 +81,13 @@ public:
     FrameScope(const FrameScope&)=delete;
     FrameScope& operator=(const FrameScope&)=delete;
     void Enter(Phase phase) { if(handle_) t5c_world_capture_phase(handle_,phase); }
+    void TerrainInitialized(HRESULT result,const RECT& rect) {
+        if (resident_ && result==DD_OK && rect.left==0 && rect.top==0 &&
+            rect.right>0 && rect.bottom>0) {
+            initializedWidth_=static_cast<unsigned>(rect.right);
+            initializedHeight_=static_cast<unsigned>(rect.bottom);
+        }
+    }
     void Camera(unsigned world,int x,int y) {
         if (motion_) t5c::render::WorldMotion().Camera(world,x,y,GetTickCount64());
     }
@@ -225,6 +232,11 @@ public:
                 static const bool fusedEnabled=!t5c::render::EnvEquals("T5C_WORLD_GPU_NCK_FUSED","0");
                 static thread_local std::vector<unsigned char> mask;
                 t5c::render::NckFusedCapture capture;
+                static const bool alphaShadows=!t5c::render::EnvEquals("T5C_WORLD_GPU_SHADOWS","0");
+                if (alphaShadows) {
+                    capture.initializedWidth=current->initializedWidth_;
+                    capture.initializedHeight=current->initializedHeight_;
+                }
                 if (fusedEnabled) {
                     try {
                         mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*4);
@@ -243,9 +255,17 @@ public:
                             t5c::render::TraceRenderLaunch("sprite","resident NCK fused CPU reference + GPU mask active; single run traversal");
                         }
                         const auto& meta=capture.meta;
-                        if (capture.status==2 && !meta.shadowWrites && meta.width && meta.height)
-                            batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
-                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0);
+                        if (capture.status==2 && (!meta.shadowWrites || capture.alphaShadows) && meta.width && meta.height) {
+                            if (batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
+                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0) && meta.shadowWrites) {
+                                ++batch.shadowDraws;
+                                static thread_local bool reportedAlpha=false;
+                                if (!reportedAlpha) {
+                                    reportedAlpha=true;
+                                    t5c::render::TraceRenderLaunch("sprite","resident NCK alpha shadow coverage captured; GPU 50% blend, CPU checker retained");
+                                }
+                            }
+                        }
                     }
                     batch.fusedUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now()-started).count());
@@ -524,6 +544,7 @@ private:
     bool probeFailed_=false;
     bool live_=false,liveDone_=false,resident_=false;
     unsigned liveCandidates_=0;
+    unsigned initializedWidth_=0,initializedHeight_=0;
     unsigned probeWidth_=0,probeHeight_=0;
     unsigned rawAttempts_=0,nckAttempts_=0,nckDecoded_=0,nckNoop_=0,nckRejected_=0;
     BatchCapture probe_;

@@ -16,11 +16,11 @@ class ResidentSpriteBatch {
 public:
     enum : unsigned { Nck=0, Raw=1, MaxPerKind=16, MaxDraws=32, MaxAttempts=24,
                       MaxSide=2048, MaxSprite=512, MaxNckBytes=4*1024*1024,
-                      MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255 };
+                      MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255, ShadowGap=128, ShadowPainted=129 };
     void Reset(unsigned w=0,unsigned h=0) {
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
-        sealed_=false;nckFused=nckFallback=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
+        sealed_=false;nckFused=nckFallback=shadowDraws=shadowOwned=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
     }
     bool BeginAttempt() {
         if (!CanCapture() || normal+mirror>=MaxPerKind || attempts>=MaxAttempts || nckBytes>=MaxNckBytes) return false;
@@ -56,7 +56,7 @@ public:
     // Only the copied prelight upload is cleared; the live CPU surface, its
     // lighting reference, and the complete final fallback remain untouched.
     bool Prepare(std::vector<unsigned char>& source,unsigned w,unsigned h) {
-        sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=0;owners.clear();
+        sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=shadowOwned=0;owners.clear();
         if (draws.empty() || w!=width_ || h!=height_ ||
             source.size()!=static_cast<std::size_t>(w)*h*2) return false;
         try { owners.assign(static_cast<std::size_t>(w)*h,0); }
@@ -67,23 +67,46 @@ public:
             for (unsigned y=0;y<d.height;++y) for (unsigned x=0;x<d.width;++x) {
                 const auto i=static_cast<std::size_t>(y)*d.width+x;
                 unsigned expected=0;
+                const unsigned char* shadow=nullptr;
                 if (d.format==Raw) {
                     const auto* p=data+i*2;
                     expected=p[0]|(static_cast<unsigned>(p[1])<<8);
                     if (d.keyed && expected>=d.low && expected<=d.high) continue;
                 } else {
                     const auto* p=data+i*4;
-                    if (p[3]!=255) continue; // opaque NCK writes only
-                    expected=((p[0]>>3)<<11)|((p[1]>>2)<<5)|(p[2]>>3);
+                    if (p[3]==ShadowGap || p[3]==ShadowPainted) {
+                        shadow=p;
+                        expected=p[3]==ShadowPainted?0u:(p[0]|(static_cast<unsigned>(p[1])<<8));
+                    } else {
+                        if (p[3]!=255) continue;
+                        expected=((p[0]>>3)<<11)|((p[1]>>2)<<5)|(p[2]>>3);
+                    }
                 }
                 const auto at=static_cast<std::size_t>(d.y+y)*w+d.x+x;
-                if (owners[at]) {++overlaps;continue;}
+                if (owners[at]) {
+                    ++overlaps;
+                    // If the latest visible write is a modern shadow, recover
+                    // its true underlay through earlier captured shadow runs.
+                    // An opaque write or mismatching CPU value stops the chain.
+                    const unsigned id=owners[at];
+                    if (id!=Conflict && draws[id-1].format==Nck) {
+                        const auto& last=draws[id-1];
+                        auto* q=pixels.data()+4*(static_cast<std::size_t>(last.offsetWords)+
+                            static_cast<std::size_t>(d.y+y-last.y)*last.width+d.x+x-last.x);
+                        if ((q[3]==ShadowGap || q[3]==ShadowPainted) && !q[2]) {
+                            const unsigned beneath=q[0]|(static_cast<unsigned>(q[1])<<8);
+                            if (shadow && beneath==expected) {q[0]=shadow[0];q[1]=shadow[1];}
+                            else q[2]=1; // opaque or unexplained intervening writer
+                        }
+                    }
+                    continue;
+                }
                 const unsigned actual=source[at*2]|(static_cast<unsigned>(source[at*2+1])<<8);
                 if (actual!=expected) {owners[at]=Conflict;++conflicts;continue;}
                 owners[at]=static_cast<unsigned char>(j);
                 source[at*2]=source[at*2+1]=0;
                 ++owned;
-                if(d.format==Raw) ++rawOwned;else ++nckOwned;
+                if(d.format==Raw) ++rawOwned;else {++nckOwned;if(shadow) ++shadowOwned;}
             }
         }
         if (!owned) {owners.clear();return false;}
@@ -93,7 +116,7 @@ public:
     std::vector<unsigned char> pixels,owners;
     unsigned attempts=0,normal=0,mirror=0,rawAttempts=0,raw=0,rawKeyed=0,rawBytes=0,nckBytes=0,
         owned=0,nckOwned=0,rawOwned=0,conflicts=0,overlaps=0;
-    unsigned nckFused=0,nckFallback=0;
+    unsigned nckFused=0,nckFallback=0,shadowDraws=0,shadowOwned=0;
     unsigned long long decodeUs=0,rawCopyUs=0,prepareUs=0,fusedUs=0,fallbackUs=0;
 private:
     bool CanCapture() const {

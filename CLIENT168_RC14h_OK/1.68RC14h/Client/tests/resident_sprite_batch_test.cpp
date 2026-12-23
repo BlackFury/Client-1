@@ -55,4 +55,36 @@ int main() {
     std::vector<unsigned char> zero(8,0);
     assert(batch.Prepare(zero,2,2) && batch.rawOwned==1 && batch.owners[0]==1);
     std::puts("Resident RAW/NCK mixed order, packed odd widths, color-key range, conflicts, independent budgets and black PASS");
+
+    // Full shadow coverage includes both the black legacy write and the gap.
+    // Later shadow over earlier shadow recovers the first real underlay;
+    // an opaque sprite and a changed CPU pixel take precedence.
+    batch.Reset(6,2);
+    const unsigned char oldShadow[]={0,0xf8,0,129, 0xe0,7,0,128, 31,0,0,129, 0xff,0xff,0,128};
+    const unsigned char newShadow[]={0,0,0,128, 0xe0,7,0,129};
+    const unsigned char blue[]={0,0,255,255};
+    assert(batch.BeginAttempt() && batch.Append(oldShadow,sizeof(oldShadow),0,0,4,1,false));
+    assert(batch.BeginAttempt() && batch.Append(newShadow,sizeof(newShadow),0,0,2,1,false));
+    assert(batch.BeginAttempt() && batch.Append(blue,sizeof(blue),2,0,1,1,false));
+    std::vector<unsigned char> shadowSource={0,0,0,0,31,0,0x21,0x43,0x34,0x12,6,0,
+        7,0,8,0,9,0,10,0,11,0,12,0};
+    assert(batch.Prepare(shadowSource,6,2));
+    assert(batch.shadowOwned==2 && batch.owned==3 && batch.conflicts==1 && batch.overlaps==3);
+    assert(batch.owners==(std::vector<unsigned char>{2,2,3,255,0,0,0,0,0,0,0,0}));
+    assert(batch.pixels[16]==0 && batch.pixels[17]==0xf8 && batch.pixels[19]==128);
+    assert(batch.pixels[20]==0xe0 && batch.pixels[21]==7 && batch.pixels[23]==129);
+    assert(shadowSource[6]==0x21 && shadowSource[7]==0x43);
+
+    // An intervening black opaque sprite must not reveal an older shadow's
+    // background when a later shadow overlaps it.
+    batch.Reset(2,2);
+    const unsigned char dark[]={0,0,0,255};
+    const unsigned char latest[]={0,0,0,129};
+    assert(batch.Append(oldShadow,4,0,0,1,1,false));
+    assert(batch.Append(dark,4,0,0,1,1,false));
+    assert(batch.Append(latest,4,0,0,1,1,false));
+    std::vector<unsigned char> blackSource(8,0);
+    assert(batch.Prepare(blackSource,2,2));
+    assert(batch.owners[0]==3 && batch.shadowOwned==1 && batch.pixels[8]==0 && batch.pixels[9]==0 && batch.pixels[10]==1);
+    std::puts("Resident alpha shadows: coverage, union, opaque occlusion and CPU conflict PASS");
 }

@@ -12,6 +12,8 @@ struct NckFusedCapture {
     size_t capacity=0;
     NckGpuSprite meta={};
     int status=-1;
+    unsigned initializedWidth=0,initializedHeight=0;
+    bool alphaShadows=false;
 };
 
 // The native surface owns the memory. All packed-run parsing,
@@ -39,8 +41,13 @@ inline HRESULT DrawLockedNckRgb16(LPDIRECTDRAWSURFACE surface,
     if (rgb16 && SpriteRegion(desc, 0, 0, desc.dwWidth, desc.dwHeight, dest, span)) {
         if (layout) *layout={desc.dwWidth,desc.dwHeight,static_cast<uint32_t>(desc.lPitch),static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dest)&3)};
         if (capture && capture->output) {
+            auto captureParams=params;
+            capture->alphaShadows=!(params.flags&NckMirror) &&
+                desc.dwWidth<=capture->initializedWidth && desc.dwHeight<=capture->initializedHeight &&
+                desc.dwWidth && desc.dwHeight;
+            if (capture->alphaShadows) captureParams.flags|=NckCaptureAlphaShadow;
             capture->status=t5c_nck_draw_capture_rgb16(data,dataLen,palette,256*3,dest,span,
-                desc.dwWidth,desc.dwHeight,desc.lPitch,&params,
+                desc.dwWidth,desc.dwHeight,desc.lPitch,&captureParams,
                 capture->output,capture->capacity,&capture->meta);
         }
         // -1 guarantees the combined path made no writes. Never replay a

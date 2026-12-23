@@ -835,3 +835,24 @@ elsewhere. This is a conservative presentation-only fix, not a new shadow
 renderer; exact current-frame pixels and gameplay timing stay unchanged.
 The headless GPU regression covers odd midpoint camera offsets, stable NCK
 checkerboard parity, separate actor motion and fixed interface overlays.
+
+### Resident NCK alpha shadows (first modern transparency pass)
+
+Eligible ordinary NCK shadow runs now capture every covered pixel's exact
+RGB565 underlay from the initialized pre-light surface. Their original CPU
+checker writes stay identical, including clipping, alignment and fallback.
+The GPU resolves that underlay using the normal lighting calculation and
+composites black at 50% opacity (uniform display-space alpha, not a blurred
+checker). Transparent holes and opaque black remain distinct. Ordered
+ownership preserves later opaque writes, attempts to collapse overlapping
+captured shadows to a single layer, and checks the final CPU pixel before
+claiming it. Post-light overlays still take precedence. No runtime readback,
+new ABI exports, game-timing or server changes.
+Set `T5C_WORLD_GPU_SHADOWS=0` before the normal GPU world/debug launcher for
+A/B comparison with the historical stable checker. The modern path requires
+fused NCK capture, a successful full-surface terrain blit, and an eligible
+draw within existing capture budgets. Unsupported effects, nonresident
+passes, mirrors (which historically omit NCK shadows), and rejected captures
+keep the previous renderer. Logs report `shadow_draws` and `shadow_owned`
+in mixed staged messages. As in the previous ownership algorithm, unknown
+writes matching the same exact CPU pixel value are indistinguishable.
