@@ -89,7 +89,7 @@ pub struct ResidentWorld {
     light_pipeline:wgpu::RenderPipeline, light_layout:wgpu::BindGroupLayout,
     compose_pipeline:wgpu::RenderPipeline, compose_layout:wgpu::BindGroupLayout,
     params:wgpu::Buffer, sprite_draws:wgpu::Buffer, sprite_pixels:wgpu::Buffer,
-    targets:Option<Targets>, compose_bind:Option<wgpu::BindGroup>,
+    targets:Option<Targets>, compose_bind:Option<wgpu::BindGroup>, target_epoch:u64,
 }
 fn texture_entry(binding:u32,sample_type:wgpu::TextureSampleType)->wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
@@ -100,7 +100,7 @@ fn storage_entry(binding:u32)->wgpu::BindGroupLayoutEntry {
         ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Storage {read_only:true},
             has_dynamic_offset:false,min_binding_size:None},count:None}
 }
-fn pipeline(device:&wgpu::Device,name:&str,layout:&wgpu::BindGroupLayout,shader:&str,
+pub(crate) fn pipeline(device:&wgpu::Device,name:&str,layout:&wgpu::BindGroupLayout,shader:&str,
     output:wgpu::TextureFormat,entry:&str)->wgpu::RenderPipeline {
     let pipe_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label:Some(name),bind_group_layouts:&[layout],push_constant_ranges:&[]});
@@ -137,7 +137,7 @@ impl ResidentWorld {
         let sprite_pixels=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident RAW RGB565 and NCK RGBA masks"),
             size:MAX_SPRITE_BYTES as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("resident world pipeline validation: {e}"));}
-        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,targets:None,compose_bind:None})
+        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,targets:None,compose_bind:None,target_epoch:0})
     }
     pub fn stage_with_sprites(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
         light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<SpriteStats,String> {
@@ -159,7 +159,7 @@ impl ResidentWorld {
             let light=texture(device,"world lightmap",ld,native_frame::FORMAT,usage);
             let reference=texture(device,"world CPU lighting reference",dims,native_frame::FORMAT,usage);
             let owners=texture(device,"world resident mixed ownership",dims,wgpu::TextureFormat::R8Uint,usage);
-            let lit=texture(device,"world resident RGBA8",dims,LIT_FORMAT,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING);
+            let lit=texture(device,"world resident RGBA8",dims,LIT_FORMAT,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_SRC);
             let lit_view=lit.create_view(&Default::default());
             let sv=source.create_view(&Default::default());let lv=light.create_view(&Default::default());
             let ov=owners.create_view(&Default::default());
@@ -170,6 +170,7 @@ impl ResidentWorld {
                 wgpu::BindGroupEntry {binding:3,resource:wgpu::BindingResource::TextureView(&ov)},
                 wgpu::BindGroupEntry {binding:4,resource:self.sprite_draws.as_entire_binding()},
                 wgpu::BindGroupEntry {binding:5,resource:self.sprite_pixels.as_entire_binding()}]});
+            self.target_epoch=self.target_epoch.wrapping_add(1);
             self.targets=Some(Targets {dims,light_dims:ld,source,light,reference,owners,_lit:lit,lit_view,light_bind});
         }
         let t=self.targets.as_ref().ok_or("resident world targets missing")?;
@@ -199,6 +200,11 @@ impl ResidentWorld {
                 wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&rv)},
                 wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(&fv)}]}));
         Ok(stats)
+    }
+    pub fn motion_input(&self)->Option<(&wgpu::Texture,&wgpu::Texture,u64)> {
+        let t=self.targets.as_ref()?;
+        self.compose_bind.as_ref()?;
+        Some((&t._lit,&t.reference,self.target_epoch))
     }
     pub fn encode_light(&self,encoder:&mut wgpu::CommandEncoder)->bool {
         let Some(t)=self.targets.as_ref() else {return false;};

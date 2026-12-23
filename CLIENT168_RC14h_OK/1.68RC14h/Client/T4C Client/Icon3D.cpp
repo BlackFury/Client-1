@@ -7,6 +7,9 @@
 #include "Random.h" 
 #include "Global.h"
 #include "V2PalManager.h"
+#include "MotionCapture.h"
+#include "TFCObject.h"
+#include "VisualObjectList.h"
 
 inline int Abs(int x) {
 	return ((x < 0) ? (-x) : (x));
@@ -1859,6 +1862,12 @@ void Sprite3D::LoadSprite3D(int faces, int faces4, int faces5, char *ViewID, int
 inline bool IsRangedObject( TFCObject *obj );
 
 void Sprite3D::DrawSprite3D(int Direction, int Frame, int X, int Y, BYTE Stand, RECT *Clip, BOOL boOutline, BYTE bOutlineColor, LPDIRECTDRAWSURFACE Surface, signed char Format, TFCObject *Object) {
+   // Scope only attaches identity to the actual V2Sprite draw; no gameplay
+   // state, queue or timing is changed. MainObject has its own identity.
+   t5c::render::ActorMotionScope motion(Object ?
+       (Object==Objects.GetMainObject()?0xffffffffu:static_cast<unsigned>(Object->ID)):0u,
+       Object?static_cast<unsigned>(Object->Type):0u,X,Y);
+
 	LastAccess = timeGetTime();
    V2SPRITEFX FX;
    ZeroMemory(&FX, sizeof(FX));
@@ -2110,6 +2119,12 @@ void Sprite3D::DrawSprite3D(int Direction, int Frame, int X, int Y, BYTE Stand, 
 }
 
 void Sprite3D::DrawSprite3DA(int Direction, int Frame, int X, int Y, RECT *Clip, BOOL boOutline, BYTE bOutlineColor, LPDIRECTDRAWSURFACE Surface, signed char Format, TFCObject *Object) {
+   // Scope only attaches identity to the actual V2Sprite draw; no gameplay
+   // state, queue or timing is changed. MainObject has its own identity.
+   t5c::render::ActorMotionScope motion(Object ?
+       (Object==Objects.GetMainObject()?0xffffffffu:static_cast<unsigned>(Object->ID)):0u,
+       Object?static_cast<unsigned>(Object->Type):0u,X,Y);
+
    if (FacesA) {
 	LastAccess = timeGetTime();
    V2SPRITEFX FX;                                                                                    
@@ -2179,6 +2194,12 @@ void Sprite3D::DrawSprite3DA(int Direction, int Frame, int X, int Y, RECT *Clip,
 }
 
 void Sprite3D::DrawSprite3DR(int Direction, int Frame, int X, int Y, RECT *Clip, BOOL boOutline, BYTE bOutlineColor, LPDIRECTDRAWSURFACE Surface, signed char Format, TFCObject *Object) {
+   // Scope only attaches identity to the actual V2Sprite draw; no gameplay
+   // state, queue or timing is changed. MainObject has its own identity.
+   t5c::render::ActorMotionScope motion(Object ?
+       (Object==Objects.GetMainObject()?0xffffffffu:static_cast<unsigned>(Object->ID)):0u,
+       Object?static_cast<unsigned>(Object->Type):0u,X,Y);
+
    if (FacesR) 
    {
       LastAccess = timeGetTime();

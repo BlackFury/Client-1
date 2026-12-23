@@ -804,3 +804,21 @@ also report refresh_hz and the first successful retained-world refresh.
 This is not yet interpolated world motion: the historical scene and animated
 sprites still update at their original cadence. Further migration will
 separate scene animation/state from rendering and interpolate coordinates.
+
+
+### Motion-compensated high-frequency presentation
+The unzoomed GPU-resident world mode uses consecutive exact logical-pixel
+camera origins and observed Sprite3D object anchors, without advancing any
+animation, simulation, network or input timer. A small motion grid describes
+distinct actor motion; the prior GPU-lit image stays on the GPU. The shader
+reprojects matching pixels at the intermediate phase (initially half a world
+tick behind), then the retained refresh catches up to the exact latest image.
+CPU post-light overlays, native cursor, and debug overlay keep their existing
+composition and positions. Changed/occluded pixels, ambiguous overlapping
+actors, unsupported draws, teleports/map changes and discontinuous frames
+fall back to the exact current frame; this is conservative reprojection, not
+yet independent geometry interpolation for every sprite. No runtime readback.
+Set `T5C_WORLD_INTERPOLATION=0` before the usual launcher to disable this
+experiment while retaining high-frequency refresh. `T5C_HIGH_REFRESH=0`
+also disables it. The `world-motion: presented=...` log counts real
+interpolated presents independently of gameplay cadence.

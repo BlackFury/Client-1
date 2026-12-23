@@ -11763,6 +11763,11 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
    
    if (!bNewInt)
    {
+      // Player tile switches at the start of the historical move. The
+      // remaining pixel offset is the exact camera phase used by the blit.
+      capture.Camera(Player.World,
+          static_cast<int>(Player.xPos)*32-MovX2*Done2*TileSet::GetInstance()->GetMOVX(),
+          static_cast<int>(Player.yPos)*16-MovY2*Done2*TileSet::GetInstance()->GetMOVY());
       lpPreLightSurface->Blt(&ScreenDest, lpSmoothSurface2, &SmoothSource2, DDBLT_WAIT, NULL);
    }
 

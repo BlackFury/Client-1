@@ -31,8 +31,10 @@ public:
             width<=BatchCapture::MaxSide && height<=BatchCapture::MaxSide;
         resident_=t5c::render::ResidentSpritesEnabled() && preLight && width && height &&
             width<=BatchCapture::MaxSide && height<=BatchCapture::MaxSide;
+        motion_=t5c::render::ResidentWorldEnabled() && t5c::render::MotionEnabled() &&
+            preLight && width && height && width<=BatchCapture::MaxSide && height<=BatchCapture::MaxSide;
         if (resident_) t5c::render::ResidentFrame().sprites.Reset(width,height);
-        if (live_ || resident_) {
+        if (live_ || resident_ || motion_) {
             preLight_=preLight;probeWidth_=width;probeHeight_=height;
             Active()=this;
         }
@@ -79,12 +81,40 @@ public:
     FrameScope(const FrameScope&)=delete;
     FrameScope& operator=(const FrameScope&)=delete;
     void Enter(Phase phase) { if(handle_) t5c_world_capture_phase(handle_,phase); }
-    void Complete() { complete_=true; }
+    void Camera(unsigned world,int x,int y) {
+        if (motion_) t5c::render::WorldMotion().Camera(world,x,y,GetTickCount64());
+    }
+    void Complete() {
+        complete_=true;
+        if (motion_) t5c::render::WorldMotion().Complete();
+    }
 
     static void Observe(const CV2Sprite& sprite,LONG x,LONG y,const V2SPRITEFX* fx,bool semi,unsigned char alpha) {
         auto* current=Active();
-        if (!current || !current->handle_ || !sprite.m_lpV2SpriteInfo || !fx) return;
+        if (!current || !sprite.m_lpV2SpriteInfo || !fx) return;
         const auto& h=sprite.m_lpV2SpriteInfo->Header;
+        if (current->motion_ && fx->lpDirectDrawSurface==current->preLight_ &&
+            !(fx->dwFX&FX_NODRAW) && !fx->lpWrapRect) {
+            const auto& actor=t5c::render::ActiveActorAnchor();
+            if (actor.id && h.dwWidth && h.dwHeight && h.dwWidth<=512 && h.dwHeight<=512) {
+                const bool mirror=(fx->dwFX&FX_LEFTRIGHTMIRROR)!=0;
+                long long left=static_cast<long long>(x)+(mirror?h.shOffX2:h.shOffX1);
+                long long top=static_cast<long long>(y)+(mirror?h.shOffY2:h.shOffY1);
+                long long right=left+h.dwWidth,bottom=top+h.dwHeight;
+                if (fx->lpClipRect) {
+                    const auto& r=*fx->lpClipRect;
+                    if (left<r.left) left=r.left;if (top<r.top) top=r.top;
+                    if (right>r.right) right=r.right;if (bottom>r.bottom) bottom=r.bottom;
+                }
+                if (left<0) left=0;if (top<0) top=0;
+                if (right>current->probeWidth_) right=current->probeWidth_;
+                if (bottom>current->probeHeight_) bottom=current->probeHeight_;
+                if (left<right && top<bottom)
+                    t5c::render::WorldMotion().Record(actor.id,actor.type,actor.x,actor.y,
+                        static_cast<int>(left),static_cast<int>(top),static_cast<int>(right),static_cast<int>(bottom));
+            }
+        }
+        if (!current->handle_) return;
         Command c={};
         c.comp=h.dwCompType;c.width=h.dwWidth;c.height=h.dwHeight;c.transparency=h.ushTransparency;c.transColor=h.ushTransColor;
         c.fx=fx->dwFX;c.alpha=alpha;c.x=x;c.y=y;
@@ -487,6 +517,7 @@ private:
     }
     FrameScope* previous_=nullptr;
     void* handle_=nullptr;
+    bool motion_=false;
     LPDIRECTDRAWSURFACE preLight_=nullptr,backBuffer_=nullptr;
     unsigned long long frame_=0,start_=0;
     bool complete_=false;

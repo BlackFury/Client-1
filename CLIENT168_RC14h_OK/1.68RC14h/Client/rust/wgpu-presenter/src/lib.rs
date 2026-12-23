@@ -8,6 +8,8 @@ mod sprite_gpu;
 mod world_probe;
 #[cfg(target_os = "windows")]
 mod world_resident;
+#[cfg(target_os = "windows")]
+mod world_motion;
 
 #[cfg(target_os = "windows")]
 mod windows_presenter {
@@ -51,6 +53,9 @@ mod windows_presenter {
         world_probe: Option<super::world_probe::WorldProbe>,
         resident: Option<super::world_resident::ResidentWorld>,
         resident_ready: bool,
+        motion:Option<super::world_motion::MotionRenderer>,
+        motion_pending:Option<super::world_motion::Snapshot>,
+        motion_failed:bool,
         resident_presented: u64,
         resident_sprite_ready: super::world_resident::SpriteStats,
         resident_nck_presented: u64,
@@ -187,13 +192,14 @@ mod windows_presenter {
             };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
             Ok(Self { surface, device, queue, config, bind_layout, pipeline, native_pipeline,
-                presented_native_frame: false, frame: None, sprites, debug_layer:None, debug_frame:[0,0], debug_drawn:false, presented_count:0, replay:None, world_probe: None, resident:None, resident_ready:false, resident_presented:0, resident_sprite_ready:Default::default(), resident_nck_presented:0, resident_nck_total_pixels:0, resident_raw_presented:0, resident_raw_total_pixels:0, resident_mixed_presented:0,
+                presented_native_frame: false, frame: None, sprites, debug_layer:None, debug_frame:[0,0], debug_drawn:false, presented_count:0, replay:None, world_probe: None, resident:None, resident_ready:false, motion:None, motion_pending:None, motion_failed:false, resident_presented:0, resident_sprite_ready:Default::default(), resident_nck_presented:0, resident_nck_total_pixels:0, resident_raw_presented:0, resident_raw_total_pixels:0, resident_mixed_presented:0,
                 presented_sprite: false, presented_rgba_sprite: false, presented_packed_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
         fn upload(&mut self, input: &[u8], width: u32, height: u32, pitch: usize, fmt: PackedFormat) -> Result<(), String> {
             // No replay may outlive the next frame upload or its sprite slots.
             self.replay=None;
+            self.motion_pending=None;
             // A new upload invalidates the previous resident world frame.
             self.resident_ready=false;
             self.resident_sprite_ready=Default::default();
@@ -305,6 +311,7 @@ mod windows_presenter {
         fn present(&mut self, width: u32, height: u32) -> Result<(), String> {
             self.replay=None;
             let resident_ready=std::mem::take(&mut self.resident_ready);
+            let motion_pending=self.motion_pending.take();
             let sprite_stats=std::mem::take(&mut self.resident_sprite_ready);
             let sprite_count = self.sprites.as_mut().map_or(0,SpriteLayer::take);
             if width == 0 || height == 0 { return Ok(()); }
@@ -333,9 +340,26 @@ mod windows_presenter {
             };
             let view = output.texture.create_view(&Default::default());
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("T5C present") });
+            let mut motion_active=false;
+            if let Some((snapshot,(lit,reference,epoch)))=motion_pending.zip(
+                if resident_ready {self.resident.as_ref().and_then(|r|r.motion_input())} else {None}) {
+                if self.motion.is_none() && !self.motion_failed {
+                    match super::world_motion::MotionRenderer::new(&self.device,self.config.format) {
+                        Ok(m)=>self.motion=Some(m),
+                        Err(e)=>{log(&e);self.motion_failed=true;}
+                    }
+                }
+                if let Some(m)=self.motion.as_mut() {
+                    motion_active=m.prepare(&self.device,&self.queue,&mut encoder,snapshot,lit,reference,&frame.texture,epoch);
+                }
+            } else if let Some(m)=self.motion.as_mut() {m.invalidate();}
             let resident = if resident_ready {
                 self.resident.as_ref().filter(|r|r.encode_light(&mut encoder))
             } else {None};
+            if resident.is_none() {
+                motion_active=false;
+                if let Some(m)=self.motion.as_mut() {m.invalidate();}
+            }
             let mut sprite_drawn = 0;
             let mut ui_drawn = 0;
             let mut rgba_drawn = 0;
@@ -353,7 +377,7 @@ mod windows_presenter {
                 let pipeline = if frame.packed {
                     &self.native_pipeline.as_ref().ok_or("native frame pipeline missing")?.pipeline
                 } else { &self.pipeline };
-                if !resident.map_or(false,|r|r.draw(&mut pass)) {
+                if !(motion_active && self.motion.as_ref().map_or(false,|m|m.draw(&mut pass))) && !resident.map_or(false,|r|r.draw(&mut pass)) {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &frame.bind_group, &[]);
                     pass.draw(0..3, 0..1);
@@ -372,6 +396,9 @@ mod windows_presenter {
             output.present();
             self.presented_count=self.presented_count.wrapping_add(1);
             self.replay=Some((resident.is_some(),sprite_count));
+            if motion_active {
+                if let Some(message)=self.motion.as_mut().and_then(|m|m.presented(false)) {log(&message);}
+            }
             if debug_drawn && !self.debug_drawn {
                 self.debug_drawn=true;
                 log("debug overlay first actually presented; persistent isolated RGBA texture");
@@ -452,13 +479,14 @@ mod windows_presenter {
             };
             let view=output.texture.create_view(&Default::default());
             let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("T5C cached world refresh")});
+            let motion_active=resident_ready && self.motion.as_ref().map_or(false,|m|m.refresh_phase(&self.queue));
             {
                 let attachments=[Some(wgpu::RenderPassColorAttachment {view:&view,resolve_target:None,
                     ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
                 let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {label:Some("T5C cached world refresh"),
                     color_attachments:&attachments,depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
                 let resident=if resident_ready {self.resident.as_ref()} else {None};
-                if !resident.map_or(false,|r|r.draw(&mut pass)) {
+                if !(motion_active && self.motion.as_ref().map_or(false,|m|m.draw(&mut pass))) && !resident.map_or(false,|r|r.draw(&mut pass)) {
                     let pipeline=if frame.packed {
                         let Some(p)=self.native_pipeline.as_ref() else {return false;}; &p.pipeline
                     } else {&self.pipeline};
@@ -472,6 +500,9 @@ mod windows_presenter {
             self.queue.submit(Some(encoder.finish()));
             output.present();
             self.presented_count=self.presented_count.wrapping_add(1);
+            if motion_active {
+                if let Some(message)=self.motion.as_mut().and_then(|m|m.presented(true)) {log(&message);}
+            }
             true
         }
     }
@@ -754,6 +785,27 @@ mod windows_presenter {
         }
     }
 
+    // Metadata belongs to the exact staged frame, never to a gameplay update.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_world_motion(handle:*mut c_void,sequence:u32,world:u32,
+        camera_x:i32,camera_y:i32,time_ms:u64,actors:*const super::world_motion::ActorSample,count:u32)->i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            use super::world_motion::{Snapshot,MAX_ACTORS};
+            if handle.is_null() || count as usize>MAX_ACTORS || (count!=0 && actors.is_null()) {
+                return Err("invalid world motion ABI arguments".into());
+            }
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            p.motion_pending=None;
+            if !p.resident_ready {return Err("motion requires staged resident world".into());}
+            let frame=p.frame.as_ref().ok_or("motion frame missing")?;
+            let samples=if count==0 {Vec::new()} else {unsafe {std::slice::from_raw_parts(actors,count as usize)}.to_vec()};
+            let snapshot=Snapshot {sequence,world,camera:[camera_x,camera_y],time_ms,dims:[frame.width,frame.height],actors:samples};
+            if !snapshot.valid() {return Err("invalid motion snapshot".into());}
+            p.motion_pending=Some(snapshot);
+            Ok(())
+        })))
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_resident_world(
         handle:*mut c_void,source:*const u8,source_len:usize,light:*const u8,light_len:usize,
@@ -880,6 +932,7 @@ mod windows_presenter {
                 assert_eq!(t5c_wgpu_world_batch_probe(ptr::null_mut(),ptr::null(),ptr::null(),0,ptr::null(),0,ptr::null(),0,1,1,ptr::null_mut()),0);
                 assert_eq!(t5c_wgpu_world_nck_patch(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null_mut(),0,1,1),0);
                 assert_eq!(t5c_wgpu_world_nck_patch_async(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null_mut(),0,1,1),0);
+                assert_eq!(t5c_wgpu_world_motion(ptr::null_mut(),0,0,0,0,0,ptr::null(),0),0);
                 assert_eq!(t5c_wgpu_resident_world(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null(),0,2,2,0,0,0),0);
                 assert_eq!(t5c_wgpu_resident_world_sprites(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null(),0,2,2,0,0,0,
                     ptr::null(),0,ptr::null(),0,ptr::null(),0,0),0);
@@ -899,7 +952,7 @@ mod windows_presenter {
 mod shader_tests {
     #[test]
     fn presentation_shader_is_valid_wgsl() {
-        for shader in [include_str!("frame.wgsl"),include_str!("sprite.wgsl"),include_str!("packed_frame.wgsl"),include_str!("packed_sprite.wgsl"),include_str!("world_light.wgsl"),include_str!("world_composite.wgsl")] {
+        for shader in [include_str!("frame.wgsl"),include_str!("sprite.wgsl"),include_str!("packed_frame.wgsl"),include_str!("packed_sprite.wgsl"),include_str!("world_light.wgsl"),include_str!("world_composite.wgsl"),include_str!("world_motion.wgsl")] {
             let module = naga::front::wgsl::parse_str(shader).expect("parse WGSL");
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module).expect("validate WGSL");

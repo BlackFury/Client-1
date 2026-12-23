@@ -3,6 +3,7 @@
 
 #include "RenderLaunch.h"
 #include "ResidentSpriteBatch.h"
+#include "MotionCapture.h"
 #include <vector>
 #include <cstring>
 #include <chrono>
@@ -38,7 +39,7 @@ inline ResidentWorldFrame& ResidentFrame() {
     static thread_local ResidentWorldFrame frame;
     return frame;
 }
-inline void ClearResidentFrame() { auto& f=ResidentFrame();f.ready=false;f.sprites.Reset(); }
+inline void ClearResidentFrame() { auto& f=ResidentFrame();f.ready=false;f.sprites.Reset();WorldMotion().Reset(); }
 
 // The old light loops operate on aligned 2x2 logical pixels. Limit this
 // migration to the full-frame, unzoomed, zero-offset path. Other geometry
