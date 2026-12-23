@@ -210,7 +210,12 @@ impl WorldProbe {
         for y in 0..h as usize {
             let actual=&data[y*row as usize..y*row as usize+w as usize*4];
             let expected=&reference[y*w as usize*4..(y+1)*w as usize*4];
-            result.mismatches+=actual.chunks_exact(4).zip(expected.chunks_exact(4)).filter(|(a,b)|a!=b).count() as u32;
+            for (x,(a,b)) in actual.chunks_exact(4).zip(expected.chunks_exact(4)).enumerate() {
+                if a!=b {
+                    if cfg!(test) && result.mismatches<4 { eprintln!("world pixel ({x},{y}) actual={a:?} expected={b:?}"); }
+                    result.mismatches+=1;
+                }
+            }
         }
         drop(data);
         buffer.unmap();
