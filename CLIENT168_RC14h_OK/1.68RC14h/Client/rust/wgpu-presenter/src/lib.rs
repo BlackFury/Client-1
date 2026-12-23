@@ -350,7 +350,8 @@ mod windows_presenter {
                     }
                 }
                 if let Some(m)=self.motion.as_mut() {
-                    let (active,slots)=m.prepare(&self.device,&self.queue,&mut encoder,snapshot,lit,reference,&frame.texture,epoch,&actor_keys);
+                    let (active,slots)=m.prepare(&self.device,&self.queue,&mut encoder,snapshot,lit,reference,&frame.texture,epoch,&actor_keys,
+                        self.resident.as_ref().and_then(|r|r.actor_geometry()));
                     motion_active=active;
                     if let Some(r)=&self.resident {r.set_actor_slots(&self.queue,&slots);}
                 }

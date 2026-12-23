@@ -883,3 +883,28 @@ camera interpolation, CPU reference and server behavior are unchanged.
 Logs report `tagged_draws` in the `world-motion` line. The tests cover
 stable slot assignment, overlap overflow, RAW and NCK ownership, alpha
 shadow exclusion, changed animation colors, opposing vectors, and fixed UI.
+
+### Independent GPU actor geometry (first conservative pass)
+
+The motion compositor can now inverse-rasterize the original ordered RAW/NCK
+sprite rectangles directly from the resident GPU draw records, masks, verified
+ownership texture and lighting uniforms. It does not derive actor colors from
+the already-composed image. Each known actor's own interpolated position
+selects a translated source texel; transparent/keyed pixels and alpha shadows
+are excluded and lighting is resolved from the resident lightmap. No
+additional ABI, CPU sprite upload, simulation step or runtime readback.
+
+A geometry pixel may be drawn even when the prior animation silhouette did
+not contain that opaque pixel, if the destination belongs to the same actor
+or the camera-aligned background is safe to use. Ambiguous overlapping
+claims, unknown geometry, unmatched IDs, post-light changes and unsupported
+draws retain the conservative compositor. Vacated edges use measured
+camera-aligned history, not fabricated hidden terrain. This is not yet a full
+ordered sprite scene renderer: hidden underlay and unobserved occluders still
+limit motion; shadows remain on the existing path. The exact current frame
+remains unchanged at phase 1. Set `T5C_WORLD_GPU_ACTOR_GEOMETRY=0` for A/B with
+the previous identity/motion algorithm. `geometry_draws` is the number of
+tagged draw records available to the geometry path, not a pixel coverage
+measurement. The GPU test verifies independent RAW and NCK masks, an expanded
+animation silhouette absent in either exact frame at its projected position,
+opposing motion, vacated terrain and a fixed post-light overlay.

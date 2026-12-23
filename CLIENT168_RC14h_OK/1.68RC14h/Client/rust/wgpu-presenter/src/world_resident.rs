@@ -7,7 +7,7 @@ const MAX_SIDE:u32=2048;
 pub const MAX_LEGACY_SPRITES:usize=16;
 pub const MAX_LEGACY_BYTES:usize=4*1024*1024;
 pub const MAX_SPRITES:usize=32;
-const LIGHT_PARAM_BYTES:usize=16+MAX_SPRITES*4;
+pub(crate) const LIGHT_PARAM_BYTES:usize=16+MAX_SPRITES*4;
 pub const MAX_SPRITE_BYTES:usize=5*1024*1024;
 pub const NCK:u32=0;
 pub const RAW:u32=1;
@@ -81,6 +81,13 @@ impl LightDesc {
     fn light_size(self)->[u32;2] {if self.mode==0 {[self.width/2,self.height/2]} else {[1,1]}}
 }
 
+// Borrow the original ordered draw records, masks and exact ownership without
+// a second upload. They remain resident across the retained refresh interval.
+#[derive(Clone,Copy)]
+pub(crate) struct ActorGeometry<'a> {
+    pub owners:&'a wgpu::Texture,pub light:&'a wgpu::Texture,
+    pub draws:&'a wgpu::Buffer,pub pixels:&'a wgpu::Buffer,pub params:&'a wgpu::Buffer,
+}
 struct Targets {
     dims:[u32;2], light_dims:[u32;2],
     source:wgpu::Texture, light:wgpu::Texture, reference:wgpu::Texture, owners:wgpu::Texture,
@@ -212,6 +219,13 @@ impl ResidentWorld {
             if *tag<=128 {bytes[i*4..i*4+4].copy_from_slice(&tag.to_le_bytes());}
         }
         queue.write_buffer(&self.params,16,&bytes);
+    }
+    pub(crate) fn actor_geometry(&self)->Option<ActorGeometry<'_>> {
+        let t=self.targets.as_ref()?;
+        self.compose_bind.as_ref()?;
+        if self.draw_count==0 {return None;}
+        Some(ActorGeometry {owners:&t.owners,light:&t.light,
+            draws:&self.sprite_draws,pixels:&self.sprite_pixels,params:&self.params})
     }
     pub fn motion_input(&self)->Option<(&wgpu::Texture,&wgpu::Texture,u64)> {
         let t=self.targets.as_ref()?;

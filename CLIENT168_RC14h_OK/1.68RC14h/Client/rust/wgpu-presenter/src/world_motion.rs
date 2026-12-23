@@ -1,6 +1,7 @@
 // Motion-compensated presentation between exact legacy world ticks.
 // No gameplay update, readback, or full-image CPU upload here.
 use std::time::Instant;
+use super::world_resident::{ActorGeometry,LIGHT_PARAM_BYTES};
 
 pub const MAX_ACTORS:usize=128;
 const CELL:u32=16;
@@ -53,7 +54,7 @@ impl Snapshot {
 }
 struct Plan {
     camera:[i32;2],grid_dims:[u32;2],grid:Vec<u8>,interval_ms:u64,actors:usize,
-    vectors:[[i32;4];MAX_ACTORS],
+    vectors:[[i32;4];MAX_ACTORS], geometry:bool,
 }
 fn delta(a:i32,b:i32,limit:i32)->Option<i32> {
     let v=a.checked_sub(b)?;
@@ -111,7 +112,7 @@ fn plan_with_slots(prev:&Snapshot,curr:&Snapshot,slots:&Slots)->Option<Plan> {
     let actor_motion=grid[..plane].chunks_exact(4).any(|p|p[2]==1 && [p[0] as i32-128,p[1] as i32-128]!=camera)
         || vectors.iter().any(|v|v[2]!=0 && [v[0],v[1]]!=camera);
     if camera==[0,0] && !actor_motion {return None;}
-    Some(Plan {camera,grid_dims:[grid_dims[0],grid_dims[1]*2],grid,interval_ms,actors,vectors})
+    Some(Plan {camera,grid_dims:[grid_dims[0],grid_dims[1]*2],grid,interval_ms,actors,vectors,geometry:false})
 }
 fn extent(d:[u32;2])->wgpu::Extent3d {wgpu::Extent3d {width:d[0],height:d[1],depth_or_array_layers:1}}
 fn tex(device:&wgpu::Device,d:[u32;2],format:wgpu::TextureFormat)->wgpu::Texture {
@@ -127,6 +128,9 @@ pub struct MotionRenderer {
     history:Option<(wgpu::Texture,wgpu::Texture,[u32;2])>,last:Option<(Snapshot,u64)>,
     bind:Option<wgpu::BindGroup>,active:Option<Plan>,start:Instant,
     presents:u64,refreshes:u64,slots:Slots,tagged_draws:usize,
+    // Dummy resources allow the historical path and tests to use one pipeline.
+    empty_geometry_tex:wgpu::Texture,empty_geometry_storage:wgpu::Buffer,empty_geometry_params:wgpu::Buffer,
+    geometry_enabled:bool,
 }
 impl MotionRenderer {
     pub fn new(device:&wgpu::Device,output:wgpu::TextureFormat)->Result<Self,String> {
@@ -139,18 +143,38 @@ impl MotionRenderer {
         entries.push(wgpu::BindGroupLayoutEntry {binding:5,visibility:wgpu::ShaderStages::FRAGMENT,
             ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,
                 min_binding_size:wgpu::BufferSize::new(PARAM_BYTES as u64)},count:None});
+        for binding in [6,10] {
+            entries.push(wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
+                ty:wgpu::BindingType::Texture {sample_type:wgpu::TextureSampleType::Uint,
+                    view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None});
+        }
+        for binding in [7,8] {
+            entries.push(wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
+                ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Storage {read_only:true},
+                    has_dynamic_offset:false,min_binding_size:None},count:None});
+        }
+        entries.push(wgpu::BindGroupLayoutEntry {binding:9,visibility:wgpu::ShaderStages::FRAGMENT,
+            ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,
+                min_binding_size:wgpu::BufferSize::new(LIGHT_PARAM_BYTES as u64)},count:None});
         let layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {label:Some("motion inputs"),entries:&entries});
         let pipeline=super::world_resident::pipeline(device,"T5C motion composition",&layout,include_str!("world_motion.wgsl"),output,
             if output.is_srgb() {"fs_srgb"} else {"fs_linear"});
         let params=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C motion parameters"),size:PARAM_BYTES as u64,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("motion pipeline validation: {e}"));}
-        Ok(Self {layout,pipeline,params,history:None,last:None,bind:None,active:None,start:Instant::now(),presents:0,refreshes:0,slots:[None;MAX_ACTORS],tagged_draws:0})
+        let empty_geometry_tex=tex(device,[1,1],wgpu::TextureFormat::R16Uint);
+        let empty_geometry_storage=device.create_buffer(&wgpu::BufferDescriptor {label:Some("empty motion draw"),
+            size:36,usage:wgpu::BufferUsages::STORAGE,mapped_at_creation:false});
+        let empty_geometry_params=device.create_buffer(&wgpu::BufferDescriptor {label:Some("empty motion light parameters"),
+            size:LIGHT_PARAM_BYTES as u64,usage:wgpu::BufferUsages::UNIFORM,mapped_at_creation:false});
+        Ok(Self {layout,pipeline,params,history:None,last:None,bind:None,active:None,start:Instant::now(),
+            presents:0,refreshes:0,slots:[None;MAX_ACTORS],tagged_draws:0,empty_geometry_tex,empty_geometry_storage,
+            empty_geometry_params,geometry_enabled:std::env::var("T5C_WORLD_GPU_ACTOR_GEOMETRY").ok().as_deref()!=Some("0")})
     }
     pub fn invalidate(&mut self) {self.last=None;self.bind=None;self.active=None;self.slots=[None;MAX_ACTORS];self.tagged_draws=0;}
     pub fn prepare(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,
         snapshot:Snapshot,lit:&wgpu::Texture,reference:&wgpu::Texture,final_frame:&wgpu::Texture,epoch:u64,
-        draw_keys:&[ActorKey])->(bool,[u32;MAX_DRAW_KEYS]) {
+        draw_keys:&[ActorKey],geometry:Option<ActorGeometry<'_>>)->(bool,[u32;MAX_DRAW_KEYS]) {
         self.bind=None; self.active=None;
         let current_slots=assign_slots(&self.slots,&snapshot);
         let tags=draw_slots(&current_slots,draw_keys);
@@ -163,7 +187,9 @@ impl MotionRenderer {
         self.slots=current_slots;
         let dims=snapshot.dims;
         self.last=Some((snapshot,epoch));
-        let Some(p)=next else {return (false,tags);};
+        let Some(mut p)=next else {return (false,tags);};
+        let geometry=geometry.filter(|_|self.geometry_enabled && self.tagged_draws>0);
+        p.geometry=geometry.is_some();
         if self.history.as_ref().map(|t|t.2)!=Some(dims) {
             self.history=Some((tex(device,dims,wgpu::TextureFormat::Rgba8Unorm),
                 tex(device,p.grid_dims,wgpu::TextureFormat::Rgba8Uint),dims));
@@ -177,6 +203,17 @@ impl MotionRenderer {
         let mut entries:Vec<_>=views.iter().enumerate().map(|(i,v)|wgpu::BindGroupEntry {
             binding:i as u32,resource:wgpu::BindingResource::TextureView(v)}).collect();
         entries.push(wgpu::BindGroupEntry {binding:5,resource:self.params.as_entire_binding()});
+        let g=geometry.unwrap_or(ActorGeometry {owners:&self.empty_geometry_tex,light:&self.empty_geometry_tex,
+            draws:&self.empty_geometry_storage,pixels:&self.empty_geometry_storage,params:&self.empty_geometry_params});
+        let owner_view=g.owners.create_view(&Default::default());
+        let light_view=g.light.create_view(&Default::default());
+        entries.extend([
+            wgpu::BindGroupEntry {binding:6,resource:wgpu::BindingResource::TextureView(&owner_view)},
+            wgpu::BindGroupEntry {binding:7,resource:g.draws.as_entire_binding()},
+            wgpu::BindGroupEntry {binding:8,resource:g.pixels.as_entire_binding()},
+            wgpu::BindGroupEntry {binding:9,resource:g.params.as_entire_binding()},
+            wgpu::BindGroupEntry {binding:10,resource:wgpu::BindingResource::TextureView(&light_view)}
+        ]);
         self.bind=Some(device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("motion composition"),layout:&self.layout,entries:&entries}));
         let mut vector_bytes=[0u8;MAX_ACTORS*16];
         for (record,v) in vector_bytes.chunks_exact_mut(16).zip(&p.vectors) {
@@ -191,6 +228,7 @@ impl MotionRenderer {
         if let Some(p)=&self.active {
             let mut bytes=[0u8;16]; bytes[0..4].copy_from_slice(&value.to_le_bytes());
             bytes[4..8].copy_from_slice(&p.camera[0].to_le_bytes()); bytes[8..12].copy_from_slice(&p.camera[1].to_le_bytes());
+            bytes[12..16].copy_from_slice(&u32::from(p.geometry).to_le_bytes());
             queue.write_buffer(&self.params,0,&bytes);
         }
     }
@@ -210,8 +248,8 @@ impl MotionRenderer {
         self.presents+=1;
         if refresh {self.refreshes+=1;}
         if self.presents==1 || self.presents%150==0 {
-            Some(format!("world-motion: presented={} interpolated_refreshes={} camera=({}, {}) actor_vectors={} tagged_draws={} interval_ms={} GPU identity/motion history; shadow phase guard; no simulation step/readback",
-                self.presents,self.refreshes,p.camera[0],p.camera[1],p.actors,self.tagged_draws,p.interval_ms))
+            Some(format!("world-motion: presented={} interpolated_refreshes={} camera=({}, {}) actor_vectors={} tagged_draws={} geometry_draws={} interval_ms={} GPU actor masks + identity/motion history; shadow phase guard; no simulation step/readback",
+                self.presents,self.refreshes,p.camera[0],p.camera[1],p.actors,self.tagged_draws,if p.geometry {self.tagged_draws} else {0},p.interval_ms))
         } else {None}
     }
 }
@@ -293,8 +331,8 @@ mod tests {
         let output=wgpu::TextureFormat::Rgba8Unorm;
         let mut motion=MotionRenderer::new(&device,output).unwrap();
         let mut enc=device.create_command_encoder(&Default::default());
-        assert!(!motion.prepare(&device,&queue,&mut enc,p,&lit,&reference,&final_frame,1,&[]).0);
-        assert!(motion.prepare(&device,&queue,&mut enc,n,&lit,&reference,&final_frame,1,&[]).0);
+        assert!(!motion.prepare(&device,&queue,&mut enc,p,&lit,&reference,&final_frame,1,&[],None).0);
+        assert!(motion.prepare(&device,&queue,&mut enc,n,&lit,&reference,&final_frame,1,&[],None).0);
         enc.copy_texture_to_texture(image(&incoming),image(&lit),extent(dims));
         let target=device.create_texture(&wgpu::TextureDescriptor {label:Some("test motion output"),size:extent(dims),
             mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:output,
@@ -390,9 +428,9 @@ mod tests {
         let output=wgpu::TextureFormat::Rgba8Unorm;
         let mut motion=MotionRenderer::new(&device,output).unwrap();
         let mut enc=device.create_command_encoder(&Default::default());
-        let (active,old_tags)=motion.prepare(&device,&queue,&mut enc,p,&lit,&reference,&final_frame,1,&keys);
+        let (active,old_tags)=motion.prepare(&device,&queue,&mut enc,p,&lit,&reference,&final_frame,1,&keys,None);
         assert!(!active);assert_eq!(&old_tags[..2],&[1,2]);
-        let (active,new_tags)=motion.prepare(&device,&queue,&mut enc,n,&lit,&reference,&final_frame,1,&keys);
+        let (active,new_tags)=motion.prepare(&device,&queue,&mut enc,n,&lit,&reference,&final_frame,1,&keys,None);
         assert!(active);assert_eq!(&new_tags[..2],&[1,2]);
         assert_eq!(motion.active.as_ref().unwrap().grid[2],2); // coarse conflict
         enc.copy_texture_to_texture(image(&incoming),image(&lit),extent(dims));
@@ -434,4 +472,96 @@ mod tests {
         eprintln!("GPU motion: stable exact identities, changing animation RGB, opposite actor motion, fixed overlay PASS ({:?})",adapter.get_info().backend);
     }
 
+
+    #[test]
+    fn headless_independent_raw_nck_geometry_and_new_silhouette() {
+        use super::super::world_resident::{ResidentWorld,SpriteInput,SpriteDraw,LightDesc,RAW,NCK};
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("independent geometry GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("independent actor test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let dims=[64,16];let format=wgpu::TextureFormat::Rgba8Unorm;
+        let final_frame=tex(&device,dims,wgpu::TextureFormat::R16Uint);
+        let desc=LightDesc {width:dims[0],height:dims[1],mode:1,mask:65535,step:0};
+        let words=|v:&[u16]|v.iter().flat_map(|p|p.to_le_bytes()).collect::<Vec<u8>>();
+        let bg=0x2104u16;
+        let mut resident=ResidentWorld::new(&device,format).unwrap();
+        let mut motion=MotionRenderer::new(&device,format).unwrap();
+        motion.geometry_enabled=true;
+        let keys=[ActorKey{id:1,kind:1},ActorKey{id:2,kind:1}];
+        let stage=|r:&mut ResidentWorld,second:bool| {
+            let (rx,rw,nx,raw_color,nck_color) = if second {
+                (5u32,8u32,10u32,0xffe0u16,[0u8,255,0,255])
+            } else {(4,4,14,0xf800,[0,0,255,255])};
+            let mut owners=vec![0u8;64*16];
+            let mut source=vec![bg;64*16];
+            let mut reference=source.clone();
+            for x in rx..rx+rw {let i=(4*64+x) as usize;owners[i]=1;source[i]=0;reference[i]=raw_color;}
+            for x in nx..nx+4 {let i=(12*64+x) as usize;owners[i]=2;source[i]=0;reference[i]=if second {0x07e0} else {0x001f};}
+            let mut pixels=words(&vec![raw_color;rw as usize]);
+            let nck_offset=(pixels.len()/4) as u32;
+            for _ in 0..4 {pixels.extend_from_slice(&nck_color);}
+            let draws=[
+                SpriteDraw {offset_words:0,x:rx,y:4,width:rw,height:1,format:RAW,..Default::default()},
+                SpriteDraw {offset_words:nck_offset,x:nx,y:12,width:4,height:1,format:NCK,..Default::default()}
+            ];
+            let mut final_words=reference.clone();
+            final_words[64+7]=0xf81f;
+            queue.write_texture(image(&final_frame),&words(&final_words),wgpu::ImageDataLayout {
+                offset:0,bytes_per_row:Some(128),rows_per_image:Some(16)},extent(dims));
+            r.stage_with_sprites(&device,&queue,desc,&words(&source),&[0,0],&words(&reference),&final_frame,
+                Some(&SpriteInput {owners:&owners,draws:&draws,pixels:&pixels,owned:rw+4})).unwrap();
+        };
+        stage(&mut resident,false);
+        let mut prev=s(0,[0,0],vec![a(1,5,4),a(2,15,12)]);prev.dims=dims;
+        let mut enc=device.create_command_encoder(&Default::default());
+        let (lit,reference,epoch)=resident.motion_input().unwrap();
+        let (active,tags)=motion.prepare(&device,&queue,&mut enc,prev,lit,reference,&final_frame,epoch,&keys,resident.actor_geometry());
+        assert!(!active);resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&mut enc));
+        queue.submit(Some(enc.finish()));
+        stage(&mut resident,true);
+        let mut next=s(1,[0,0],vec![a(1,9,4),a(2,11,12)]);next.dims=dims;
+        let mut enc=device.create_command_encoder(&Default::default());
+        let (lit,reference,epoch)=resident.motion_input().unwrap();
+        let (active,tags)=motion.prepare(&device,&queue,&mut enc,next,lit,reference,&final_frame,epoch,&keys,resident.actor_geometry());
+        assert!(active);assert!(motion.active.as_ref().unwrap().geometry);
+        resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&mut enc));
+        let target=device.create_texture(&wgpu::TextureDescriptor {label:Some("independent actor test output"),size:extent(dims),
+            mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,
+            usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]});
+        let view=target.create_view(&Default::default());
+        let buffer=device.create_buffer(&wgpu::BufferDescriptor {label:Some("TEST ONLY independent actor readback"),
+            size:64*16*4,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
+        {
+            let at=[Some(wgpu::RenderPassColorAttachment {view:&view,resolve_target:None,
+                ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
+            let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor {label:Some("independent actor midpoint"),color_attachments:&at,
+                depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+            assert!(motion.draw(&mut pass));
+        }
+        enc.copy_texture_to_buffer(image(&target),wgpu::ImageCopyBuffer {buffer:&buffer,
+            layout:wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(256),rows_per_image:Some(16)}},extent(dims));
+        queue.submit(Some(enc.finish()));
+        let slice=buffer.slice(..);let (tx,rx)=std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read,move |v|{let _=tx.send(v);});device.poll(wgpu::Maintain::Wait);
+        rx.recv().unwrap().unwrap();
+        let data=slice.get_mapped_range();
+        let pixel=|x:usize,y:usize|->[u8;4] {data[(y*64+x)*4..(y*64+x+1)*4].try_into().unwrap()};
+        // New opacity on the expanded RAW silhouette at x=3 did not exist
+        // in either exact frame at that location. Real geometry covers it.
+        assert_eq!(pixel(3,4),[255,255,0,255]);
+        assert_eq!(pixel(4,4),[255,255,0,255]);
+        assert_eq!(pixel(9,4),[255,255,0,255]);
+        assert_eq!(pixel(10,4),[255,255,0,255]);
+        // Leading edge is restored rather than doubling the sprite.
+        assert_eq!(pixel(11,4),pixel(0,4));assert_eq!(pixel(12,4),pixel(0,4));
+        assert_eq!(pixel(12,12),[0,255,0,255]);
+        assert_eq!(pixel(15,12),[0,255,0,255]);
+        assert_eq!(pixel(7,1),[255,0,255,255]);
+        drop(data);buffer.unmap();
+        eprintln!("GPU independent geometry: original RAW/NCK masks, expanded silhouette, opposite actor motion, terrain restoration and overlay PASS ({:?})",adapter.get_info().backend);
+    }
 }
