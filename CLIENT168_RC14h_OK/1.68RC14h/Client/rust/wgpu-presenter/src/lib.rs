@@ -45,6 +45,9 @@ mod windows_presenter {
         resident: Option<super::world_resident::ResidentWorld>,
         resident_ready: bool,
         resident_presented: u64,
+        resident_nck_ready: (u32,u32),
+        resident_nck_presented: u64,
+        resident_nck_total_pixels: u64,
         presented_sprite: bool,
         presented_rgba_sprite: bool,
         presented_packed_sprite: bool,
@@ -174,13 +177,14 @@ mod windows_presenter {
             };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
             Ok(Self { surface, device, queue, config, bind_layout, pipeline, native_pipeline,
-                presented_native_frame: false, frame: None, sprites, world_probe: None, resident:None, resident_ready:false, resident_presented:0,
+                presented_native_frame: false, frame: None, sprites, world_probe: None, resident:None, resident_ready:false, resident_presented:0, resident_nck_ready:(0,0), resident_nck_presented:0, resident_nck_total_pixels:0,
                 presented_sprite: false, presented_rgba_sprite: false, presented_packed_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
         fn upload(&mut self, input: &[u8], width: u32, height: u32, pitch: usize, fmt: PackedFormat) -> Result<(), String> {
             // A new upload invalidates the previous resident world frame.
             self.resident_ready=false;
+            self.resident_nck_ready=(0,0);
             // A new CPU frame begins a new sprite command lifetime.
             if let Some(layer) = self.sprites.as_mut() { layer.reset(); }
             if self.failed.load(Ordering::Acquire) {
@@ -249,8 +253,9 @@ mod windows_presenter {
         }
 
         fn stage_resident(&mut self,desc:super::world_resident::LightDesc,source:&[u8],light:&[u8],
-            reference:&[u8])->Result<(),String> {
+            reference:&[u8],sprites:Option<&super::world_resident::SpriteInput<'_>>)->Result<(),String> {
             self.resident_ready=false;
+            self.resident_nck_ready=(0,0);
             if self.failed.load(Ordering::Acquire) {return Err("resident world device failed".into());}
             let frame=self.frame.as_ref().ok_or("resident world frame missing")?;
             if !frame.packed || frame.width!=desc.width || frame.height!=desc.height {
@@ -259,14 +264,16 @@ mod windows_presenter {
             if self.resident.is_none() {
                 self.resident=Some(super::world_resident::ResidentWorld::new(&self.device,self.config.format)?);
             }
-            self.resident.as_mut().ok_or("resident world pipeline missing")?.stage(
-                &self.device,&self.queue,desc,source,light,reference,&frame.texture)?;
+            self.resident.as_mut().ok_or("resident world pipeline missing")?.stage_with_sprites(
+                &self.device,&self.queue,desc,source,light,reference,&frame.texture,sprites)?;
+            self.resident_nck_ready=sprites.map_or((0,0),|s|(s.draws.len() as u32,s.owned));
             self.resident_ready=true;
             Ok(())
         }
 
         fn present(&mut self, width: u32, height: u32) -> Result<(), String> {
             let resident_ready=std::mem::take(&mut self.resident_ready);
+            let (nck_draws,nck_pixels)=std::mem::take(&mut self.resident_nck_ready);
             let sprite_count = self.sprites.as_mut().map_or(0,SpriteLayer::take);
             if width == 0 || height == 0 { return Ok(()); }
             if self.failed.load(Ordering::Acquire) || width > self.device.limits().max_texture_dimension_2d || height > self.device.limits().max_texture_dimension_2d {
@@ -326,6 +333,14 @@ mod windows_presenter {
             output.present();
             if resident.is_some() {
                 self.resident_presented+=1;
+                if nck_pixels>0 {
+                    self.resident_nck_presented+=1;
+                    self.resident_nck_total_pixels+=u64::from(nck_pixels);
+                    if self.resident_nck_presented==1 || self.resident_nck_presented%150==0 {
+                        log(&format!("world-resident-nck: presented={} draws={} GPU_owned_pixels={} total_GPU_owned_pixels={} logical={}x{}; NCK color resolved from original mask before lighting; no GPU readback",
+                            self.resident_nck_presented,nck_draws,nck_pixels,self.resident_nck_total_pixels,frame.width,frame.height));
+                    }
+                }
                 if self.resident_presented==1 || self.resident_presented%150==0 {
                     log(&format!("world-resident: presented={} logical={}x{} GPU lighting + post-light composition; no GPU readback",
                         self.resident_presented,frame.width,frame.height));
@@ -631,7 +646,37 @@ mod windows_presenter {
             let p=unsafe {&mut *handle.cast::<Presenter>()};
             p.stage_resident(desc,unsafe {std::slice::from_raw_parts(source,source_len)},
                 unsafe {std::slice::from_raw_parts(light,light_len)},
-                unsafe {std::slice::from_raw_parts(reference,reference_len)})
+                unsafe {std::slice::from_raw_parts(reference,reference_len)},None)
+        })))
+    }
+
+    // Additive ABI. The old symbol never sees a pre-light frame with holes.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_resident_world_sprites(
+        handle:*mut c_void,source:*const u8,source_len:usize,light:*const u8,light_len:usize,
+        reference:*const u8,reference_len:usize,w:u32,h:u32,mode:u32,mask:u32,step:u32,
+        owners:*const u8,owner_len:usize,draws:*const super::world_resident::SpriteDraw,count:u32,
+        pixels:*const u8,pixel_len:usize,owned:u32,
+    )->i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            use super::world_resident::{self,SpriteInput,SpriteDraw};
+            let desc=world_resident::LightDesc {width:w,height:h,mode,mask,step};
+            if handle.is_null() || source.is_null() || light.is_null() || reference.is_null() ||
+                owners.is_null() || draws.is_null() || pixels.is_null() ||
+                draws as usize%std::mem::align_of::<SpriteDraw>()!=0 ||
+                desc.lengths()!=Some((source_len,light_len)) || reference_len!=source_len ||
+                owner_len!=source_len/2 || count==0 || count as usize>world_resident::MAX_SPRITES ||
+                pixel_len==0 || pixel_len>world_resident::MAX_SPRITE_BYTES || pixel_len%4!=0 ||
+                owned==0 || owned as usize>owner_len {
+                return Err("invalid resident world sprite ABI arguments".into());
+            }
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            let sprites=SpriteInput {owners:unsafe {std::slice::from_raw_parts(owners,owner_len)},
+                draws:unsafe {std::slice::from_raw_parts(draws,count as usize)},
+                pixels:unsafe {std::slice::from_raw_parts(pixels,pixel_len)},owned};
+            p.stage_resident(desc,unsafe {std::slice::from_raw_parts(source,source_len)},
+                unsafe {std::slice::from_raw_parts(light,light_len)},
+                unsafe {std::slice::from_raw_parts(reference,reference_len)},Some(&sprites))
         })))
     }
 
@@ -669,6 +714,9 @@ mod windows_presenter {
                 assert_eq!(t5c_wgpu_world_nck_patch(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null_mut(),0,1,1),0);
                 assert_eq!(t5c_wgpu_world_nck_patch_async(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null_mut(),0,1,1),0);
                 assert_eq!(t5c_wgpu_resident_world(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null(),0,2,2,0,0,0),0);
+                assert_eq!(t5c_wgpu_resident_world_sprites(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null(),0,2,2,0,0,0,
+                    ptr::null(),0,ptr::null(),0,ptr::null(),0,0),0);
+                assert_eq!(std::mem::size_of::<super::super::world_resident::SpriteDraw>(),20);
                 assert_eq!(std::mem::size_of::<super::super::world_probe::ProbeResult>(),12);
                 t5c_wgpu_destroy(ptr::null_mut());
             }

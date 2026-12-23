@@ -38,6 +38,9 @@ class WgpuBridge {
         const unsigned char*,size_t,unsigned char*,size_t,unsigned,unsigned);
     typedef int (__cdecl *ResidentWorldFn)(void*,const unsigned char*,size_t,const unsigned char*,size_t,
         const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned);
+    typedef int (__cdecl *ResidentSpritesFn)(void*,const unsigned char*,size_t,const unsigned char*,size_t,
+        const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,const unsigned char*,size_t,
+        const t5c::render::ResidentSpriteDraw*,unsigned,const unsigned char*,size_t,unsigned);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -66,8 +69,10 @@ class WgpuBridge {
     WorldNckPatchFn worldNckPatch_=nullptr;
     bool worldNckPatchFailed_=false;
     ResidentWorldFn residentWorld_=nullptr;
+    ResidentSpritesFn residentSprites_=nullptr;
     bool residentWorldFailed_=false;
-    unsigned long long residentStaged_=0;
+    unsigned long long residentStaged_=0,residentSpritesStaged_=0;
+    bool residentSpritesMissingLogged_=false;
     HWND hwnd_;
     bool borderless_;
     LONG_PTR oldStyle_;
@@ -102,6 +107,7 @@ class WgpuBridge {
         worldMixedProbe_ = reinterpret_cast<WorldMixedProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_mixed_probe"));
         worldNckPatch_ = reinterpret_cast<WorldNckPatchFn>(GetProcAddress(dll_, "t5c_wgpu_world_nck_patch_async"));
         residentWorld_ = reinterpret_cast<ResidentWorldFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world"));
+        residentSprites_ = reinterpret_cast<ResidentSpritesFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world_sprites"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -215,9 +221,12 @@ public:
         nativeSpriteEnabled_ = spriteEnabled_ && queueRgba_;
         Log(nativeSpriteEnabled_ ? "native RGBA8 sprite ABI available" :
             "native RGBA8 sprite ABI disabled or unavailable; historical cursor preserved");
-        residentWorldFailed_=false;residentStaged_=0;
+        residentWorldFailed_=false;residentStaged_=0;residentSpritesStaged_=0;residentSpritesMissingLogged_=false;
         if (t5c::render::ResidentWorldEnabled())
             Log(residentWorld_ ? "resident world lighting ABI available" : "resident world ABI missing; CPU frame fallback");
+        if (t5c::render::ResidentNckEnabled())
+            Log(residentSprites_ ? "resident NCK sprite ownership ABI available" :
+                "resident NCK ABI missing; full CPU fallback for sprite frames");
         Log("initial wgpu drawable size supplied by SDL3");
         hwnd_ = hwnd;
         presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
@@ -284,12 +293,37 @@ public:
             world.ready=false;
             if (residentWorld_ && !residentWorldFailed_ &&
                 world.width==desc.dwWidth && world.height==desc.dwHeight) {
-                if (residentWorld_(presenter_,world.source.data(),world.source.size(),world.light.data(),world.light.size(),
-                    world.reference.data(),world.reference.size(),world.width,world.height,world.mode,world.mask,world.shift)) {
-                    if (++residentStaged_==1) Log("resident world lighting staged; no synchronous GPU readback");
+                const auto& nck=world.sprites;
+                // The pre-light upload contains holes only for validated owned
+                // pixels. Never send that source to an old/non-sprite ABI.
+                if (nck.owned && !residentSprites_) {
+                    if (!residentSpritesMissingLogged_) {
+                        residentSpritesMissingLogged_=true;
+                        Log("resident NCK export missing; full CPU frame preserved");
+                    }
                 } else {
-                    residentWorldFailed_=true;
-                    Log("resident world stage failed; keeping full CPU lighting/frame");
+                    const bool staged=nck.owned ?
+                        residentSprites_(presenter_,world.source.data(),world.source.size(),world.light.data(),world.light.size(),
+                            world.reference.data(),world.reference.size(),world.width,world.height,world.mode,world.mask,world.shift,
+                            nck.owners.data(),nck.owners.size(),nck.draws.data(),static_cast<unsigned>(nck.draws.size()),
+                            nck.pixels.data(),nck.pixels.size(),nck.owned)!=0 :
+                        residentWorld_(presenter_,world.source.data(),world.source.size(),world.light.data(),world.light.size(),
+                            world.reference.data(),world.reference.size(),world.width,world.height,world.mode,world.mask,world.shift)!=0;
+                    if (staged) {
+                        if (++residentStaged_==1) Log("resident world lighting staged; no synchronous GPU readback");
+                        if (nck.owned) ++residentSpritesStaged_;
+                        if ((nck.owned && (residentSpritesStaged_==1 || residentSpritesStaged_%150==0)) ||
+                            (!nck.owned && t5c::render::ResidentNckEnabled() && residentStaged_%150==0)) {
+                            char msg[352]={};
+                            sprintf_s(msg,sizeof(msg),"NCK staged frames=%llu draws=%u normal=%u mirror=%u owned_pixels=%u CPU_overrides=%u overlaps=%u attempts=%u bytes=%u decode_us=%llu prepare_us=%llu",
+                                residentSpritesStaged_,static_cast<unsigned>(nck.draws.size()),nck.normal,nck.mirror,nck.owned,nck.conflicts,
+                                nck.overlaps,nck.attempts,static_cast<unsigned>(nck.pixels.size()),nck.decodeUs,nck.prepareUs);
+                            Log(msg);
+                        }
+                    } else {
+                        residentWorldFailed_=true;
+                        Log("resident world stage failed; keeping full CPU lighting/frame");
+                    }
                 }
             }
         }

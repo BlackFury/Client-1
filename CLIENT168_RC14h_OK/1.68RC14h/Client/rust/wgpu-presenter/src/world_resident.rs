@@ -4,6 +4,35 @@ use crate::native_frame;
 
 const LIT_FORMAT:wgpu::TextureFormat=wgpu::TextureFormat::Rgba8Unorm;
 const MAX_SIDE:u32=2048;
+pub const MAX_SPRITES:usize=16;
+pub const MAX_SPRITE_BYTES:usize=4*1024*1024;
+#[repr(C)]
+#[derive(Clone,Copy,Debug)]
+pub struct SpriteDraw {pub offset_words:u32,pub x:u32,pub y:u32,pub width:u32,pub height:u32}
+#[derive(Clone,Copy)]
+pub struct SpriteInput<'a> {
+    pub owners:&'a [u8],pub draws:&'a [SpriteDraw],pub pixels:&'a [u8],pub owned:u32,
+}
+impl SpriteInput<'_> {
+    fn valid(&self,dims:[u32;2])->bool {
+        if self.draws.is_empty() || self.draws.len()>MAX_SPRITES || self.pixels.is_empty() ||
+            self.pixels.len()>MAX_SPRITE_BYTES || self.pixels.len()%4!=0 ||
+            self.owners.len()!=dims[0] as usize*dims[1] as usize || self.owned==0 ||
+            self.owned as usize>self.owners.len() {return false;}
+        if self.draws.iter().any(|d| d.width==0 || d.height==0 || d.width>512 || d.height>512 ||
+            d.x>dims[0] || d.width>dims[0]-d.x || d.y>dims[1] || d.height>dims[1]-d.y ||
+            (d.offset_words as u64+u64::from(d.width)*u64::from(d.height))*4>self.pixels.len() as u64) {
+            return false;
+        }
+        // Validate the ownership index range and the claimed number of holes.
+        let mut count=0u32;
+        for &id in self.owners {
+            if id as usize>self.draws.len() {return false;}
+            count+=u32::from(id!=0);
+        }
+        count==self.owned
+    }
+}
 #[derive(Clone,Copy,Debug)]
 pub struct LightDesc {pub width:u32,pub height:u32,pub mode:u32,pub mask:u32,pub step:u32}
 impl LightDesc {
@@ -19,17 +48,23 @@ impl LightDesc {
 
 struct Targets {
     dims:[u32;2], light_dims:[u32;2],
-    source:wgpu::Texture, light:wgpu::Texture, reference:wgpu::Texture,
+    source:wgpu::Texture, light:wgpu::Texture, reference:wgpu::Texture, owners:wgpu::Texture,
     _lit:wgpu::Texture, lit_view:wgpu::TextureView, light_bind:wgpu::BindGroup,
 }
 pub struct ResidentWorld {
     light_pipeline:wgpu::RenderPipeline, light_layout:wgpu::BindGroupLayout,
     compose_pipeline:wgpu::RenderPipeline, compose_layout:wgpu::BindGroupLayout,
-    params:wgpu::Buffer, targets:Option<Targets>, compose_bind:Option<wgpu::BindGroup>,
+    params:wgpu::Buffer, sprite_draws:wgpu::Buffer, sprite_pixels:wgpu::Buffer,
+    targets:Option<Targets>, compose_bind:Option<wgpu::BindGroup>,
 }
 fn texture_entry(binding:u32,sample_type:wgpu::TextureSampleType)->wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
         ty:wgpu::BindingType::Texture {sample_type,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None}
+}
+fn storage_entry(binding:u32)->wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
+        ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Storage {read_only:true},
+            has_dynamic_offset:false,min_binding_size:None},count:None}
 }
 fn pipeline(device:&wgpu::Device,name:&str,layout:&wgpu::BindGroupLayout,shader:&str,
     output:wgpu::TextureFormat,entry:&str)->wgpu::RenderPipeline {
@@ -53,7 +88,8 @@ impl ResidentWorld {
         let light_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {label:Some("T5C world light layout"),
             entries:&[texture_entry(0,wgpu::TextureSampleType::Uint),texture_entry(1,wgpu::TextureSampleType::Uint),
             wgpu::BindGroupLayoutEntry {binding:2,visibility:wgpu::ShaderStages::FRAGMENT,
-                ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:wgpu::BufferSize::new(16)},count:None}]});
+                ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:wgpu::BufferSize::new(16)},count:None},
+            texture_entry(3,wgpu::TextureSampleType::Uint),storage_entry(4),storage_entry(5)]});
         let compose_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {label:Some("T5C world compose layout"),
             entries:&[texture_entry(0,wgpu::TextureSampleType::Float {filterable:false}),texture_entry(1,wgpu::TextureSampleType::Uint),
                 texture_entry(2,wgpu::TextureSampleType::Uint)]});
@@ -62,11 +98,19 @@ impl ResidentWorld {
             if output.is_srgb() {"fs_srgb"} else {"fs_linear"});
         let params=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident light params"),size:16,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let sprite_draws=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident NCK draw records"),
+            size:(MAX_SPRITES*20) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let sprite_pixels=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident NCK original-run RGBA masks"),
+            size:MAX_SPRITE_BYTES as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("resident world pipeline validation: {e}"));}
-        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,targets:None,compose_bind:None})
+        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,targets:None,compose_bind:None})
     }
     pub fn stage(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
         light:&[u8],reference:&[u8],final_texture:&wgpu::Texture)->Result<(),String> {
+        self.stage_with_sprites(device,queue,desc,source,light,reference,final_texture,None)
+    }
+    pub fn stage_with_sprites(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
+        light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<(),String> {
         self.compose_bind=None;
         let (n,l)=desc.lengths().ok_or("invalid resident world dimensions/mode")?;
         let dims=[desc.width,desc.height]; let ld=desc.light_size();
@@ -75,25 +119,45 @@ impl ResidentWorld {
             dims.iter().any(|d|*d>device.limits().max_texture_dimension_2d) {
             return Err("invalid resident world input lengths or frame format".into());
         }
+        if sprites.is_some_and(|s| !s.valid(dims)) {return Err("invalid resident NCK sprite ownership data".into());}
         let usage=wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING;
         if self.targets.as_ref().map(|t|(t.dims,t.light_dims))!=Some((dims,ld)) {
             let source=texture(device,"world before lighting",dims,native_frame::FORMAT,usage);
             let light=texture(device,"world lightmap",ld,native_frame::FORMAT,usage);
             let reference=texture(device,"world CPU lighting reference",dims,native_frame::FORMAT,usage);
+            let owners=texture(device,"world resident NCK ownership",dims,wgpu::TextureFormat::R8Uint,usage);
             let lit=texture(device,"world resident RGBA8",dims,LIT_FORMAT,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING);
             let lit_view=lit.create_view(&Default::default());
             let sv=source.create_view(&Default::default());let lv=light.create_view(&Default::default());
+            let ov=owners.create_view(&Default::default());
             let light_bind=device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("resident light binding"),layout:&self.light_layout,
                 entries:&[wgpu::BindGroupEntry {binding:0,resource:wgpu::BindingResource::TextureView(&sv)},
                 wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&lv)},
-                wgpu::BindGroupEntry {binding:2,resource:self.params.as_entire_binding()}]});
-            self.targets=Some(Targets {dims,light_dims:ld,source,light,reference,_lit:lit,lit_view,light_bind});
+                wgpu::BindGroupEntry {binding:2,resource:self.params.as_entire_binding()},
+                wgpu::BindGroupEntry {binding:3,resource:wgpu::BindingResource::TextureView(&ov)},
+                wgpu::BindGroupEntry {binding:4,resource:self.sprite_draws.as_entire_binding()},
+                wgpu::BindGroupEntry {binding:5,resource:self.sprite_pixels.as_entire_binding()}]});
+            self.targets=Some(Targets {dims,light_dims:ld,source,light,reference,owners,_lit:lit,lit_view,light_bind});
         }
         let t=self.targets.as_ref().ok_or("resident world targets missing")?;
         native_frame::upload(queue,&t.source,source,dims[0],dims[1],dims[0] as usize*2)?;
         native_frame::upload(queue,&t.light,light,ld[0],ld[1],ld[0] as usize*2)?;
         native_frame::upload(queue,&t.reference,reference,dims[0],dims[1],dims[0] as usize*2)?;
-        let mut bytes=[0u8;16]; for (i,v) in [desc.mode,desc.mask,desc.step,0].into_iter().enumerate() {
+        let sprite_count=if let Some(s)=sprites {
+            let mut draw_bytes=[0u8;MAX_SPRITES*20];
+            for (record,d) in draw_bytes.chunks_exact_mut(20).zip(s.draws) {
+                for (field,v) in record.chunks_exact_mut(4).zip([d.offset_words,d.x,d.y,d.width,d.height]) {
+                    field.copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            queue.write_buffer(&self.sprite_draws,0,&draw_bytes[..20*s.draws.len()]);
+            queue.write_buffer(&self.sprite_pixels,0,s.pixels);
+            queue.write_texture(wgpu::ImageCopyTexture {texture:&t.owners,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+                s.owners,wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(dims[0]),rows_per_image:Some(dims[1])},
+                wgpu::Extent3d {width:dims[0],height:dims[1],depth_or_array_layers:1});
+            s.draws.len() as u32
+        } else {0};
+        let mut bytes=[0u8;16]; for (i,v) in [desc.mode,desc.mask,desc.step,sprite_count].into_iter().enumerate() {
             bytes[i*4..i*4+4].copy_from_slice(&v.to_le_bytes());}
         queue.write_buffer(&self.params,0,&bytes);
         let rv=t.reference.create_view(&Default::default());let fv=final_texture.create_view(&Default::default());
@@ -144,10 +208,14 @@ mod tests {
     }
     fn render(device:&wgpu::Device,queue:&wgpu::Queue,r:&mut ResidentWorld,desc:LightDesc,source:&[u8],
         light:&[u8],reference:&[u8],final_pixels:&[u8],format:wgpu::TextureFormat)->Vec<u8> {
+        render_sprites(device,queue,r,desc,source,light,reference,final_pixels,format,None)
+    }
+    fn render_sprites(device:&wgpu::Device,queue:&wgpu::Queue,r:&mut ResidentWorld,desc:LightDesc,source:&[u8],
+        light:&[u8],reference:&[u8],final_pixels:&[u8],format:wgpu::TextureFormat,sprites:Option<&SpriteInput<'_>>)->Vec<u8> {
         let dims=[desc.width,desc.height];
         let final_texture=texture(device,"resident test final",dims,native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
         native_frame::upload(queue,&final_texture,final_pixels,dims[0],dims[1],dims[0] as usize*2).unwrap();
-        r.stage(device,queue,desc,source,light,reference,&final_texture).unwrap();
+        r.stage_with_sprites(device,queue,desc,source,light,reference,&final_texture,sprites).unwrap();
         let target=texture(device,"resident test output",dims,format,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC);
         let view=target.create_view(&Default::default());
         let row=(dims[0]*4+255)&!255;
@@ -210,5 +278,57 @@ mod tests {
             }
         }
         eprintln!("GPU resident light: RGB555 map, simplified shift, post-light overlay, exact colors and negative control passed ({:?})",adapter.get_info().backend);
+    }
+
+    #[test]
+    fn resident_nck_ownership_contract() {
+        let d=[SpriteDraw {offset_words:0,x:0,y:0,width:2,height:1}];
+        let valid=SpriteInput {owners:&[1,0,0,0],draws:&d,pixels:&[0;8],owned:1};
+        assert!(valid.valid([2,2]));
+        assert!(!SpriteInput {owners:&[2,0,0,0],..valid}.valid([2,2]));
+        assert!(!SpriteInput {owned:2,..valid}.valid([2,2]));
+        assert!(!SpriteInput {pixels:&[0;4],..valid}.valid([2,2]));
+    }
+
+    #[test]
+    fn headless_resident_nck_from_masks_with_cpu_holes() {
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("resident NCK GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("resident NCK test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let desc=LightDesc {width:4,height:2,mode:0,mask:0,step:0};
+        let draws=[SpriteDraw {offset_words:0,x:0,y:0,width:4,height:1},
+                   SpriteDraw {offset_words:4,x:0,y:0,width:2,height:1}];
+        let pixels=[255,0,0,255,0,0,0,255,0,0,0,0,0,255,0,255,
+                    0,0,255,255,255,255,255,0];
+        let owners=[2,1,0,0,0,0,0,0];
+        let masked=[0,0,0xf800,0xffff,0x1234,0xabcd,0x7bef,0];
+        let unmasked=[0x001f,0,0xf800,0xffff,0x1234,0xabcd,0x7bef,0];
+        let map=[0x7fff,0x4c0f];
+        let expected:Vec<u16>=unmasked.iter().enumerate().map(|(i,p)|cpu_light(*p,map[(i%4)/2])).collect();
+        let mut final_pixels=expected.clone();final_pixels[4]=0xffff;
+        let sprites=SpriteInput {owners:&owners,draws:&draws,pixels:&pixels,owned:2};
+        for format in [wgpu::TextureFormat::Rgba8Unorm,wgpu::TextureFormat::Rgba8UnormSrgb] {
+            let mut r=ResidentWorld::new(&device,format).unwrap();
+            let out=render_sprites(&device,&queue,&mut r,desc,&words(&masked),&words(&map),&words(&expected),
+                &words(&final_pixels),format,Some(&sprites));
+            assert_eq!(out,final_pixels.iter().flat_map(|v|rgb(*v)).collect::<Vec<_>>());
+            // With the CPU hole still present, disable sprite reconstruction:
+            // first pixel must turn black, proving its color came from the GPU mask.
+            let no_sprites=render(&device,&queue,&mut r,desc,&words(&masked),&words(&map),&words(&expected),&words(&final_pixels),format);
+            assert_eq!(&no_sprites[..4],&rgb(0));assert_ne!(&no_sprites[..4],&out[..4]);
+            for step in [0,1,5] {
+                let mask=((0xf800>>step)&0xf800)|((0x07e0>>step)&0x07e0)|((31>>step)&31);
+                let d=LightDesc {mode:1,mask,step,..desc};
+                let reference:Vec<u16>=unmasked.iter().map(|v|(*v>>step)&mask as u16).collect();
+                let out=render_sprites(&device,&queue,&mut r,d,&words(&masked),&[0,0],&words(&reference),
+                    &words(&reference),format,Some(&sprites));
+                assert_eq!(out,reference.iter().flat_map(|v|rgb(*v)).collect::<Vec<_>>());
+            }
+        }
+        eprintln!("GPU resident NCK: original masks, CPU holes, ordered ownership, post-light overlay and negative control passed ({:?})",adapter.get_info().backend);
     }
 }

@@ -94,6 +94,10 @@ jobs:
           if errorlevel 1 exit /b 1
           "%RUNNER_TEMP%\t5c-world-capture-test.exe"
           if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\resident_sprite_batch_test.cpp /Fe:"%RUNNER_TEMP%\t5c-resident-sprite-test.exe"
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\t5c-resident-sprite-test.exe"
+          if errorlevel 1 exit /b 1
           cl /nologo /EHsc /std:c++14 /I"T4C Client" tests\world_launch_windows_test.cpp /Fe:"%RUNNER_TEMP%\t5c-world-launch-windows-test.exe" shell32.lib
           if errorlevel 1 exit /b 1
           set "T5C_WORLD_CAPTURE=1"
@@ -535,7 +539,7 @@ jobs:
           $dumpbin = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC/*/bin/Hostx64/x86/dumpbin.exe') | Select-Object -First 1 -ExpandProperty FullName
           if (!$dumpbin) { throw 'dumpbin.exe not found.' }
           $exports = & $dumpbin /nologo /exports $dll | Out-String
-          if ($LASTEXITCODE -or $exports -notmatch '\bt5c_wgpu_world_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_batch_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_mixed_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_nck_patch\b' -or $exports -notmatch '\bt5c_wgpu_world_nck_patch_async\b' -or $exports -notmatch '\bt5c_wgpu_resident_world\b') { throw 'Missing world GPU probe DLL export.' }
+          if ($LASTEXITCODE -or $exports -notmatch '\bt5c_wgpu_world_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_batch_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_mixed_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_nck_patch\b' -or $exports -notmatch '\bt5c_wgpu_world_nck_patch_async\b' -or $exports -notmatch '\bt5c_wgpu_resident_world\b' -or $exports -notmatch '\bt5c_wgpu_resident_world_sprites\b') { throw 'Missing world GPU probe DLL export.' }
 
           New-Item -ItemType Directory -Path 'wgpu-package' | Out-Null
           Copy-Item -LiteralPath $dll,$lock -Destination 'wgpu-package'

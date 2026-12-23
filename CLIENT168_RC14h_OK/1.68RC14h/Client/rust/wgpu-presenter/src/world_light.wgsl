@@ -15,10 +15,35 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> VertexOut {
     out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
     return out;
 }
-struct LightParams { mode: u32, mask: u32, step: u32, pad: u32, }
+struct LightParams { mode: u32, mask: u32, step: u32, sprite_count: u32, }
 @group(0) @binding(0) var source: texture_2d<u32>;
 @group(0) @binding(1) var lightmap: texture_2d<u32>;
 @group(0) @binding(2) var<uniform> light_params: LightParams;
+struct SpriteDraw { offset_words: u32, x: u32, y: u32, width: u32, height: u32, }
+@group(0) @binding(3) var sprite_owners: texture_2d<u32>;
+@group(0) @binding(4) var<storage, read> sprite_draws: array<SpriteDraw>;
+@group(0) @binding(5) var<storage, read> sprite_pixels: array<u32>;
+
+fn prelight_pixel(pos: vec2<i32>) -> u32 {
+    let base = textureLoad(source, pos, 0).r;
+    if light_params.sprite_count == 0u { return base; }
+    let owner = textureLoad(sprite_owners, pos, 0).r;
+    if owner == 0u || owner > light_params.sprite_count { return base; }
+    let d = sprite_draws[owner - 1u];
+    let xy = vec2<u32>(pos);
+    if xy.x < d.x || xy.y < d.y { return base; }
+    let sprite_pos = xy - vec2<u32>(d.x,d.y);
+    if sprite_pos.x >= d.width || sprite_pos.y >= d.height { return base; }
+    let index = d.offset_words + sprite_pos.y * d.width + sprite_pos.x;
+    if index >= arrayLength(&sprite_pixels) { return base; }
+    let rgba = sprite_pixels[index];
+    if (rgba >> 24u) != 255u { return base; }
+    // CPU upload is deliberately zero at owned pixels: resolve the original
+    // NCK mask color directly on the GPU, then shade with the normal lightmap.
+    return (((rgba & 255u) >> 3u) << 11u) |
+           ((((rgba >> 8u) & 255u) >> 2u) << 5u) |
+           (((rgba >> 16u) & 255u) >> 3u);
+}
 
 fn unpack565(p: u32) -> vec3<f32> {
     let r = (p >> 11u) & 31u;
@@ -29,7 +54,7 @@ fn unpack565(p: u32) -> vec3<f32> {
 @fragment
 fn fs_light(in: VertexOut) -> @location(0) vec4<f32> {
     let pos = vec2<i32>(in.position.xy);
-    let p = textureLoad(source, pos, 0).r;
+    let p = prelight_pixel(pos);
     var shaded: u32;
     if light_params.mode == 1u {
         shaded = (p >> light_params.step) & light_params.mask;

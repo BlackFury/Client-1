@@ -2,8 +2,10 @@
 #define T5C_RESIDENT_WORLD_FRAME_H
 
 #include "RenderLaunch.h"
+#include "ResidentSpriteBatch.h"
 #include <vector>
 #include <cstring>
+#include <chrono>
 
 namespace t5c { namespace render {
 
@@ -17,7 +19,12 @@ inline bool ResidentWorldEnabled() {
     }();
     return enabled;
 }
+inline bool ResidentNckEnabled() {
+    static const bool enabled=ResidentWorldEnabled() && !EnvEquals("T5C_WORLD_GPU_NCK","0");
+    return enabled;
+}
 struct ResidentWorldFrame {
+    ResidentSpriteBatch sprites;
     std::vector<unsigned char> source, light, reference;
     unsigned width=0,height=0,mode=0,mask=0,shift=0;
     bool ready=false;
@@ -26,7 +33,7 @@ inline ResidentWorldFrame& ResidentFrame() {
     static thread_local ResidentWorldFrame frame;
     return frame;
 }
-inline void ClearResidentFrame() { ResidentFrame().ready=false; }
+inline void ClearResidentFrame() { auto& f=ResidentFrame();f.ready=false;f.sprites.Reset(); }
 
 // The old light loops operate on aligned 2x2 logical pixels. Limit this
 // migration to the full-frame, unzoomed, zero-offset path. Other geometry
@@ -73,6 +80,13 @@ public:
                 f.light.assign(p,p+n);
             }
             f.width=w; f.height=h;
+            // Prepare alters only the immutable upload copy, never the CPU surface.
+            if (ResidentNckEnabled()) {
+                const auto started=std::chrono::steady_clock::now();
+                f.sprites.Prepare(f.source,w,h);
+                f.sprites.prepareUs=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now()-started).count());
+            }
             active_=true;
         } catch (...) { active_=false; }
     }

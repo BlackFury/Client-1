@@ -29,7 +29,10 @@ public:
         // still uses the original five-second interval and original CPU draw.
         live_=LiveEnabled() && preLight && width && height &&
             width<=BatchCapture::MaxSide && height<=BatchCapture::MaxSide;
-        if (live_) {
+        resident_=t5c::render::ResidentNckEnabled() && preLight && width && height &&
+            width<=BatchCapture::MaxSide && height<=BatchCapture::MaxSide;
+        if (resident_) t5c::render::ResidentFrame().sprites.Reset(width,height);
+        if (live_ || resident_) {
             preLight_=preLight;probeWidth_=width;probeHeight_=height;
             Active()=this;
         }
@@ -152,6 +155,35 @@ public:
     static HRESULT NckDraw(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,
                           const BYTE* palette,const NckDrawParams& params) {
         auto* current=Active();
+        if (current && current->resident_ && target && target==current->preLight_ &&
+            data && dataLen && dataLen<=1024*1024 && palette &&
+            params.spriteHeight<=BatchCapture::MaxSprite && (params.flags&~NckMirror)==0) {
+            auto& batch=t5c::render::ResidentFrame().sprites;
+            if (batch.BeginAttempt()) {
+                // Capture actual layout from the same CPU drawing call. The reference
+                // path remains live so unported effects still see the expected pixels.
+                NckSurfaceLayout layout={};
+                const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout);
+                if (result==DD_OK && layout.width && layout.height) {
+                    static thread_local std::vector<unsigned char> mask;
+                    const auto started=std::chrono::steady_clock::now();
+                    try {
+                        mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*4);
+                        NckGpuSprite meta={};
+                        const int decoded=t5c_nck_mask_rgba(data,dataLen,palette,256*3,&layout,&params,
+                            mask.data(),mask.size(),&meta);
+                        // Conservative first resident sprite class: normal/mirror,
+                        // no shadow, outline or overlap-dependent drawing.
+                        if (decoded==2 && !meta.shadowWrites)
+                            batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
+                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0);
+                    } catch (...) {} // CPU result already exists
+                    batch.decodeUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now()-started).count());
+                }
+                return result;
+            }
+        }
         if (current && current->live_ && !current->handle_ && !current->liveDone_ &&
             target && target==current->preLight_ && !LiveCounters().disabled &&
             current->liveCandidates_<2) {
@@ -404,7 +436,7 @@ private:
     unsigned long long frame_=0,start_=0;
     bool complete_=false;
     bool probeFailed_=false;
-    bool live_=false,liveDone_=false;
+    bool live_=false,liveDone_=false,resident_=false;
     unsigned liveCandidates_=0;
     unsigned probeWidth_=0,probeHeight_=0;
     unsigned rawAttempts_=0,nckAttempts_=0,nckDecoded_=0,nckNoop_=0,nckRejected_=0;

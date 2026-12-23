@@ -656,3 +656,42 @@ T5C_WORLD_GPU_PATCH_LEGACY=1 opt-in can still exercise the previous hybrid
 NCK proof path; it is not part of the normal resident renderer.
 Logs: world-resident presented counts confirm actual resident frames
 submitted to the swapchain (not just staged). No network changes.
+
+
+### Resident NCK sprite ownership and GPU color reconstruction
+
+The live world launcher now captures up to 16 ordinary normal/mirrored NCK
+masks, at most 24 attempts and 4 MiB of mask data per logical frame. These
+are decoded from the original NCK run stream and palette, not cropped from
+the composited CPU world. With the full pre-light RGB565 CPU source copied
+for presentation, a reverse-order ownership pass validates each opaque sprite
+pixel against the actual source. A later unobserved write with a different
+value stays CPU, transparent pixels remain untouched, and opaque black stays
+a genuine write. The copied source is then deliberately cleared at validated
+owned pixels. The R8Uint ownership map, compact ordered draw descriptors and
+original RGBA mask data are uploaded without readback. The light shader must
+resolve the NCK color at each owned pixel **from the sprite data**, not from
+the CPU frame. The complete historical CPU frame is still maintained for
+unported effects, CPU lighting reference and fallback; special/shadow/RAW
+draws remain in that path. The GPU does not yet decode packed NCK runs or
+replace the CPU visibility/order calculation.
+
+The normal resident path without selected sprites is unchanged. Set
+T5C_WORLD_GPU_NCK=0 before the launcher for a comparison with lighting-only
+GPU rendering, or use the standard wgpu launcher to avoid resident mode.
+The fallback never sends a source with holes to the older ABI. If the new
+ABI rejects staging, the unmodified complete CPU final frame is displayed.
+CPU allocation/geometry rejection preserves the original CPU draw.
+
+Logs: bridge NCK staged frames/normal/mirror/owned pixels/CPU overrides,
+overlaps/attempts/mask bytes and per-frame decode/prepare microseconds.
+Rust world-resident-nck presented is the count of actual swapchain frames
+containing GPU-owned sprite pixels, plus cumulative reconstructed pixel count.
+The portable C++ test checks ordering, transparency, opaque black, later CPU
+writes and reset; the headless GPU test checks both light modes, linear/sRGB,
+CPU holes and a negative control without sprite reconstruction.
+
+The historical logout protocol is untouched. Added logoff markers for the
+confirmed quit, outgoing RQ_SafePlug (123), received status and countdown
+decision/elapsed time. Status 1 is server-approved immediate logout; 0
+cancels it. These messages are diagnostic only.

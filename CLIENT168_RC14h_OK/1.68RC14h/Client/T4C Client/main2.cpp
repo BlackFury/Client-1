@@ -1156,6 +1156,7 @@ static long FAR PASCAL WindowMessageInput(
 						if(!g_bExitComplete)
 						{
 							g_bExitComplete = TRUE;
+							t5c::render::TraceRenderLaunch("logoff", "in-game quit confirmed; starting historical countdown worker");
 							_beginthread( ExitThreadGame, 0, NULL );
 						}
 						OptionsUI::GetInstance()->HideQuitWindows();
@@ -1164,6 +1165,7 @@ static long FAR PASCAL WindowMessageInput(
 					}
 					else if(lParam == 0x6969)
 					{
+						t5c::render::TraceRenderLaunch("logoff", "final in-game close received; saving client settings");
 						//Save SaveGameCOnfig
 						g_SaveGame.bSave();
 						
@@ -3920,6 +3922,7 @@ int ReadConfigLanguage(char *strPath)
 
 void ExitThreadGame(LPVOID pParam)
 {
+	const DWORD logoffStartedAt = GetTickCount();
 	
 	
 	boInterruptLogoff=FALSE;//par défaut on n'est pas interrompu quand on lance la déco, att ces variables doivent être en début de fonction car modifiée par un thread déclenché après l'envoie du pak.
@@ -3928,6 +3931,7 @@ void ExitThreadGame(LPVOID pParam)
 	//BLBLBL : on envoie la notification comme quoi le client commence le décompte
 	TFCPacket Send;
 	LOG << "\r\nSending code 123 (safeplug).";
+	t5c::render::TraceRenderLaunch("logoff", "sending SafePlug request (123); local countdown 15 seconds unless server responds");
 	Send << (short)RQ_SafePlug;
 	Send << (char)0;
 	SEND_PACKET(Send);
@@ -3947,6 +3951,12 @@ void ExitThreadGame(LPVOID pParam)
 		Sleep(1000);
 	}
 	
+	char logoffTrace[160] = {};
+	sprintf_s(logoffTrace, sizeof(logoffTrace), "countdown decision=%s elapsed_ms=%lu",
+		boInterruptLogoff ? "cancelled_by_server" : (boForceLogoff ? "immediate_allowed_by_server" : "15_second_countdown_complete"),
+		static_cast<unsigned long>(GetTickCount() - logoffStartedAt));
+	t5c::render::TraceRenderLaunch("logoff", logoffTrace);
+
 	if (boInterruptLogoff){
 		
 		g_bExitComplete = false;//on indique au GUI client que la sortie du jeu a été annulée

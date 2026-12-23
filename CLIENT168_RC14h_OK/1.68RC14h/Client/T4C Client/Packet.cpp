@@ -4961,6 +4961,11 @@ Annex : stat values ( from Unit.h )
 				boInterruptLogoff = false;
 				boForceLogoff = true;//autrement si le serveur lui envoie le feu vert, on déco direct
 			}
+			char logoffTrace[128] = {};
+			sprintf_s(logoffTrace, sizeof(logoffTrace), "SafePlug reply (123) status=%u decision=%s",
+				static_cast<unsigned>(bSafePlugStatus), bSafePlugStatus == 0 ? "cancel_logoff" :
+				(bSafePlugStatus == 1 ? "allow_immediate_logoff" : "ignored_status"));
+			t5c::render::TraceRenderLaunch("logoff", logoffTrace);
 			
 						 }break;
 			
