@@ -7,6 +7,7 @@
 
 #include "WorldProbeAbi.h"
 #include "WorldBatchCapture.h"
+#include "RustNckDraw.h"
 
 namespace t5c { namespace world_capture {
 
@@ -95,7 +96,7 @@ public:
         const DWORD flags=DDBLTFAST_WAIT | (keyed ? DDBLTFAST_SRCCOLORKEY : 0);
         auto* current=Active();
         if (!simple || !current || current->probeFailed_ || !target || target!=current->preLight_ ||
-            !source || source==target || !ProbeEnabled() || !current->probe_.CanAttempt()) {
+            !source || source==target || !ProbeEnabled() || !current->probe_.CanAttempt() || current->rawAttempts_>=8) {
             return target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
         }
         const auto w=static_cast<long long>(destination.right)-destination.left;
@@ -107,6 +108,7 @@ public:
             static_cast<long long>(sourceRect.bottom)-sourceRect.top!=h || !current->probe_.BeginAttempt()) {
             return target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
         }
+        ++current->rawAttempts_;
         // Capture the entire visible pre-light frame to identify all
         // intervening CPU writes, not just writes inside this sprite's rect.
         const RECT frame={0,0,static_cast<LONG>(current->probeWidth_),static_cast<LONG>(current->probeHeight_)};
@@ -118,14 +120,50 @@ public:
         // Execute the legacy path exactly once even if probing failed.
         const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
         if (captured && result==DD_OK && CopyRegion(target,frame,after,BatchCapture::MaxSide)) {
-            const t5c::render::WorldProbeDraw draw={0,0,static_cast<unsigned>(w),static_cast<unsigned>(h),
+            const t5c::render::WorldMixedProbeDraw draw={0,0,static_cast<unsigned>(w),static_cast<unsigned>(h),
                 static_cast<unsigned>(destination.left),static_cast<unsigned>(destination.top),
-                keyed?1u:0u,static_cast<unsigned>(key.dwColorSpaceLowValue),static_cast<unsigned>(key.dwColorSpaceHighValue)};
+                0,keyed?1u:0u,static_cast<unsigned>(key.dwColorSpaceLowValue),static_cast<unsigned>(key.dwColorSpaceHighValue),0,0};
             try { current->probe_.Add(std::move(before),std::move(after),std::move(pixels),draw); }
             catch (...) { current->probeFailed_=true; }
         } else {
             current->probe_.Reject();
         }
+        return result;
+    }
+
+    // NCK original packed runs + palette + exact CPU destination layout.
+    // Always execute the authoritative CPU renderer once, independently of
+    // the mask; no CPU-result pixels are used as NCK texture inputs.
+    static HRESULT NckDraw(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,
+                          const BYTE* palette,const NckDrawParams& params) {
+        auto* current=Active();
+        if (!current || current->probeFailed_ || !target || target!=current->preLight_ ||
+            !ProbeEnabled() || !data || !dataLen || !palette || dataLen>1024*1024 ||
+            params.spriteHeight>BatchCapture::MaxSprite || !current->probe_.BeginAttempt())
+            return t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params);
+        ++current->nckAttempts_;
+        const RECT frame={0,0,static_cast<LONG>(current->probeWidth_),static_cast<LONG>(current->probeHeight_)};
+        std::vector<unsigned char> before,after;
+        const bool captured=CopyRegion(target,frame,before,BatchCapture::MaxSide);
+        NckSurfaceLayout layout={};
+        const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout);
+        if (!captured || result!=DD_OK || !CopyRegion(target,frame,after,BatchCapture::MaxSide)) {
+            ++current->nckRejected_;current->probe_.Reject();return result;
+        }
+        try {
+            std::vector<unsigned char> mask(BatchCapture::MaxSprite*BatchCapture::MaxSprite*4);
+            NckGpuSprite meta={};
+            const int status=t5c_nck_mask_rgba(data,dataLen,palette,256*3,&layout,&params,
+                mask.data(),mask.size(),&meta);
+            if (status==1 && before==after) {++current->nckNoop_;return result;}
+            if (status!=2) {++current->nckRejected_;current->probe_.Reject();return result;}
+            mask.resize(static_cast<size_t>(meta.width)*meta.height*4);
+            const t5c::render::WorldMixedProbeDraw draw={0,0,meta.width,meta.height,meta.x,meta.y,
+                1,0,0,0,params.flags,meta.shadowWrites};
+            if (current->probe_.Add(std::move(before),std::move(after),std::move(mask),draw))
+                ++current->nckDecoded_;
+            else ++current->nckRejected_;
+        } catch (...) {current->probeFailed_=true;}
         return result;
     }
 
@@ -180,24 +218,29 @@ private:
     }
     void FinishProbe() {
         if (!ProbeEnabled()) return;
-        char msg[768]={};
+        char msg[1024]={};
         const auto& batch=probe_.Best();
         if (!complete_ || probeFailed_ || batch.draws.empty()) {
             sprintf_s(msg,sizeof(msg),"sample=%llu skipped=%s candidates=%u captured=%u barriers=%u rejected=%u; CPU world unchanged",frame_,
                 !complete_ ? "incomplete-frame" : (probeFailed_ ? "allocation-rejected" :
-                (!probe_.ValidSize() ? "unsupported-frame-size" : (probe_.Attempts() ? "snapshot-or-blit-rejected" : "no-eligible-RAW-blit"))),
+                (!probe_.ValidSize() ? "unsupported-frame-size" : (probe_.Attempts() ? "snapshot-or-blit-rejected" : "no-eligible-RAW-or-NCK-draw"))),
                 probe_.Attempts(),probe_.Captured(),probe_.Barriers(),probe_.Rejected());
         } else {
             t5c::render::WorldProbeResult result={};
             const auto tick=GetTickCount64();
             const auto count=static_cast<unsigned>(batch.draws.size());
-            const bool ok=t5c::render::ProbeWorldBatchRgb565(batch.before.data(),batch.after.data(),batch.before.size(),
+            unsigned nck=0,mirror=0,shadows=0,spritePixels=0;
+            for (const auto& d:batch.draws) {
+                spritePixels+=d.width*d.height;
+                if(d.format==1) {++nck;if(d.flags&NckMirror) ++mirror;shadows+=d.shadowWrites;}
+            }
+            const bool ok=t5c::render::ProbeWorldMixedRgb565(batch.before.data(),batch.after.data(),batch.before.size(),
                 batch.pixels.data(),batch.pixels.size(),batch.draws.data(),count,probeWidth_,probeHeight_,result);
             if (ok) {
                 sprintf_s(msg,sizeof(msg),
-                    "sample=%llu mode=offscreen-prelight-RAW-batch logical=%ux%u sprites=%u overlaps=%u candidates=%u captured=%u barriers=%u rejected=%u pixels=%u sprite_pixels=%u cpu_changed=%u transparent=%u mismatches=%u parity=%s elapsed_ms=%llu; CPU world unchanged",
-                    frame_,probeWidth_,probeHeight_,count,batch.OverlapPairs(),probe_.Attempts(),probe_.Captured(),probe_.Barriers(),probe_.Rejected(),
-                    probeWidth_*probeHeight_,static_cast<unsigned>(batch.pixels.size()/2),result.cpuChanged,result.transparent,
+                    "sample=%llu mode=offscreen-prelight-mixed-batch logical=%ux%u sprites=%u raw=%u nck=%u nck_normal=%u nck_mirror=%u nck_shadow_writes=%u overlaps=%u candidates=%u captured=%u barriers=%u rejected=%u pixels=%u sprite_pixels=%u cpu_changed=%u transparent=%u mismatches=%u parity=%s elapsed_ms=%llu; CPU world unchanged",
+                    frame_,probeWidth_,probeHeight_,count,count-nck,nck,nck-mirror,mirror,shadows,batch.OverlapPairs(),probe_.Attempts(),probe_.Captured(),probe_.Barriers(),probe_.Rejected(),
+                    probeWidth_*probeHeight_,spritePixels,result.cpuChanged,result.transparent,
                     result.mismatches,result.mismatches?"FAIL":"PASS",static_cast<unsigned long long>(GetTickCount64()-tick));
             } else {
                 sprintf_s(msg,sizeof(msg),"sample=%llu sprites=%u candidates=%u captured=%u barriers=%u GPU unavailable/rejected; CPU world unchanged",
@@ -205,6 +248,9 @@ private:
             }
         }
         t5c::render::TraceRenderLaunch("world-gpu-probe",msg);
+        sprintf_s(msg,sizeof(msg),"sample=%llu raw_attempts=%u nck_attempts=%u nck_decoded=%u nck_noop=%u nck_rejected=%u",
+            frame_,rawAttempts_,nckAttempts_,nckDecoded_,nckNoop_,nckRejected_);
+        t5c::render::TraceRenderLaunch("world-nck-probe",msg);
     }
     static void CopyRectValue(std::int32_t (&out)[4],const RECT& r) {
         out[0]=r.left;out[1]=r.top;out[2]=r.right;out[3]=r.bottom;
@@ -216,6 +262,7 @@ private:
     bool complete_=false;
     bool probeFailed_=false;
     unsigned probeWidth_=0,probeHeight_=0;
+    unsigned rawAttempts_=0,nckAttempts_=0,nckDecoded_=0,nckNoop_=0,nckRejected_=0;
     BatchCapture probe_;
 };
 }}

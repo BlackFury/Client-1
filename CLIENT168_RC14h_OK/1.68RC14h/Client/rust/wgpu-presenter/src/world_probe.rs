@@ -1,4 +1,4 @@
-// Offscreen parity probe for ordered, clipped RAW blits on the pre-light world
+// Offscreen parity probe for ordered, clipped RAW and NCK draws on the pre-light world
 // surface. Never writes to the live CPU surface or to the presentation layer.
 use crate::{native_frame::{self, NativeFramePipeline}, pixels::{self, PackedFormat},
             sprite_gpu::SpriteLayer, sprite_layer::{self, Placement}};
@@ -18,11 +18,22 @@ pub struct ProbeResult {
 pub const MAX_DRAWS:usize=8;
 const MAX_FRAME_SIDE:u32=2048;
 pub const MAX_SPRITE_BYTES:usize=MAX_DRAWS*512*512*2;
+pub const MAX_MIXED_BYTES:usize=MAX_DRAWS*512*512*4;
 #[repr(C)]
 #[derive(Clone,Copy,Debug,Default)]
 pub struct ProbeDraw {
     pub offset:u32,pub length:u32,pub width:u32,pub height:u32,
     pub x:u32,pub y:u32,pub keyed:u32,pub low:u32,pub high:u32,
+}
+#[repr(C)]
+#[derive(Clone,Copy,Debug,Default)]
+pub struct MixedProbeDraw {
+    pub offset:u32,pub length:u32,pub width:u32,pub height:u32,pub x:u32,pub y:u32,
+    pub format:u32,pub keyed:u32,pub low:u32,pub high:u32,pub flags:u32,pub shadow_writes:u32,
+}
+impl From<ProbeDraw> for MixedProbeDraw {
+    fn from(d:ProbeDraw)->Self {Self {offset:d.offset,length:d.length,width:d.width,height:d.height,x:d.x,y:d.y,
+        keyed:d.keyed,low:d.low,high:d.high,..Default::default()}}
 }
 pub fn frame_bytes(w:u32,h:u32)->Option<usize> {
     if w>MAX_FRAME_SIDE || h>MAX_FRAME_SIDE {return None;}
@@ -44,6 +55,30 @@ fn validate_draws(draws:&[ProbeDraw],pixel_len:usize,w:u32,h:u32)->Result<(),Str
         if offset>pixel_len {return Err("truncated world batch pixels".into());}
     }
     if offset!=pixel_len {return Err("unused world batch pixels".into());}
+    Ok(())
+}
+
+fn validate_mixed(draws:&[MixedProbeDraw],sprites:&[u8],w:u32,h:u32)->Result<(),String> {
+    if draws.is_empty() || draws.len()>MAX_DRAWS || sprites.len()>MAX_MIXED_BYTES {
+        return Err("invalid mixed world draw count/length".into());
+    }
+    let mut offset=0usize;
+    for d in draws {
+        let n=required_bytes(d.width,d.height).and_then(|n|n.checked_mul(if d.format==1 {2} else {1}));
+        if d.format>1 || d.keyed>1 || (d.format==1 && (d.keyed!=0 || d.flags>15)) ||
+            (d.format==0 && (d.flags!=0 || d.shadow_writes!=0)) ||
+            d.offset as usize!=offset || n!=Some(d.length as usize) ||
+            d.x.checked_add(d.width).map_or(true,|x|x>w) || d.y.checked_add(d.height).map_or(true,|y|y>h) {
+            return Err("invalid mixed world geometry/offset/format".into());
+        }
+        let end=offset.checked_add(d.length as usize).ok_or("mixed world byte overflow")?;
+        let input=sprites.get(offset..end).ok_or("truncated mixed world pixels")?;
+        if d.format==1 && input.chunks_exact(4).any(|p|p[3]!=0 && p[3]!=255) {
+            return Err("invalid NCK coverage alpha".into());
+        }
+        offset=end;
+    }
+    if offset!=sprites.len() {return Err("unused mixed world pixels".into());}
     Ok(())
 }
 
@@ -77,12 +112,20 @@ impl WorldProbe {
     pub fn compare_batch(&mut self, device:&wgpu::Device,queue:&wgpu::Queue,
                          before:&[u8],after:&[u8],sprites:&[u8],draws:&[ProbeDraw],
                          w:u32,h:u32)->Result<ProbeResult,String> {
+        validate_draws(draws,sprites.len(),w,h)?;
+        let mixed:Vec<_>=draws.iter().copied().map(MixedProbeDraw::from).collect();
+        self.compare_mixed(device,queue,before,after,sprites,&mixed,w,h)
+    }
+
+    pub fn compare_mixed(&mut self, device:&wgpu::Device,queue:&wgpu::Queue,
+                         before:&[u8],after:&[u8],sprites:&[u8],draws:&[MixedProbeDraw],
+                         w:u32,h:u32)->Result<ProbeResult,String> {
         let bytes=frame_bytes(w,h).ok_or("invalid world batch dimensions")?;
         if before.len()!=bytes || after.len()!=bytes || w>device.limits().max_texture_dimension_2d ||
             h>device.limits().max_texture_dimension_2d {
             return Err("invalid world batch frame lengths or texture limits".into());
         }
-        validate_draws(draws,sprites.len(),w,h)?;
+        validate_mixed(draws,sprites,w,h)?;
         let size=wgpu::Extent3d {width:w,height:h,depth_or_array_layers:1};
         let base=device.create_texture(&wgpu::TextureDescriptor {
             label:Some("T5C world pre-light snapshot RGB565"),size,mip_level_count:1,sample_count:1,
@@ -114,8 +157,13 @@ impl WorldProbe {
             let start=d.offset as usize;
             let input=&sprites[start..start+d.length as usize];
             let key=if d.keyed==1 {Some((d.low,d.high))} else {None};
-            self.layer.append(device,queue,input,[d.width,d.height],d.width as usize*2,key,placement,false)?;
+            if d.format==1 {
+                self.layer.append_rgba(device,queue,input,[d.width,d.height],d.width as usize*4,placement,false)?;
+            } else {
+                self.layer.append(device,queue,input,[d.width,d.height],d.width as usize*2,key,placement,false)?;
+            }
         }
+        let nck=draws.iter().filter(|d|d.format==1).count();
         let count=self.layer.take();
         let mut encoder=device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("T5C world offscreen probe")});
         {
@@ -124,15 +172,15 @@ impl WorldProbe {
                 ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store},
             })];
             let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label:Some("T5C world base + ordered RAW sprites"),color_attachments:&attachments,
+                label:Some("T5C world base + ordered RAW and NCK sprites"),color_attachments:&attachments,
                 depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
             });
             pass.set_pipeline(&self.base.pipeline);
             pass.set_bind_group(0,&base_bind,&[]);
             pass.draw(0..3,0..1);
             // Do not mistake the CPU-expanded fallback layer for native GPU parity.
-            if count!=draws.len() || self.layer.draw(&mut pass,count,[w,h]) != (count,0,0,count) {
-                return Err("native packed world sprite unavailable".into());
+            if count!=draws.len() || self.layer.draw(&mut pass,count,[w,h]) != (count,0,nck,count-nck) {
+                return Err("native mixed world sprite unavailable".into());
             }
         }
         encoder.copy_texture_to_buffer(
@@ -173,6 +221,10 @@ impl WorldProbe {
                 let v=u32::from(u16::from_le_bytes([v[0],v[1]]));
                 v>=d.low && v<=d.high
             }).count() as u32;
+        }
+        for d in draws.iter().filter(|d|d.format==1) {
+            let start=d.offset as usize;
+            result.transparent+=sprites[start..start+d.length as usize].chunks_exact(4).filter(|v|v[3]==0).count() as u32;
         }
         Ok(result)
     }
@@ -248,6 +300,26 @@ mod tests {
         let r=probe.compare_batch(&device,&queue,&base,&final_frame,&reverse,
             &[ProbeDraw {offset:0,..b},ProbeDraw {offset:4,..a}],4,2).unwrap();
         assert_eq!(r.mismatches,1);
+        // A transparent NCK hole must preserve the previous RAW write;
+        // opaque black shadow overwrites the other RAW pixel. Reverse order
+        // and ensure the black shadow is no longer present.
+        let raw=MixedProbeDraw::from(a);
+        let nck=MixedProbeDraw {offset:4,length:8,width:2,height:1,x:0,y:1,format:1,shadow_writes:1,..Default::default()};
+        let rgba=[0,0,0,0,0,0,0,255];
+        let mixed=[first.as_slice(),rgba.as_slice()].concat();
+        let mut final_mixed=base.clone();
+        final_mixed[8..10].copy_from_slice(&red);
+        final_mixed[10..12].copy_from_slice(&[0,0]);
+        let r=probe.compare_mixed(&device,&queue,&base,&final_mixed,&mixed,&[raw,nck],4,2).unwrap();
+        assert_eq!((r.mismatches,r.cpu_changed,r.transparent),(0,2,1));
+        let reverse_mixed=[rgba.as_slice(),first.as_slice()].concat();
+        let r=probe.compare_mixed(&device,&queue,&base,&final_mixed,&reverse_mixed,
+            &[MixedProbeDraw {offset:0,..nck},MixedProbeDraw {offset:8,..raw}],4,2).unwrap();
+        assert_eq!(r.mismatches,1);
+        assert_eq!(std::mem::size_of::<MixedProbeDraw>(),48);
+        let mut invalid=mixed.clone();invalid[7]=128;
+        assert!(probe.compare_mixed(&device,&queue,&base,&final_mixed,&invalid,&[raw,nck],4,2).is_err());
+        eprintln!("Mixed RAW/NCK native GPU parity, transparent hole and opaque black shadow passed ({:?})",adapter.get_info().backend);
         eprintln!("Ordered native world batch parity and reversed-order negative control passed ({:?})",adapter.get_info().backend);
         eprintln!("World intermediate GPU parity and negative control passed ({:?})",adapter.get_info().backend);
     }

@@ -429,7 +429,7 @@ jobs:
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing ordered world capture symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms ordered world sprite capture integration.' 
-          if ($map -notmatch 'ProbeWorldBatchRgb565') { throw 'Missing C++ ordered world GPU probe bridge.' }
+          if ($map -notmatch 'ProbeWorldMixedRgb565' -or $map -notmatch 't5c_nck_mask_rgba') { throw 'Missing mixed world GPU probe bridge or Rust NCK mask.' }
           Write-Host 'T4C.exe linker map confirms the live world GPU probe bridge.'
 
 
@@ -514,7 +514,7 @@ jobs:
           $dumpbin = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC/*/bin/Hostx64/x86/dumpbin.exe') | Select-Object -First 1 -ExpandProperty FullName
           if (!$dumpbin) { throw 'dumpbin.exe not found.' }
           $exports = & $dumpbin /nologo /exports $dll | Out-String
-          if ($LASTEXITCODE -or $exports -notmatch '\bt5c_wgpu_world_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_batch_probe\b') { throw 'Missing world GPU probe DLL export.' }
+          if ($LASTEXITCODE -or $exports -notmatch '\bt5c_wgpu_world_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_batch_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_mixed_probe\b') { throw 'Missing world GPU probe DLL export.' }
 
           New-Item -ItemType Directory -Path 'wgpu-package' | Out-Null
           Copy-Item -LiteralPath $dll,$lock -Destination 'wgpu-package'

@@ -1664,7 +1664,7 @@ HRESULT CV2Sprite::DrawNCKNormalSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
       {lpDXDirectDraw->bRDown, lpDXDirectDraw->bGDown, lpDXDirectDraw->bBDown},
       {lpDXDirectDraw->bRUp, lpDXDirectDraw->bGUp, lpDXDirectDraw->bBUp}
    };
-   return t5c::render::DrawLockedNckRgb16(lpDirectDrawSurface,
+   return t5c::world_capture::FrameScope::NckDraw(lpDirectDrawSurface,
       m_lpV2SpriteInfo->Data.lpbChunck, m_lpV2SpriteInfo->Header.dwDataUnpack,
       m_pRefDataPal, params);
 }
@@ -1972,7 +1972,7 @@ HRESULT CV2Sprite::DrawNCKMirrorSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
       {lpDXDirectDraw->bRDown, lpDXDirectDraw->bGDown, lpDXDirectDraw->bBDown},
       {lpDXDirectDraw->bRUp, lpDXDirectDraw->bGUp, lpDXDirectDraw->bBUp}
    };
-   return t5c::render::DrawLockedNckRgb16(lpDirectDrawSurface,
+   return t5c::world_capture::FrameScope::NckDraw(lpDirectDrawSurface,
       m_lpV2SpriteInfo->Data.lpbChunck, m_lpV2SpriteInfo->Header.dwDataUnpack,
       m_pRefDataPal, params);
 }

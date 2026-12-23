@@ -31,6 +31,8 @@ class WgpuBridge {
         size_t,unsigned,unsigned,unsigned,unsigned,unsigned,void*);
     typedef int (__cdecl *WorldBatchProbeFn)(void*,const unsigned char*,const unsigned char*,size_t,
         const unsigned char*,size_t,const t5c::render::WorldProbeDraw*,unsigned,unsigned,unsigned,t5c::render::WorldProbeResult*);
+    typedef int (__cdecl *WorldMixedProbeFn)(void*,const unsigned char*,const unsigned char*,size_t,
+        const unsigned char*,size_t,const t5c::render::WorldMixedProbeDraw*,unsigned,unsigned,unsigned,t5c::render::WorldProbeResult*);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -54,6 +56,7 @@ class WgpuBridge {
     DestroyFn destroy_;
     WorldProbeFn worldProbe_;
     WorldBatchProbeFn worldBatchProbe_;
+    WorldMixedProbeFn worldMixedProbe_=nullptr;
     bool worldProbeFailed_;
     HWND hwnd_;
     bool borderless_;
@@ -86,6 +89,7 @@ class WgpuBridge {
         queueRgba_ = reinterpret_cast<QueueRgbaFn>(GetProcAddress(dll_, "t5c_wgpu_queue_rgba_sprite"));
         worldProbe_ = reinterpret_cast<WorldProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_probe"));
         worldBatchProbe_ = reinterpret_cast<WorldBatchProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_batch_probe"));
+        worldMixedProbe_ = reinterpret_cast<WorldMixedProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_mixed_probe"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -342,6 +346,20 @@ public:
         if (!worldBatchProbe_(presenter_,before,after,frameLen,pixels,pixelLen,draws,count,w,h,&result)) {
             worldProbeFailed_=true;
             Log("world batch probe disabled after failure; normal presenter remains active");
+            return false;
+        }
+        return true;
+    }
+
+    bool ProbeWorldMixed(const unsigned char* before,const unsigned char* after,size_t frameLen,
+                    const unsigned char* pixels,size_t pixelLen,const t5c::render::WorldMixedProbeDraw* draws,
+                    unsigned count,unsigned w,unsigned h,t5c::render::WorldProbeResult& result) {
+        if (!InterlockedCompareExchange(&active_,0,0)) return false;
+        Guard guard(lock_);
+        if (!presenter_ || !worldMixedProbe_ || worldProbeFailed_) return false;
+        if (!worldMixedProbe_(presenter_,before,after,frameLen,pixels,pixelLen,draws,count,w,h,&result)) {
+            worldProbeFailed_=true;
+            Log("world mixed probe disabled after failure; normal presenter remains active");
             return false;
         }
         return true;

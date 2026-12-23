@@ -10,7 +10,7 @@ namespace render {
 // The native surface owns the memory. All packed-run parsing,
 // palette mapping, normal/mirror drawing, shadow and outline pixels are Rust.
 inline HRESULT DrawLockedNckRgb16(LPDIRECTDRAWSURFACE surface,
-    const BYTE* data, size_t dataLen, const BYTE* palette, const NckDrawParams& params) {
+    const BYTE* data, size_t dataLen, const BYTE* palette, const NckDrawParams& params, NckSurfaceLayout* layout=nullptr) {
     if (!surface || !data || !dataLen || !palette) return E_INVALIDARG;
     SpriteSurfaceLock lock(surface);
     HRESULT hr = E_FAIL;
@@ -30,6 +30,7 @@ inline HRESULT DrawLockedNckRgb16(LPDIRECTDRAWSURFACE surface,
         ? ((desc.ddpfPixelFormat.dwFlags & DDPF_RGB) && desc.ddpfPixelFormat.dwRGBBitCount == 16)
         : IsLegacy16BitSpriteSurface(surface);
     if (rgb16 && SpriteRegion(desc, 0, 0, desc.dwWidth, desc.dwHeight, dest, span)) {
+        if (layout) *layout={desc.dwWidth,desc.dwHeight,static_cast<uint32_t>(desc.lPitch),static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dest)&3)};
         drawn = t5c_nck_draw_rgb16(data, dataLen, palette, 256 * 3, dest, span,
             desc.dwWidth, desc.dwHeight, desc.lPitch, &params);
     }

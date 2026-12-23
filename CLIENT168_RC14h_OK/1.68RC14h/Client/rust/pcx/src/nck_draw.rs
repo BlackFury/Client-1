@@ -34,32 +34,36 @@ struct Target<'a> {
     wrote: bool,
 }
 
-impl Target<'_> {
+trait PixelTarget {
+    fn width(&self) -> usize;
+    fn height(&self) -> usize;
+    fn valid(&self) -> bool;
+    fn wrote(&self) -> bool;
+    fn put(&mut self, x: i64, y: usize, color: [u8; 2]);
+    fn aligned4(&self, x: i64, y: usize) -> bool;
+    fn shadow(&mut self, x: i64, y: usize) { self.put(x,y,[0,0]); }
+    fn visible_indices(&self, first: i64, len: i64, mirror: bool) -> (i64, i64) {
+        let w = self.width() as i64;
+        if mirror { ((first-w+1).max(0), (first+1).min(len)) }
+        else { ((-first).max(0), (w-first).min(len)) }
+    }
+}
+
+impl PixelTarget for Target<'_> {
+    fn width(&self)->usize { self.width }
+    fn height(&self)->usize { self.height }
+    fn valid(&self)->bool { image_len(self.width,self.height,self.pitch,2).map_or(false, |n|self.bytes.len()>=n) }
+    fn wrote(&self)->bool { self.wrote }
     fn put(&mut self, x: i64, y: usize, color: [u8; 2]) {
-        if x < 0 || x >= self.width as i64 || y >= self.height {
-            return;
-        }
+        if x < 0 || x >= self.width as i64 || y >= self.height { return; }
         let offset = y * self.pitch + x as usize * 2;
         self.bytes[offset].write(color[0]);
         self.bytes[offset + 1].write(color[1]);
         self.wrote = true;
     }
-
-    // Equivalent to the legacy check of the destination pointer modulo four.
-    // Include the row pitch and base address; even a 2-byte aligned sub-surface
-    // need not start at an address divisible by four.
     fn aligned4(&self, x: i64, y: usize) -> bool {
         ((self.bytes.as_ptr() as usize & 3) + (y * self.pitch & 3)
             + x.rem_euclid(2) as usize * 2) & 3 == 0
-    }
-
-    fn visible_indices(&self, first: i64, len: i64, mirror: bool) -> (i64, i64) {
-        let w = self.width as i64;
-        if mirror {
-            ((first - w + 1).max(0), (first + 1).min(len))
-        } else {
-            ((-first).max(0), (w - first).min(len))
-        }
     }
 }
 
@@ -72,7 +76,7 @@ fn color(palette: &[u8], index: u8, params: &NckDrawParams) -> [u8; 2] {
 }
 
 fn draw_run(
-    target: &mut Target<'_>,
+    target: &mut impl PixelTarget,
     y: usize,
     x: u16,
     run: Run<'_>,
@@ -132,7 +136,7 @@ fn draw_run(
             // Intersect physical bounds *after* computing the historical phase.
             let i = lo + ((phase - lo).rem_euclid(2));
             for i in (i..hi).step_by(2) {
-                target.put(first + i, y, [0, 0]);
+                target.shadow(first + i, y);
             }
         }
     }
@@ -141,14 +145,14 @@ fn draw_run(
 fn draw(
     mut data: &[u8],
     palette: &[u8],
-    target: &mut Target<'_>,
+    target: &mut impl PixelTarget,
     p: &NckDrawParams,
 ) -> Option<bool> {
     if palette.len() != PALETTE_SIZE || p.sprite_height == 0 || p.clip_start < 0
         || p.flags & !(MIRROR | OUTLINE | INVISIBLE | OVERLAP) != 0
         || p.down.iter().chain(p.up.iter()).any(|&v| v >= 32)
-        || target.width > i32::MAX as usize || target.height > i32::MAX as usize
-        || target.bytes.len() < image_len(target.width, target.height, target.pitch, 2)?
+        || target.width() > i32::MAX as usize || target.height() > i32::MAX as usize
+        || !target.valid()
     {
         return None;
     }
@@ -160,9 +164,9 @@ fn draw(
         let y = i64::from(p.anchor_y) + row;
         // The legacy loop stops at the bottom clip without reading more runs.
         if row >= i64::from(p.sprite_height) || y >= i64::from(p.clip_bottom)
-            || y >= target.height as i64
+            || y >= target.height() as i64
         {
-            return Some(target.wrote);
+            return Some(target.wrote());
         }
         let (x, run, next, tail) = read_chunk(data)?;
         if y >= 0 && y >= i64::from(p.clip_top) {
@@ -170,7 +174,7 @@ fn draw(
         }
         data = tail;
         match next {
-            0 => return Some(target.wrote),
+            0 => return Some(target.wrote()),
             1 => {}
             2 => row += 1,
             _ => return None,
@@ -210,6 +214,82 @@ pub unsafe extern "C" fn t5c_nck_draw_rgb16(
         Some(false) => 1,
         None => 0,
     }
+}
+
+// A second independent destination: replay the same packed runs into an
+// explicit coverage mask, never read the live surface or its CPU result.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NckSurfaceLayout { pub width:u32,pub height:u32,pub pitch:u32,pub base_mod4:u32 }
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct NckGpuSprite { pub x:u32,pub y:u32,pub width:u32,pub height:u32,pub shadow_writes:u32 }
+
+struct MaskTarget<'a> {
+    layout:NckSurfaceLayout, min_x:u32,min_y:u32,max_x:u32,max_y:u32,
+    wrote:bool,shadow_writes:u32, region:Option<(NckGpuSprite,&'a mut [u8])>, escaped:bool,
+}
+impl PixelTarget for MaskTarget<'_> {
+    fn width(&self)->usize {self.layout.width as usize}
+    fn height(&self)->usize {self.layout.height as usize}
+    fn valid(&self)->bool {true}
+    fn wrote(&self)->bool {self.wrote}
+    fn aligned4(&self,x:i64,y:usize)->bool {
+        (self.layout.base_mod4 as usize+(y*self.layout.pitch as usize&3)+x.rem_euclid(2) as usize*2)&3==0
+    }
+    fn put(&mut self,x:i64,y:usize,color:[u8;2]) {
+        if x<0 || x>=self.layout.width as i64 || y>=self.height() {return;}
+        let (x,y)=(x as u32,y as u32);
+        self.wrote=true;
+        self.min_x=self.min_x.min(x); self.min_y=self.min_y.min(y);
+        self.max_x=self.max_x.max(x); self.max_y=self.max_y.max(y);
+        if let Some((r,bytes))=self.region.as_mut() {
+            if x<r.x || y<r.y || x>=r.x+r.width || y>=r.y+r.height {self.escaped=true;return;}
+            let i=(((y-r.y)*r.width+x-r.x)*4) as usize;
+            let v=u32::from(u16::from_le_bytes(color));
+            bytes[i..i+4].copy_from_slice(&[
+                (((v>>11)*255+15)/31) as u8,
+                ((((v>>5)&63)*255+31)/63) as u8,
+                (((v&31)*255+15)/31) as u8,255]);
+        }
+    }
+    fn shadow(&mut self,x:i64,y:usize) {self.shadow_writes+=1;self.put(x,y,[0,0]);}
+}
+impl<'a> MaskTarget<'a> {
+    fn new(layout:NckSurfaceLayout,region:Option<(NckGpuSprite,&'a mut [u8])>)->Self {
+        Self {layout,min_x:u32::MAX,min_y:u32::MAX,max_x:0,max_y:0,wrote:false,shadow_writes:0,region,escaped:false}
+    }
+}
+/// Generate a tight RGBA8 mask for RGB565 parity. Two bounded passes preserve
+/// clipping, opaque black shadows and outline writes outside the nominal sprite.
+/// 2 = nonempty mask, 1 = no writes, 0 = rejected (ignore output).
+/// Safety: pointers must be valid, disjoint and aligned for their stated sizes.
+#[no_mangle]
+pub unsafe extern "C" fn t5c_nck_mask_rgba(data:*const u8,data_len:usize,palette:*const u8,palette_len:usize,
+    layout:*const NckSurfaceLayout,params:*const NckDrawParams,output:*mut u8,output_len:usize,meta:*mut NckGpuSprite)->i32 {
+    if data.is_null() || palette.is_null() || output.is_null() || layout.is_null() || params.is_null() || meta.is_null()
+        || layout as usize%std::mem::align_of::<NckSurfaceLayout>()!=0
+        || params as usize%std::mem::align_of::<NckDrawParams>()!=0
+        || meta as usize%std::mem::align_of::<NckGpuSprite>()!=0
+        || data_len==0 || data_len>1024*1024 || palette_len!=PALETTE_SIZE || output_len>512*512*4 {return 0;}
+    let l=unsafe {*layout};let p=unsafe {&*params};
+    unsafe {*meta=NckGpuSprite::default()};
+    if l.width==0 || l.height==0 || l.width>8192 || l.height>8192 || l.pitch<l.width*2 || l.pitch>32768
+        || l.base_mod4>3 || p.sprite_height>512 || p.down!=[3,2,3] || p.up!=[11,5,0] {return 0;}
+    let data=unsafe {slice::from_raw_parts(data,data_len)};
+    let palette=unsafe {slice::from_raw_parts(palette,palette_len)};
+    let mut bounds=MaskTarget::new(l,None);
+    match draw(data,palette,&mut bounds,p) {None=>return 0,Some(false)=>return 1,Some(true)=>{}}
+    let r=NckGpuSprite {x:bounds.min_x,y:bounds.min_y,width:bounds.max_x-bounds.min_x+1,
+        height:bounds.max_y-bounds.min_y+1,shadow_writes:bounds.shadow_writes};
+    if r.width>512 || r.height>512 {return 0;}
+    let n=(r.width*r.height*4) as usize;
+    if n>output_len {return 0;}
+    let bytes=unsafe {slice::from_raw_parts_mut(output,n)};
+    bytes.fill(0);
+    let mut mask=MaskTarget::new(l,Some((r,bytes)));
+    if draw(data,palette,&mut mask,p)!=Some(true) || mask.escaped || mask.shadow_writes!=r.shadow_writes {return 0;}
+    unsafe {*meta=r};2
 }
 
 #[cfg(test)]
@@ -374,4 +454,33 @@ mod tests {
         assert_eq!(abi(&data,&pal,&mut dst[..12],4,2,10,&p),0);
         assert_eq!(dst,[0x5a;20]);
     }
+    #[test]
+    fn rgba_mask_matches_cpu_runs_and_preserves_transparent_holes() {
+        let data=[0,0,0,2,0,0,20,1, 2,0,0,3,1,1, 6,0,0,2,0,40,50,2,
+                  1,0,1,2,0,60,70,80,90,100,110,1, 7,0,0,1,1,0];
+        let mut pal=palette();pal[..3].fill(0);
+        let mut mask=vec![0;512*512*4];
+        assert_eq!(std::mem::size_of::<NckSurfaceLayout>(),16);
+        assert_eq!(std::mem::size_of::<NckGpuSprite>(),20);
+        for pitch in [20,22] { for offset in [0,2] { for flags in 0..16 {
+            for x in [-2,1,8,10] { for start in [0,2] {
+                let mut p=params();p.flags=flags;p.anchor_x=x;p.clip_start=start;
+                let mut actual=vec![0x5a;pitch*3+4];let mut expected=actual.clone();
+                let l=NckSurfaceLayout {width:9,height:3,pitch:pitch as u32,base_mod4:(actual[offset..].as_ptr() as usize&3) as u32};
+                let mut r=NckGpuSprite::default();
+                let cpu=abi(&data,&pal,&mut actual[offset..],9,3,pitch,&p);
+                let gpu=unsafe {t5c_nck_mask_rgba(data.as_ptr(),data.len(),pal.as_ptr(),pal.len(),&l,&p,mask.as_mut_ptr(),mask.len(),&mut r)};
+                assert_eq!(cpu,gpu);
+                for yy in 0..r.height {for xx in 0..r.width {
+                    let i=((yy*r.width+xx)*4) as usize;
+                    if mask[i+3]==0 {continue;} assert_eq!(mask[i+3],255);
+                    let v=((u16::from(mask[i])>>3)<<11)|((u16::from(mask[i+1])>>2)<<5)|(u16::from(mask[i+2])>>3);
+                    let j=offset+(r.y+yy) as usize*pitch+(r.x+xx) as usize*2;
+                    expected[j..j+2].copy_from_slice(&v.to_le_bytes());
+                }}
+                assert_eq!(actual,expected,"flags={flags} x={x} clip={start} pitch={pitch} offset={offset}");
+            }}
+        }}}
+    }
+
 }

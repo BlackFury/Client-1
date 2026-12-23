@@ -487,6 +487,40 @@ mod windows_presenter {
         })))
     }
 
+    // Additive mixed world ABI. No mutation of live presentation state.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_world_mixed_probe(
+        handle:*mut c_void,before:*const u8,after:*const u8,frame_len:usize,
+        pixels:*const u8,pixel_len:usize,draws:*const super::world_probe::MixedProbeDraw,count:u32,
+        w:u32,h:u32,out:*mut super::world_probe::ProbeResult,
+    ) -> i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            use super::world_probe::{self, ProbeResult, MixedProbeDraw};
+            if handle.is_null() || before.is_null() || after.is_null() || pixels.is_null() ||
+                draws.is_null() || (draws as usize)%std::mem::align_of::<MixedProbeDraw>()!=0 ||
+                out.is_null() || (out as usize)%std::mem::align_of::<ProbeResult>()!=0 ||
+                count==0 || count as usize>world_probe::MAX_DRAWS ||
+                pixel_len==0 || pixel_len>world_probe::MAX_MIXED_BYTES ||
+                world_probe::frame_bytes(w,h)!=Some(frame_len) {
+                return Err("invalid mixed world probe ABI arguments".into());
+            }
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            if p.failed.load(Ordering::Acquire) || p.native_pipeline.is_none() {
+                return Err("mixed world probe requires working native RGB565 device".into());
+            }
+            if p.world_probe.is_none() {
+                p.world_probe=Some(world_probe::WorldProbe::new(&p.device)?);
+            }
+            let result=p.world_probe.as_mut().ok_or("missing mixed world probe")?.compare_mixed(
+                &p.device,&p.queue,unsafe {std::slice::from_raw_parts(before,frame_len)},
+                unsafe {std::slice::from_raw_parts(after,frame_len)},
+                unsafe {std::slice::from_raw_parts(pixels,pixel_len)},
+                unsafe {std::slice::from_raw_parts(draws,count as usize)},w,h)?;
+            unsafe {out.write(result)};
+            Ok(())
+        })))
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_present(handle: *mut c_void, w: u32, h: u32) -> i32 {
         ffi_result(catch_unwind(AssertUnwindSafe(|| {

@@ -547,3 +547,31 @@ elapsed_ms. A singleton pass is not proof of multi-sprite parity; seek
 sprites>=2, ideally overlaps>=1, and mismatches=0. The shader test also
 compares overlapping draws and verifies that reversing their order produces
 a detectable mismatch. The same opt-in environment and launcher apply.
+
+### Mixed RAW + NCK pre-light GPU diagnostic
+
+The validated ordered RAW probe now includes the real normal and mirrored
+NCK call sites. The authoritative CPU draw still executes exactly once.
+Rust replays the original packed runs and palette into a tight RGBA8 mask,
+without reading CPU-result pixels. The two-pass run walker preserves
+historical clipping, outlines (including writes beyond the nominal sprite),
+invisible/overlap flags and shadow phase from the actual destination pitch
+and base address. Alpha 0 means no write; opaque black is a real write.
+Palette colors are expanded from the historical RGB565 values for exact
+comparison, not a claim of higher color precision.
+
+Up to 16 candidates per sample (at most eight RAW, reserving room for NCK),
+eight commands per batch. Prefer a batch containing NCK, then longer batches
+and overlaps. Continue to require exact full-frame continuity, with barriers
+for unobserved writes. The mixed GPU path accepts native packed RGB565 and
+RGBA8 coverage masks in order, compares the full pre-light frame, and rejects
+GPU fallback or invalid formats. Existing single/RAW batch ABI exports remain
+available. No production renderer, server or gameplay change.
+
+Set T5C_WORLD_CAPTURE=1 with the usual wgpu launcher to enable sampling.
+world-gpu-probe reports raw, nck, nck_normal, nck_mirror, nck_shadow_writes,
+overlap count and full-frame parity. world-nck-probe separately reports
+attempts, decoded masks, no-ops, and rejected candidates. A RAW-only pass
+does not validate NCK. Walk near NPCs/players and change facing, ideally get a
+mixed overlapping batch with both formats and zero mismatches. Diagnostic
+readback/copies may cause short pauses. Unsupported operations remain CPU.
