@@ -292,6 +292,98 @@ pub unsafe extern "C" fn t5c_nck_mask_rgba(data:*const u8,data_len:usize,palette
     unsafe {*meta=r};2
 }
 
+
+// Normal/mirror capture: one run traversal writes the legacy CPU reference
+// and its GPU mask together. The mask is initially bounded by clipping, then
+// compacted in place to the exact written rectangle. CPU-only shadows are
+// preserved; callers may simply discard a mask containing them.
+struct FusedTarget<'a,'b> {
+    cpu: Target<'a>,
+    mask: MaskTarget<'b>,
+}
+impl PixelTarget for FusedTarget<'_,'_> {
+    fn width(&self)->usize {self.cpu.width()}
+    fn height(&self)->usize {self.cpu.height()}
+    fn valid(&self)->bool {self.cpu.valid()}
+    fn wrote(&self)->bool {self.cpu.wrote()}
+    fn aligned4(&self,x:i64,y:usize)->bool {self.cpu.aligned4(x,y)}
+    fn put(&mut self,x:i64,y:usize,color:[u8;2]) {
+        self.cpu.put(x,y,color);
+        self.mask.put(x,y,color);
+    }
+    fn shadow(&mut self,x:i64,y:usize) {
+        self.cpu.shadow(x,y);
+        self.mask.shadow(x,y);
+    }
+}
+
+fn clipped_mask_rect(p:&NckDrawParams,width:usize,height:usize)->Option<NckGpuSprite> {
+    if p.flags & !MIRROR != 0 || p.sprite_height==0 || p.sprite_height>512 ||
+        p.clip_start<0 || p.clip_end<=p.clip_start || p.clip_bottom<=p.clip_top ||
+        p.down!=[3,2,3] || p.up!=[11,5,0] {return None;}
+    let span=i64::from(p.clip_end)-i64::from(p.clip_start);
+    let anchor=i64::from(p.anchor_x);
+    let (left,right)=if p.flags&MIRROR!=0 {(anchor-span,anchor)} else {(anchor,anchor+span)};
+    let x=left.max(0);let r=right.min(width as i64);
+    let y=i64::from(p.anchor_y).max(i64::from(p.clip_top)).max(0);
+    let b=(i64::from(p.anchor_y)+i64::from(p.sprite_height)).min(i64::from(p.clip_bottom)).min(height as i64);
+    if r<=x || b<=y || r-x>512 || b-y>512 {return None;}
+    Some(NckGpuSprite{x:x as u32,y:y as u32,width:(r-x) as u32,height:(b-y) as u32,shadow_writes:0})
+}
+
+/// 2 = drew pixels, 1 = valid no-op, 0 = malformed stream (possibly partial
+/// CPU writes), -1 = unsupported capture (no CPU writes, caller draws normally).
+/// On a successful CPU draw, a zero-size meta means capture is unavailable.
+/// Safety: all ranges must be valid, disjoint, and aligned for typed pointers;
+/// destination may be uninitialized, only the visible CPU pixels are written.
+#[no_mangle]
+pub unsafe extern "C" fn t5c_nck_draw_capture_rgb16(
+    data:*const u8,data_len:usize,palette:*const u8,palette_len:usize,
+    dest:*mut u8,dest_len:usize,width:usize,height:usize,pitch:usize,
+    params:*const NckDrawParams,output:*mut u8,output_len:usize,meta:*mut NckGpuSprite)->i32 {
+    if data.is_null() || palette.is_null() || dest.is_null() || params.is_null() ||
+        output.is_null() || meta.is_null() ||
+        params as usize%std::mem::align_of::<NckDrawParams>()!=0 ||
+        meta as usize%std::mem::align_of::<NckGpuSprite>()!=0 {return -1;}
+    unsafe {*meta=NckGpuSprite::default()};
+    if data_len==0 || data_len>1024*1024 || dest_len>isize::MAX as usize ||
+        palette_len!=PALETTE_SIZE || width==0 || height==0 || width>8192 || height>8192 ||
+        pitch<width*2 || pitch>32768 || output_len>512*512*4 ||
+        image_len(width,height,pitch,2).map_or(true,|n|n>dest_len) {return -1;}
+    let p=unsafe {&*params};
+    let rect=match clipped_mask_rect(p,width,height) {Some(r)=>r,None=>return -1};
+    let count=(rect.width*rect.height*4) as usize;
+    if count>output_len {return -1;}
+    let data=unsafe {slice::from_raw_parts(data,data_len)};
+    let palette=unsafe {slice::from_raw_parts(palette,palette_len)};
+    let bytes=unsafe {slice::from_raw_parts_mut(dest.cast::<MaybeUninit<u8>>(),dest_len)};
+    let mask_bytes=unsafe {slice::from_raw_parts_mut(output,count)};
+    mask_bytes.fill(0);
+    let layout=NckSurfaceLayout{width:width as u32,height:height as u32,pitch:pitch as u32,base_mod4:(dest as usize&3) as u32};
+    let mut target=FusedTarget{cpu:Target{bytes,width,height,pitch,wrote:false},
+        mask:MaskTarget::new(layout,Some((rect,mask_bytes)))};
+    match draw(data,palette,&mut target,p) {
+        None=>return 0,
+        Some(false)=>return 1,
+        Some(true)=>{}
+    }
+    let mask=&mut target.mask;
+    // Even if a future clipping change escapes the conservative rectangle,
+    // the historical CPU result is already available. Never publish that mask.
+    if mask.escaped || !mask.wrote {return 2;}
+    let r=NckGpuSprite{x:mask.min_x,y:mask.min_y,width:mask.max_x-mask.min_x+1,
+        height:mask.max_y-mask.min_y+1,shadow_writes:mask.shadow_writes};
+    if let Some((_,bytes))=mask.region.as_mut() {
+        let row=(r.width*4) as usize;
+        for yy in 0..r.height {
+            let from=(((r.y-rect.y+yy)*rect.width+r.x-rect.x)*4) as usize;
+            bytes.copy_within(from..from+row,yy as usize*row);
+        }
+        unsafe {*meta=r};
+    }
+    2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,6 +573,58 @@ mod tests {
                 assert_eq!(actual,expected,"flags={flags} x={x} clip={start} pitch={pitch} offset={offset}");
             }}
         }}}
+    }
+
+
+    #[test]
+    fn fused_nck_matches_old_cpu_and_tight_mask_byte_for_byte() {
+        let data=[0,0,0,2,0,0,20,1, 2,0,0,3,1,1, 6,0,0,2,0,40,50,2,
+                  1,0,1,2,0,60,70,80,90,100,110,1, 7,0,0,1,1,0];
+        let mut pal=palette();pal[..3].fill(0);
+        let mut old_mask=vec![0xcc;512*512*4];
+        let mut new_mask=vec![0xdd;512*512*4];
+        let mut compared=0;
+        for pitch in [20,22] {for offset in [0,2] {for flags in [0,MIRROR] {
+            for x in -2..=11 {for y in -1..=2 {for start in [0,2,5] {for end in [4,8,11] {
+                let mut p=params();p.flags=flags;p.anchor_x=x;p.anchor_y=y;p.clip_start=start;p.clip_end=end;p.clip_bottom=3;
+                let mut old=vec![0x5a;pitch*3+4];let mut new=old.clone();
+                let l=NckSurfaceLayout{width:9,height:3,pitch:pitch as u32,base_mod4:(old[offset..].as_ptr() as usize&3) as u32};
+                assert_eq!(l.base_mod4,(new[offset..].as_ptr() as usize&3) as u32);
+                let mut a=NckGpuSprite::default();let mut b=NckGpuSprite::default();
+                let cpu=abi(&data,&pal,&mut old[offset..],9,3,pitch,&p);
+                let legacy=unsafe {t5c_nck_mask_rgba(data.as_ptr(),data.len(),pal.as_ptr(),pal.len(),&l,&p,old_mask.as_mut_ptr(),old_mask.len(),&mut a)};
+                let fused=unsafe {t5c_nck_draw_capture_rgb16(data.as_ptr(),data.len(),pal.as_ptr(),pal.len(),new[offset..].as_mut_ptr(),new.len()-offset,9,3,pitch,&p,new_mask.as_mut_ptr(),new_mask.len(),&mut b)};
+                if fused==-1 {assert!(new.iter().all(|&v|v==0x5a));continue;}
+                compared+=1;
+                assert_eq!(cpu,fused);
+                assert_eq!(legacy,fused);
+                assert_eq!(old,new,"flags={flags} x={x} y={y} start={start} end={end}");
+                assert_eq!((a.x,a.y,a.width,a.height,a.shadow_writes),(b.x,b.y,b.width,b.height,b.shadow_writes));
+                let n=(a.width*a.height*4) as usize;
+                assert_eq!(&old_mask[..n],&new_mask[..n]);
+            }}}}
+        }}}
+        assert!(compared>500);
+    }
+    #[test]
+    fn fused_rejection_never_draws_and_malformed_stream_matches_cpu() {
+        let data=[0,0,0,2,0,8,20,1, 2,0,0]; // valid first run then truncated
+        let pal=palette();let mut p=params();
+        let mut old=vec![0x5a;40];let mut new=old.clone();
+        let mut output=[0u8;512];let mut meta=NckGpuSprite::default();
+        for flags in [OUTLINE,INVISIBLE,OVERLAP] {
+            p.flags=flags;
+            assert_eq!(unsafe {t5c_nck_draw_capture_rgb16(data.as_ptr(),data.len(),pal.as_ptr(),pal.len(),new.as_mut_ptr(),new.len(),7,2,20,&p,output.as_mut_ptr(),output.len(),&mut meta)},-1);
+            assert_eq!(old,new);
+        }
+        p.flags=0;
+        assert_eq!(unsafe {t5c_nck_draw_capture_rgb16(data.as_ptr(),data.len(),pal.as_ptr(),pal.len(),new.as_mut_ptr(),new.len(),7,2,20,&p,output.as_mut_ptr(),1,&mut meta)},-1);
+        assert_eq!(old,new);
+        let cpu=abi(&data,&pal,&mut old,7,2,20,&p);
+        assert_eq!(cpu,0);
+        assert_eq!(unsafe {t5c_nck_draw_capture_rgb16(data.as_ptr(),data.len(),pal.as_ptr(),pal.len(),new.as_mut_ptr(),new.len(),7,2,20,&p,output.as_mut_ptr(),output.len(),&mut meta)},cpu);
+        assert_eq!(old,new);
+        assert_eq!(meta.width,0);
     }
 
 }

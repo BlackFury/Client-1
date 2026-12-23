@@ -20,7 +20,7 @@ public:
     void Reset(unsigned w=0,unsigned h=0) {
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
-        sealed_=false;decodeUs=rawCopyUs=prepareUs=0;
+        sealed_=false;nckFused=nckFallback=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
     }
     bool BeginAttempt() {
         if (!CanCapture() || normal+mirror>=MaxPerKind || attempts>=MaxAttempts || nckBytes>=MaxNckBytes) return false;
@@ -93,7 +93,8 @@ public:
     std::vector<unsigned char> pixels,owners;
     unsigned attempts=0,normal=0,mirror=0,rawAttempts=0,raw=0,rawKeyed=0,rawBytes=0,nckBytes=0,
         owned=0,nckOwned=0,rawOwned=0,conflicts=0,overlaps=0;
-    unsigned long long decodeUs=0,rawCopyUs=0,prepareUs=0;
+    unsigned nckFused=0,nckFallback=0;
+    unsigned long long decodeUs=0,rawCopyUs=0,prepareUs=0,fusedUs=0,fallbackUs=0;
 private:
     bool CanCapture() const {
         return !sealed_ && width_ && height_ && width_<=MaxSide && height_<=MaxSide &&

@@ -7,10 +7,17 @@
 namespace t5c {
 namespace render {
 
+struct NckFusedCapture {
+    unsigned char* output=nullptr;
+    size_t capacity=0;
+    NckGpuSprite meta={};
+    int status=-1;
+};
+
 // The native surface owns the memory. All packed-run parsing,
 // palette mapping, normal/mirror drawing, shadow and outline pixels are Rust.
 inline HRESULT DrawLockedNckRgb16(LPDIRECTDRAWSURFACE surface,
-    const BYTE* data, size_t dataLen, const BYTE* palette, const NckDrawParams& params, NckSurfaceLayout* layout=nullptr) {
+    const BYTE* data, size_t dataLen, const BYTE* palette, const NckDrawParams& params, NckSurfaceLayout* layout=nullptr, NckFusedCapture* capture=nullptr) {
     if (!surface || !data || !dataLen || !palette) return E_INVALIDARG;
     SpriteSurfaceLock lock(surface);
     HRESULT hr = E_FAIL;
@@ -31,8 +38,16 @@ inline HRESULT DrawLockedNckRgb16(LPDIRECTDRAWSURFACE surface,
         : IsLegacy16BitSpriteSurface(surface);
     if (rgb16 && SpriteRegion(desc, 0, 0, desc.dwWidth, desc.dwHeight, dest, span)) {
         if (layout) *layout={desc.dwWidth,desc.dwHeight,static_cast<uint32_t>(desc.lPitch),static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dest)&3)};
-        drawn = t5c_nck_draw_rgb16(data, dataLen, palette, 256 * 3, dest, span,
-            desc.dwWidth, desc.dwHeight, desc.lPitch, &params);
+        if (capture && capture->output) {
+            capture->status=t5c_nck_draw_capture_rgb16(data,dataLen,palette,256*3,dest,span,
+                desc.dwWidth,desc.dwHeight,desc.lPitch,&params,
+                capture->output,capture->capacity,&capture->meta);
+        }
+        // -1 guarantees the combined path made no writes. Never replay a
+        // successful/no-op or malformed (potentially partially written) draw.
+        if (capture && capture->status>=0) drawn=capture->status;
+        else drawn=t5c_nck_draw_rgb16(data,dataLen,palette,256*3,dest,span,
+            desc.dwWidth,desc.dwHeight,desc.lPitch,&params);
     }
     const HRESULT unlocked = lock.Unlock();
     if (FAILED(unlocked)) return unlocked;

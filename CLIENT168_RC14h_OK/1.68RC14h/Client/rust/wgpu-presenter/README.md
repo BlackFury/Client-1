@@ -734,3 +734,26 @@ and NCK pixels, odd-length padding, both ends of a color-key range,
 opaque/transparent pixels, later CPU overrides, both light modes and
 linear/sRGB output. The portable ownership test checks interleaving,
 bounds, separate quotas and sealing.
+
+### Fused resident NCK capture
+
+Ordinary normal/mirrored resident draws now use one Rust traversal of the
+original run stream for both the CPU reference and the GPU coverage mask,
+instead of a direct CPU draw followed by two independent mask passes.
+The initial mask rectangle is bounded by the physical surface and historical
+clip, then compacted in place to the exact painted rectangle. Transparency,
+opaque black, clipped pixels, original RGB565 conversion and aligned shadow
+writes are preserved; masks with shadows are still excluded from GPU ownership.
+The previous direct draw + independent mask remains a fallback on unsupported
+capture geometry or insufficient scratch capacity. Malformed streams preserve
+the old direct-draw error/partial-write semantics and publish no mask.
+Set T5C_WORLD_GPU_NCK_FUSED=0 before the world launcher to compare with the
+previous capture method; the resident GPU reconstruction remains enabled.
+Logs record the first combined draw and per-frame nck_fused / nck_fallback
+counts and nck_fused_us / nck_fallback_us (full lock, draw and mask staging). The older
+nck_decode_us now measures only separate fallback mask decoding, so it must
+not be compared directly to the combined timing. All CPU reference pixels
+remain available for unported effects, lighting parity and GPU fallback.
+The Rust parity tests compare normal/mirror, clipping, pitch, padding,
+transparency, opaque black, shadow values, malformed streams and capacity
+rejection with the prior direct and mask paths. No server changes.

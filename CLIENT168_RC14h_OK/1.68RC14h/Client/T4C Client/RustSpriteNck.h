@@ -38,4 +38,11 @@ static_assert(sizeof(NckSurfaceLayout)==16 && sizeof(NckGpuSprite)==20,"NCK mask
 extern "C" int __cdecl t5c_nck_mask_rgba(const unsigned char* data,size_t dataLen,
     const unsigned char* palette,size_t paletteLen,const NckSurfaceLayout* layout,const NckDrawParams* params,
     unsigned char* output,size_t outputLen,NckGpuSprite* meta);
+// Single traversal for ordinary resident NCK draws. -1 means rejected before
+// any CPU write; 0/1/2 preserve the direct renderer status. A zero-size meta
+// means no usable mask; the CPU result must still be retained.
+extern "C" int __cdecl t5c_nck_draw_capture_rgb16(const unsigned char* data,size_t dataLen,
+    const unsigned char* palette,size_t paletteLen,unsigned char* dest,size_t destLen,
+    size_t width,size_t height,size_t pitch,const NckDrawParams* params,
+    unsigned char* output,size_t outputLen,NckGpuSprite* meta);
 #endif

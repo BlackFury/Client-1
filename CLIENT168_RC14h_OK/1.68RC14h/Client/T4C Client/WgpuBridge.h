@@ -314,11 +314,11 @@ public:
                         if (nck.owned) ++residentSpritesStaged_;
                         if ((nck.owned && (residentSpritesStaged_==1 || residentSpritesStaged_%150==0)) ||
                             (!nck.owned && t5c::render::ResidentSpritesEnabled() && residentStaged_%150==0)) {
-                            char msg[480]={};
-                            sprintf_s(msg,sizeof(msg),"mixed staged frames=%llu draws=%u raw=%u raw_keyed=%u normal=%u mirror=%u owned_pixels=%u raw_owned=%u nck_owned=%u CPU_overrides=%u overlaps=%u nck_attempts=%u raw_attempts=%u bytes=%u raw_bytes=%u nck_decode_us=%llu raw_copy_us=%llu prepare_us=%llu",
+                            char msg[640]={};
+                            sprintf_s(msg,sizeof(msg),"mixed staged frames=%llu draws=%u raw=%u raw_keyed=%u normal=%u mirror=%u owned_pixels=%u raw_owned=%u nck_owned=%u CPU_overrides=%u overlaps=%u nck_attempts=%u raw_attempts=%u bytes=%u raw_bytes=%u nck_decode_us=%llu raw_copy_us=%llu prepare_us=%llu nck_fused=%u nck_fallback=%u nck_fused_us=%llu nck_fallback_us=%llu",
                                 residentSpritesStaged_,static_cast<unsigned>(nck.draws.size()),nck.raw,nck.rawKeyed,nck.normal,nck.mirror,
                                 nck.owned,nck.rawOwned,nck.nckOwned,nck.conflicts,nck.overlaps,nck.attempts,nck.rawAttempts,
-                                static_cast<unsigned>(nck.pixels.size()),nck.rawBytes,nck.decodeUs,nck.rawCopyUs,nck.prepareUs);
+                                static_cast<unsigned>(nck.pixels.size()),nck.rawBytes,nck.decodeUs,nck.rawCopyUs,nck.prepareUs,nck.nckFused,nck.nckFallback,nck.fusedUs,nck.fallbackUs);
                             Log(msg);
                         }
                     } else {

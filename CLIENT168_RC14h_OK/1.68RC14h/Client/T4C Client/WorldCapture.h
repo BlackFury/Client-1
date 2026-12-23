@@ -189,25 +189,51 @@ public:
             params.spriteHeight<=BatchCapture::MaxSprite && (params.flags&~NckMirror)==0) {
             auto& batch=t5c::render::ResidentFrame().sprites;
             if (batch.BeginAttempt()) {
-                // Capture actual layout from the same CPU drawing call. The reference
-                // path remains live so unported effects still see the expected pixels.
+                // Capture and CPU reference share the same run traversal.
+                // Keep the old independently decoded path available for A/B
+                // tests and for conservative rectangle/capacity rejection.
+                static const bool fusedEnabled=!t5c::render::EnvEquals("T5C_WORLD_GPU_NCK_FUSED","0");
+                static thread_local std::vector<unsigned char> mask;
+                t5c::render::NckFusedCapture capture;
+                if (fusedEnabled) {
+                    try {
+                        mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*4);
+                        capture.output=mask.data();capture.capacity=mask.size();
+                    } catch (...) {} // normal renderer remains available
+                }
                 NckSurfaceLayout layout={};
-                const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout);
-                if (result==DD_OK && layout.width && layout.height) {
-                    static thread_local std::vector<unsigned char> mask;
-                    const auto started=std::chrono::steady_clock::now();
+                const auto started=std::chrono::steady_clock::now();
+                const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout,&capture);
+                if (capture.status>=0) {
+                    if (result==DD_OK) {
+                        ++batch.nckFused;
+                        static thread_local bool reported=false;
+                        if (!reported) {
+                            reported=true;
+                            t5c::render::TraceRenderLaunch("sprite","resident NCK fused CPU reference + GPU mask active; single run traversal");
+                        }
+                        const auto& meta=capture.meta;
+                        if (capture.status==2 && !meta.shadowWrites && meta.width && meta.height)
+                            batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
+                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0);
+                    }
+                    batch.fusedUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now()-started).count());
+                } else if (result==DD_OK && layout.width && layout.height) {
+                    ++batch.nckFallback;
+                    const auto decodedAt=std::chrono::steady_clock::now();
                     try {
                         mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*4);
                         NckGpuSprite meta={};
                         const int decoded=t5c_nck_mask_rgba(data,dataLen,palette,256*3,&layout,&params,
                             mask.data(),mask.size(),&meta);
-                        // Conservative first resident sprite class: normal/mirror,
-                        // no shadow, outline or overlap-dependent drawing.
                         if (decoded==2 && !meta.shadowWrites)
                             batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
                                 meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0);
                     } catch (...) {} // CPU result already exists
                     batch.decodeUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now()-decodedAt).count());
+                    batch.fallbackUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now()-started).count());
                 }
                 return result;
