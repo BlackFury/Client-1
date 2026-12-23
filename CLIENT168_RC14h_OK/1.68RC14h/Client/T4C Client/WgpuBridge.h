@@ -107,7 +107,7 @@ class WgpuBridge {
         worldMixedProbe_ = reinterpret_cast<WorldMixedProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_mixed_probe"));
         worldNckPatch_ = reinterpret_cast<WorldNckPatchFn>(GetProcAddress(dll_, "t5c_wgpu_world_nck_patch_async"));
         residentWorld_ = reinterpret_cast<ResidentWorldFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world"));
-        residentSprites_ = reinterpret_cast<ResidentSpritesFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world_sprites"));
+        residentSprites_ = reinterpret_cast<ResidentSpritesFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world_mixed"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -224,9 +224,9 @@ public:
         residentWorldFailed_=false;residentStaged_=0;residentSpritesStaged_=0;residentSpritesMissingLogged_=false;
         if (t5c::render::ResidentWorldEnabled())
             Log(residentWorld_ ? "resident world lighting ABI available" : "resident world ABI missing; CPU frame fallback");
-        if (t5c::render::ResidentNckEnabled())
-            Log(residentSprites_ ? "resident NCK sprite ownership ABI available" :
-                "resident NCK ABI missing; full CPU fallback for sprite frames");
+        if (t5c::render::ResidentSpritesEnabled())
+            Log(residentSprites_ ? "resident mixed RAW/NCK sprite ownership ABI available" :
+                "resident mixed ABI missing; full CPU fallback for sprite frames");
         Log("initial wgpu drawable size supplied by SDL3");
         hwnd_ = hwnd;
         presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
@@ -299,7 +299,7 @@ public:
                 if (nck.owned && !residentSprites_) {
                     if (!residentSpritesMissingLogged_) {
                         residentSpritesMissingLogged_=true;
-                        Log("resident NCK export missing; full CPU frame preserved");
+                        Log("resident mixed export missing; full CPU frame preserved");
                     }
                 } else {
                     const bool staged=nck.owned ?
@@ -313,11 +313,12 @@ public:
                         if (++residentStaged_==1) Log("resident world lighting staged; no synchronous GPU readback");
                         if (nck.owned) ++residentSpritesStaged_;
                         if ((nck.owned && (residentSpritesStaged_==1 || residentSpritesStaged_%150==0)) ||
-                            (!nck.owned && t5c::render::ResidentNckEnabled() && residentStaged_%150==0)) {
-                            char msg[352]={};
-                            sprintf_s(msg,sizeof(msg),"NCK staged frames=%llu draws=%u normal=%u mirror=%u owned_pixels=%u CPU_overrides=%u overlaps=%u attempts=%u bytes=%u decode_us=%llu prepare_us=%llu",
-                                residentSpritesStaged_,static_cast<unsigned>(nck.draws.size()),nck.normal,nck.mirror,nck.owned,nck.conflicts,
-                                nck.overlaps,nck.attempts,static_cast<unsigned>(nck.pixels.size()),nck.decodeUs,nck.prepareUs);
+                            (!nck.owned && t5c::render::ResidentSpritesEnabled() && residentStaged_%150==0)) {
+                            char msg[480]={};
+                            sprintf_s(msg,sizeof(msg),"mixed staged frames=%llu draws=%u raw=%u raw_keyed=%u normal=%u mirror=%u owned_pixels=%u raw_owned=%u nck_owned=%u CPU_overrides=%u overlaps=%u nck_attempts=%u raw_attempts=%u bytes=%u raw_bytes=%u nck_decode_us=%llu raw_copy_us=%llu prepare_us=%llu",
+                                residentSpritesStaged_,static_cast<unsigned>(nck.draws.size()),nck.raw,nck.rawKeyed,nck.normal,nck.mirror,
+                                nck.owned,nck.rawOwned,nck.nckOwned,nck.conflicts,nck.overlaps,nck.attempts,nck.rawAttempts,
+                                static_cast<unsigned>(nck.pixels.size()),nck.rawBytes,nck.decodeUs,nck.rawCopyUs,nck.prepareUs);
                             Log(msg);
                         }
                     } else {

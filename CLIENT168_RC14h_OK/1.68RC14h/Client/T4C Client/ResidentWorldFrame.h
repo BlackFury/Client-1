@@ -23,6 +23,11 @@ inline bool ResidentNckEnabled() {
     static const bool enabled=ResidentWorldEnabled() && !EnvEquals("T5C_WORLD_GPU_NCK","0");
     return enabled;
 }
+inline bool ResidentRawEnabled() {
+    static const bool enabled=ResidentWorldEnabled() && !EnvEquals("T5C_WORLD_GPU_RAW","0");
+    return enabled;
+}
+inline bool ResidentSpritesEnabled() { return ResidentNckEnabled() || ResidentRawEnabled(); }
 struct ResidentWorldFrame {
     ResidentSpriteBatch sprites;
     std::vector<unsigned char> source, light, reference;
@@ -81,7 +86,7 @@ public:
             }
             f.width=w; f.height=h;
             // Prepare alters only the immutable upload copy, never the CPU surface.
-            if (ResidentNckEnabled()) {
+            if (ResidentSpritesEnabled()) {
                 const auto started=std::chrono::steady_clock::now();
                 f.sprites.Prepare(f.source,w,h);
                 f.sprites.prepareUs=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(

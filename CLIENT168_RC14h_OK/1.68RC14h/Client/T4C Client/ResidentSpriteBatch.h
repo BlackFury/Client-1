@@ -4,77 +4,119 @@
 #include <cstdint>
 #include <vector>
 
-// Portable and independently tested. A sprite mask is RGBA8 from the
-// original NCK runs, not a crop of the already-rendered CPU world.
+// Portable ordered mixed sprite records. RAW data remains RGB565 (two pixels
+// per u32, last word padded when odd); NCK uses original-run RGBA8 masks.
 namespace t5c { namespace render {
 struct ResidentSpriteDraw {
-    std::uint32_t offsetWords,x,y,width,height;
+    std::uint32_t offsetWords,x,y,width,height,format,keyed,low,high;
 };
-static_assert(sizeof(ResidentSpriteDraw)==20,"resident sprite ABI");
+static_assert(sizeof(ResidentSpriteDraw)==36,"resident mixed sprite ABI");
 
 class ResidentSpriteBatch {
 public:
-    enum : unsigned { MaxDraws=16, MaxAttempts=24, MaxSide=2048, MaxSprite=512,
-                      MaxBytes=4*1024*1024, Conflict=255 };
+    enum : unsigned { Nck=0, Raw=1, MaxPerKind=16, MaxDraws=32, MaxAttempts=24,
+                      MaxSide=2048, MaxSprite=512, MaxNckBytes=4*1024*1024,
+                      MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255 };
     void Reset(unsigned w=0,unsigned h=0) {
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();
-        attempts=normal=mirror=owned=conflicts=overlaps=0;sealed_=false;decodeUs=prepareUs=0;
+        attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
+        sealed_=false;decodeUs=rawCopyUs=prepareUs=0;
     }
     bool BeginAttempt() {
-        if (sealed_ || !width_ || !height_ || width_>MaxSide || height_>MaxSide ||
-            draws.size()>=MaxDraws || attempts>=MaxAttempts || pixels.size()>=MaxBytes) return false;
+        if (!CanCapture() || normal+mirror>=MaxPerKind || attempts>=MaxAttempts || nckBytes>=MaxNckBytes) return false;
         ++attempts;return true;
     }
+    bool BeginRawAttempt() {
+        if (!CanCapture() || raw>=MaxPerKind || rawAttempts>=MaxAttempts || rawBytes>=MaxRawBytes) return false;
+        ++rawAttempts;return true;
+    }
     bool Append(const unsigned char* mask,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,bool mirrored) {
-        if (sealed_ || !mask || !w || !h || w>MaxSprite || h>MaxSprite || x>width_ || y>height_ ||
-            w>width_-x || h>height_-y || len!=static_cast<std::size_t>(w)*h*4 ||
-            draws.size()>=MaxDraws || len>MaxBytes-pixels.size()) return false;
-        const auto old=pixels.size();
-        try {
-            pixels.insert(pixels.end(),mask,mask+len);
-            draws.push_back({static_cast<std::uint32_t>(old/4),x,y,w,h});
-        } catch (...) {
-            pixels.resize(old);
-            return false;
-        }
+        if (!ValidRect(mask,x,y,w,h) || normal+mirror>=MaxPerKind ||
+            len!=static_cast<std::size_t>(w)*h*4 || len>MaxNckBytes-nckBytes) return false;
+        if (!AppendBytes(mask,len,len,x,y,w,h,Nck,0,0,0)) return false;
+        nckBytes+=static_cast<unsigned>(len);
         if (mirrored) ++mirror;else ++normal;
+        return true;
+    }
+    bool AppendRaw(const unsigned char* packed,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,
+                   bool keyed,unsigned low,unsigned high) {
+        if (!ValidRect(packed,x,y,w,h) || raw>=MaxPerKind ||
+            len!=static_cast<std::size_t>(w)*h*2 || (keyed && low>high)) return false;
+        const auto padded=(len+3)&~static_cast<std::size_t>(3);
+        if (padded>MaxRawBytes-rawBytes ||
+            !AppendBytes(packed,len,padded,x,y,w,h,Raw,keyed?1u:0u,keyed?low:0u,keyed?high:0u)) return false;
+        rawBytes+=static_cast<unsigned>(padded);++raw;if(keyed) ++rawKeyed;
         return true;
     }
 
     // Work back-to-front to preserve the last selected write. A subsequent
     // unobserved CPU writer may have changed a pixel: leave that pixel intact.
+    // 255 is an explicit CPU conflict (not a sprite ID); the mixed GPU ABI
+    // reads it as base, so no additional full-frame conflict cleanup is needed.
     // Only the copied prelight upload is cleared; the live CPU surface, its
     // lighting reference, and the complete final fallback remain untouched.
     bool Prepare(std::vector<unsigned char>& source,unsigned w,unsigned h) {
-        sealed_=true;owned=conflicts=overlaps=0;owners.clear();
+        sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=0;owners.clear();
         if (draws.empty() || w!=width_ || h!=height_ ||
             source.size()!=static_cast<std::size_t>(w)*h*2) return false;
         try { owners.assign(static_cast<std::size_t>(w)*h,0); }
         catch (...) { return false; }
         for (std::size_t j=draws.size();j>0;--j) {
             const auto& d=draws[j-1];
+            const auto* data=pixels.data()+4*static_cast<std::size_t>(d.offsetWords);
             for (unsigned y=0;y<d.height;++y) for (unsigned x=0;x<d.width;++x) {
-                const auto* p=pixels.data()+4*(static_cast<std::size_t>(d.offsetWords)+y*d.width+x);
-                if (p[3]!=255) continue; // only actual opaque NCK writes
+                const auto i=static_cast<std::size_t>(y)*d.width+x;
+                unsigned expected=0;
+                if (d.format==Raw) {
+                    const auto* p=data+i*2;
+                    expected=p[0]|(static_cast<unsigned>(p[1])<<8);
+                    if (d.keyed && expected>=d.low && expected<=d.high) continue;
+                } else {
+                    const auto* p=data+i*4;
+                    if (p[3]!=255) continue; // opaque NCK writes only
+                    expected=((p[0]>>3)<<11)|((p[1]>>2)<<5)|(p[2]>>3);
+                }
                 const auto at=static_cast<std::size_t>(d.y+y)*w+d.x+x;
                 if (owners[at]) {++overlaps;continue;}
-                const unsigned expected=((p[0]>>3)<<11)|((p[1]>>2)<<5)|(p[2]>>3);
                 const unsigned actual=source[at*2]|(static_cast<unsigned>(source[at*2+1])<<8);
                 if (actual!=expected) {owners[at]=Conflict;++conflicts;continue;}
                 owners[at]=static_cast<unsigned char>(j);
                 source[at*2]=source[at*2+1]=0;
                 ++owned;
+                if(d.format==Raw) ++rawOwned;else ++nckOwned;
             }
         }
-        for (auto& owner:owners) if (owner==Conflict) owner=0;
         if (!owned) {owners.clear();return false;}
         return true;
     }
     std::vector<ResidentSpriteDraw> draws;
     std::vector<unsigned char> pixels,owners;
-    unsigned attempts=0,normal=0,mirror=0,owned=0,conflicts=0,overlaps=0;
-    unsigned long long decodeUs=0,prepareUs=0;
+    unsigned attempts=0,normal=0,mirror=0,rawAttempts=0,raw=0,rawKeyed=0,rawBytes=0,nckBytes=0,
+        owned=0,nckOwned=0,rawOwned=0,conflicts=0,overlaps=0;
+    unsigned long long decodeUs=0,rawCopyUs=0,prepareUs=0;
 private:
+    bool CanCapture() const {
+        return !sealed_ && width_ && height_ && width_<=MaxSide && height_<=MaxSide &&
+            draws.size()<MaxDraws && pixels.size()<MaxBytes;
+    }
+    bool ValidRect(const unsigned char* data,unsigned x,unsigned y,unsigned w,unsigned h) const {
+        return CanCapture() && data && w && h && w<=MaxSprite && h<=MaxSprite &&
+            x<=width_ && y<=height_ && w<=width_-x && h<=height_-y;
+    }
+    bool AppendBytes(const unsigned char* data,std::size_t len,std::size_t padded,
+                     unsigned x,unsigned y,unsigned w,unsigned h,unsigned format,unsigned keyed,unsigned low,unsigned high) {
+        const auto old=pixels.size();
+        if (padded>MaxBytes-old) return false;
+        try {
+            pixels.insert(pixels.end(),data,data+len);
+            pixels.resize(old+padded,0);
+            draws.push_back({static_cast<std::uint32_t>(old/4),x,y,w,h,format,keyed,low,high});
+        } catch (...) {
+            pixels.resize(old);
+            return false;
+        }
+        return true;
+    }
     unsigned width_=0,height_=0;
     bool sealed_=false;
 };

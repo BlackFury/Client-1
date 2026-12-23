@@ -4,33 +4,67 @@ use crate::native_frame;
 
 const LIT_FORMAT:wgpu::TextureFormat=wgpu::TextureFormat::Rgba8Unorm;
 const MAX_SIDE:u32=2048;
-pub const MAX_SPRITES:usize=16;
-pub const MAX_SPRITE_BYTES:usize=4*1024*1024;
+pub const MAX_LEGACY_SPRITES:usize=16;
+pub const MAX_LEGACY_BYTES:usize=4*1024*1024;
+pub const MAX_SPRITES:usize=32;
+pub const MAX_SPRITE_BYTES:usize=5*1024*1024;
+pub const NCK:u32=0;
+pub const RAW:u32=1;
+const CPU_CONFLICT:u8=255;
 #[repr(C)]
 #[derive(Clone,Copy,Debug)]
-pub struct SpriteDraw {pub offset_words:u32,pub x:u32,pub y:u32,pub width:u32,pub height:u32}
+pub struct LegacySpriteDraw {pub offset_words:u32,pub x:u32,pub y:u32,pub width:u32,pub height:u32}
+#[repr(C)]
+#[derive(Clone,Copy,Debug,Default)]
+pub struct SpriteDraw {
+    pub offset_words:u32,pub x:u32,pub y:u32,pub width:u32,pub height:u32,
+    pub format:u32,pub keyed:u32,pub low:u32,pub high:u32,
+}
+impl From<LegacySpriteDraw> for SpriteDraw {
+    fn from(d:LegacySpriteDraw)->Self {
+        Self {offset_words:d.offset_words,x:d.x,y:d.y,width:d.width,height:d.height,..Default::default()}
+    }
+}
+#[derive(Clone,Copy,Default,Debug,PartialEq,Eq)]
+pub struct SpriteStats {
+    pub nck_draws:u32,pub raw_draws:u32,pub nck_pixels:u32,pub raw_pixels:u32,
+}
 #[derive(Clone,Copy)]
 pub struct SpriteInput<'a> {
     pub owners:&'a [u8],pub draws:&'a [SpriteDraw],pub pixels:&'a [u8],pub owned:u32,
 }
 impl SpriteInput<'_> {
-    fn valid(&self,dims:[u32;2])->bool {
+    fn stats(&self,dims:[u32;2])->Option<SpriteStats> {
         if self.draws.is_empty() || self.draws.len()>MAX_SPRITES || self.pixels.is_empty() ||
             self.pixels.len()>MAX_SPRITE_BYTES || self.pixels.len()%4!=0 ||
             self.owners.len()!=dims[0] as usize*dims[1] as usize || self.owned==0 ||
-            self.owned as usize>self.owners.len() {return false;}
-        if self.draws.iter().any(|d| d.width==0 || d.height==0 || d.width>512 || d.height>512 ||
+            self.owned as usize>self.owners.len() {return None;}
+        if self.draws.iter().any(|d| {
+            let count=u64::from(d.width)*u64::from(d.height);
+            let words=if d.format==RAW {(count+1)/2} else {count};
+            d.width==0 || d.height==0 || d.width>512 || d.height>512 ||
             d.x>dims[0] || d.width>dims[0]-d.x || d.y>dims[1] || d.height>dims[1]-d.y ||
-            (d.offset_words as u64+u64::from(d.width)*u64::from(d.height))*4>self.pixels.len() as u64) {
-            return false;
-        }
-        // Validate the ownership index range and the claimed number of holes.
-        let mut count=0u32;
+            d.format>RAW || d.keyed>1 ||
+            (d.format==NCK && (d.keyed!=0 || d.low!=0 || d.high!=0)) ||
+            (d.keyed==0 && (d.low!=0 || d.high!=0)) || (d.keyed!=0 && d.low>d.high) ||
+            (u64::from(d.offset_words)+words)*4>self.pixels.len() as u64
+        }) {return None;}
+        // One pass over ownership: zero and explicit CPU conflicts are never
+        // holes. Count actual visible GPU pixels separately by sprite format.
+        let mut counts=[0u32;MAX_SPRITES+1];
         for &id in self.owners {
-            if id as usize>self.draws.len() {return false;}
-            count+=u32::from(id!=0);
+            if id==0 || id==CPU_CONFLICT {continue;}
+            if id as usize>self.draws.len() {return None;}
+            counts[id as usize]+=1;
         }
-        count==self.owned
+        let mut stats=SpriteStats::default();
+        for (i,d) in self.draws.iter().enumerate() {
+            let count=counts[i+1];
+            if count==0 {continue;}
+            if d.format==RAW {stats.raw_draws+=1;stats.raw_pixels+=count;}
+            else {stats.nck_draws+=1;stats.nck_pixels+=count;}
+        }
+        if stats.raw_pixels+stats.nck_pixels==self.owned {Some(stats)} else {None}
     }
 }
 #[derive(Clone,Copy,Debug)]
@@ -98,19 +132,15 @@ impl ResidentWorld {
             if output.is_srgb() {"fs_srgb"} else {"fs_linear"});
         let params=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident light params"),size:16,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-        let sprite_draws=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident NCK draw records"),
-            size:(MAX_SPRITES*20) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-        let sprite_pixels=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident NCK original-run RGBA masks"),
+        let sprite_draws=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident mixed RAW/NCK draw records"),
+            size:(MAX_SPRITES*36) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let sprite_pixels=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident RAW RGB565 and NCK RGBA masks"),
             size:MAX_SPRITE_BYTES as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("resident world pipeline validation: {e}"));}
         Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,targets:None,compose_bind:None})
     }
-    pub fn stage(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
-        light:&[u8],reference:&[u8],final_texture:&wgpu::Texture)->Result<(),String> {
-        self.stage_with_sprites(device,queue,desc,source,light,reference,final_texture,None)
-    }
     pub fn stage_with_sprites(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
-        light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<(),String> {
+        light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<SpriteStats,String> {
         self.compose_bind=None;
         let (n,l)=desc.lengths().ok_or("invalid resident world dimensions/mode")?;
         let dims=[desc.width,desc.height]; let ld=desc.light_size();
@@ -119,13 +149,16 @@ impl ResidentWorld {
             dims.iter().any(|d|*d>device.limits().max_texture_dimension_2d) {
             return Err("invalid resident world input lengths or frame format".into());
         }
-        if sprites.is_some_and(|s| !s.valid(dims)) {return Err("invalid resident NCK sprite ownership data".into());}
+        let stats=match sprites {
+            Some(s)=>s.stats(dims).ok_or("invalid resident mixed sprite ownership data")?,
+            None=>SpriteStats::default(),
+        };
         let usage=wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING;
         if self.targets.as_ref().map(|t|(t.dims,t.light_dims))!=Some((dims,ld)) {
             let source=texture(device,"world before lighting",dims,native_frame::FORMAT,usage);
             let light=texture(device,"world lightmap",ld,native_frame::FORMAT,usage);
             let reference=texture(device,"world CPU lighting reference",dims,native_frame::FORMAT,usage);
-            let owners=texture(device,"world resident NCK ownership",dims,wgpu::TextureFormat::R8Uint,usage);
+            let owners=texture(device,"world resident mixed ownership",dims,wgpu::TextureFormat::R8Uint,usage);
             let lit=texture(device,"world resident RGBA8",dims,LIT_FORMAT,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING);
             let lit_view=lit.create_view(&Default::default());
             let sv=source.create_view(&Default::default());let lv=light.create_view(&Default::default());
@@ -144,13 +177,13 @@ impl ResidentWorld {
         native_frame::upload(queue,&t.light,light,ld[0],ld[1],ld[0] as usize*2)?;
         native_frame::upload(queue,&t.reference,reference,dims[0],dims[1],dims[0] as usize*2)?;
         let sprite_count=if let Some(s)=sprites {
-            let mut draw_bytes=[0u8;MAX_SPRITES*20];
-            for (record,d) in draw_bytes.chunks_exact_mut(20).zip(s.draws) {
-                for (field,v) in record.chunks_exact_mut(4).zip([d.offset_words,d.x,d.y,d.width,d.height]) {
+            let mut draw_bytes=[0u8;MAX_SPRITES*36];
+            for (record,d) in draw_bytes.chunks_exact_mut(36).zip(s.draws) {
+                for (field,v) in record.chunks_exact_mut(4).zip([d.offset_words,d.x,d.y,d.width,d.height,d.format,d.keyed,d.low,d.high]) {
                     field.copy_from_slice(&v.to_le_bytes());
                 }
             }
-            queue.write_buffer(&self.sprite_draws,0,&draw_bytes[..20*s.draws.len()]);
+            queue.write_buffer(&self.sprite_draws,0,&draw_bytes[..36*s.draws.len()]);
             queue.write_buffer(&self.sprite_pixels,0,s.pixels);
             queue.write_texture(wgpu::ImageCopyTexture {texture:&t.owners,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
                 s.owners,wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(dims[0]),rows_per_image:Some(dims[1])},
@@ -165,7 +198,7 @@ impl ResidentWorld {
             entries:&[wgpu::BindGroupEntry {binding:0,resource:wgpu::BindingResource::TextureView(&t.lit_view)},
                 wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&rv)},
                 wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(&fv)}]}));
-        Ok(())
+        Ok(stats)
     }
     pub fn encode_light(&self,encoder:&mut wgpu::CommandEncoder)->bool {
         let Some(t)=self.targets.as_ref() else {return false;};
@@ -282,12 +315,20 @@ mod tests {
 
     #[test]
     fn resident_nck_ownership_contract() {
-        let d=[SpriteDraw {offset_words:0,x:0,y:0,width:2,height:1}];
+        let d=[SpriteDraw {offset_words:0,x:0,y:0,width:2,height:1,..Default::default()}];
         let valid=SpriteInput {owners:&[1,0,0,0],draws:&d,pixels:&[0;8],owned:1};
-        assert!(valid.valid([2,2]));
-        assert!(!SpriteInput {owners:&[2,0,0,0],..valid}.valid([2,2]));
-        assert!(!SpriteInput {owned:2,..valid}.valid([2,2]));
-        assert!(!SpriteInput {pixels:&[0;4],..valid}.valid([2,2]));
+        assert!(valid.stats([2,2]).is_some());
+        assert!(!SpriteInput {owners:&[2,0,0,0],..valid}.stats([2,2]).is_some());
+        assert!(!SpriteInput {owned:2,..valid}.stats([2,2]).is_some());
+        assert!(!SpriteInput {pixels:&[0;4],..valid}.stats([2,2]).is_some());
+        let d=[SpriteDraw {width:2,height:1,format:RAW,keyed:1,low:30,high:32,..Default::default()}];
+        let raw=SpriteInput {owners:&[1,255,0,0],draws:&d,pixels:&[0;4],owned:1};
+        assert_eq!(raw.stats([2,2]).unwrap(),SpriteStats {raw_draws:1,raw_pixels:1,..Default::default()});
+        assert!(!SpriteInput {owned:2,..raw}.stats([2,2]).is_some()); // conflict not a hole
+        let reversed=[SpriteDraw {low:33,..d[0]}];
+        assert!(!SpriteInput {draws:&reversed,..raw}.stats([2,2]).is_some());
+        let odd=[SpriteDraw {width:3,..d[0]}];
+        assert!(!SpriteInput {draws:&odd,owners:&[1,0,0,0,0,0],..raw}.stats([3,2]).is_some()); // missing odd padding word
     }
 
     #[test]
@@ -300,8 +341,8 @@ mod tests {
         let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("resident NCK test"),
             required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
         let desc=LightDesc {width:4,height:2,mode:0,mask:0,step:0};
-        let draws=[SpriteDraw {offset_words:0,x:0,y:0,width:4,height:1},
-                   SpriteDraw {offset_words:4,x:0,y:0,width:2,height:1}];
+        let draws=[SpriteDraw {offset_words:0,x:0,y:0,width:4,height:1,..Default::default()},
+                   SpriteDraw {offset_words:4,x:0,y:0,width:2,height:1,..Default::default()}];
         let pixels=[255,0,0,255,0,0,0,255,0,0,0,0,0,255,0,255,
                     0,0,255,255,255,255,255,0];
         let owners=[2,1,0,0,0,0,0,0];
@@ -331,4 +372,58 @@ mod tests {
         }
         eprintln!("GPU resident NCK: original masks, CPU holes, ordered ownership, post-light overlay and negative control passed ({:?})",adapter.get_info().backend);
     }
+    #[test]
+    fn headless_resident_mixed_raw_nck_native_packed() {
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("resident mixed GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("resident mixed test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let desc=LightDesc {width:6,height:2,mode:0,mask:0,step:0};
+        // Actual interleaved layout with padded odd-sized RAW sources.
+        let draws=[SpriteDraw {offset_words:0,x:0,y:0,width:5,height:1,format:RAW,keyed:1,low:0x07e0,high:0x07e1},
+            SpriteDraw {offset_words:3,x:1,y:0,width:3,height:1,..Default::default()},
+            SpriteDraw {offset_words:6,x:2,y:0,width:3,height:1,format:RAW,keyed:1,low:31,high:32},
+            SpriteDraw {offset_words:8,x:3,y:1,width:3,height:1,format:RAW,keyed:1,low:0xf0,high:0xf1}];
+        let mut pixels=words(&[0xf800,0x07e0,31,0,0x1234,0]); // 12 B including padding
+        pixels.extend_from_slice(&[255,255,255,255,0,0,0,255,0,0,0,0]); // NCK (12 B)
+        pixels.extend_from_slice(&words(&[31,0x7bef,0xffff,0])); // RAW (8 B)
+        pixels.extend_from_slice(&words(&[0xf0,0xf1,0xf81f,0])); // RAW (8 B, last pixel uses odd word)
+        let owners=[1,2,2,3,255,0, 0,0,0,0,0,4];
+        let masked=[0,0,0,0,0x4321,0x1234, 0x7bef,0x1111,0x2222,0x3333,0x4444,0];
+        let unmasked=[0xf800,0xffff,0,0x7bef,0x4321,0x1234, 0x7bef,0x1111,0x2222,0x3333,0x4444,0xf81f];
+        let map=[0x7fff,0x4c0f,0x7fff];
+        let expected:Vec<u16>=unmasked.iter().enumerate().map(|(i,p)|cpu_light(*p,map[(i%6)/2])).collect();
+        let mut final_pixels=expected.clone();final_pixels[6]=0xffff;
+        let sprites=SpriteInput {owners:&owners,draws:&draws,pixels:&pixels,owned:5};
+        assert_eq!(sprites.stats([6,2]).unwrap(),SpriteStats {nck_draws:1,raw_draws:3,nck_pixels:2,raw_pixels:3});
+        for format in [wgpu::TextureFormat::Rgba8Unorm,wgpu::TextureFormat::Rgba8UnormSrgb] {
+            let mut r=ResidentWorld::new(&device,format).unwrap();
+            let out=render_sprites(&device,&queue,&mut r,desc,&words(&masked),&words(&map),&words(&expected),
+                &words(&final_pixels),format,Some(&sprites));
+            assert_eq!(out,final_pixels.iter().flat_map(|v|rgb(*v)).collect::<Vec<_>>());
+            let no_sprites=render(&device,&queue,&mut r,desc,&words(&masked),&words(&map),&words(&expected),&words(&final_pixels),format);
+            for i in [0,1,3,11] {assert_eq!(&no_sprites[i*4..i*4+4],&rgb(0));assert_ne!(&out[i*4..i*4+4],&no_sprites[i*4..i*4+4]);}
+            // Independently exercise inclusive GPU color-key guard: identify
+            // both range endpoints despite retaining their nonzero CPU base.
+            // Neither should resolve to the original transparent RAW color.
+            let mut key_owners=owners;key_owners[9]=4;key_owners[10]=4;
+            let key_guard=SpriteInput {owners:&key_owners,owned:7,..sprites};
+            let out=render_sprites(&device,&queue,&mut r,desc,&words(&masked),&words(&map),&words(&expected),
+                &words(&final_pixels),format,Some(&key_guard));
+            assert_eq!(out,final_pixels.iter().flat_map(|v|rgb(*v)).collect::<Vec<_>>());
+            for step in [0,1,5] {
+                let mask=((0xf800>>step)&0xf800)|((0x07e0>>step)&0x07e0)|((31>>step)&31);
+                let d=LightDesc {mode:1,mask,step,..desc};
+                let reference:Vec<u16>=unmasked.iter().map(|v|(*v>>step)&mask as u16).collect();
+                let out=render_sprites(&device,&queue,&mut r,d,&words(&masked),&[0,0],&words(&reference),
+                    &words(&reference),format,Some(&sprites));
+                assert_eq!(out,reference.iter().flat_map(|v|rgb(*v)).collect::<Vec<_>>());
+            }
+        }
+        eprintln!("GPU resident RAW/NCK mixed: packed odd widths, inclusive color keys, CPU holes, conflicts, order and negative control passed ({:?})",adapter.get_info().backend);
+    }
+
 }

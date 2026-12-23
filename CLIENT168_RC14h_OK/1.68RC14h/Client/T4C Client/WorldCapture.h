@@ -29,7 +29,7 @@ public:
         // still uses the original five-second interval and original CPU draw.
         live_=LiveEnabled() && preLight && width && height &&
             width<=BatchCapture::MaxSide && height<=BatchCapture::MaxSide;
-        resident_=t5c::render::ResidentNckEnabled() && preLight && width && height &&
+        resident_=t5c::render::ResidentSpritesEnabled() && preLight && width && height &&
             width<=BatchCapture::MaxSide && height<=BatchCapture::MaxSide;
         if (resident_) t5c::render::ResidentFrame().sprites.Reset(width,height);
         if (live_ || resident_) {
@@ -113,6 +113,35 @@ public:
                           RECT& destination,RECT& sourceRect,bool keyed,bool simple) {
         const DWORD flags=DDBLTFAST_WAIT | (keyed ? DDBLTFAST_SRCCOLORKEY : 0);
         auto* current=Active();
+        if (simple && current && current->resident_ && t5c::render::ResidentRawEnabled() &&
+            target && target==current->preLight_ && source && source!=target) {
+            auto& batch=t5c::render::ResidentFrame().sprites;
+            const auto w=static_cast<long long>(destination.right)-destination.left;
+            const auto h=static_cast<long long>(destination.bottom)-destination.top;
+            if (w>0 && h>0 && w<=BatchCapture::MaxSprite && h<=BatchCapture::MaxSprite &&
+                destination.left>=0 && destination.top>=0 && destination.right<=static_cast<LONG>(current->probeWidth_) &&
+                destination.bottom<=static_cast<LONG>(current->probeHeight_) && sourceRect.left>=0 && sourceRect.top>=0 &&
+                static_cast<long long>(sourceRect.right)-sourceRect.left==w &&
+                static_cast<long long>(sourceRect.bottom)-sourceRect.top==h && batch.BeginRawAttempt()) {
+                // Capture only the clipped original packed source, not a crop
+                // of the destination. Never hold a source lock during the blit.
+                static thread_local std::vector<unsigned char> packed;
+                DDCOLORKEY key={};
+                const auto start=std::chrono::steady_clock::now();
+                const bool captured=(!keyed || source->GetColorKey(DDCKEY_SRCBLT,&key)==DD_OK) &&
+                    CopyRegion(source,sourceRect,packed,BatchCapture::MaxSprite);
+                const auto capturedAt=std::chrono::steady_clock::now();
+                const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+                const auto appendAt=std::chrono::steady_clock::now();
+                if (captured && result==DD_OK)
+                    batch.AppendRaw(packed.data(),packed.size(),static_cast<unsigned>(destination.left),
+                        static_cast<unsigned>(destination.top),static_cast<unsigned>(w),static_cast<unsigned>(h),
+                        keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue);
+                batch.rawCopyUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                    (capturedAt-start)+(std::chrono::steady_clock::now()-appendAt)).count());
+                return result; // exactly one CPU reference draw, even on capture failure
+            }
+        }
         if (!simple || !current || !current->handle_ || current->probeFailed_ || !target || target!=current->preLight_ ||
             !source || source==target || !ProbeEnabled() || !current->probe_.CanAttempt() || current->rawAttempts_>=8) {
             return target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
@@ -155,7 +184,7 @@ public:
     static HRESULT NckDraw(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,
                           const BYTE* palette,const NckDrawParams& params) {
         auto* current=Active();
-        if (current && current->resident_ && target && target==current->preLight_ &&
+        if (current && current->resident_ && t5c::render::ResidentNckEnabled() && target && target==current->preLight_ &&
             data && dataLen && dataLen<=1024*1024 && palette &&
             params.spriteHeight<=BatchCapture::MaxSprite && (params.flags&~NckMirror)==0) {
             auto& batch=t5c::render::ResidentFrame().sprites;

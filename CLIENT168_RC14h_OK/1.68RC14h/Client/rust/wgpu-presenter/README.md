@@ -695,3 +695,42 @@ The historical logout protocol is untouched. Added logoff markers for the
 confirmed quit, outgoing RQ_SafePlug (123), received status and countdown
 decision/elapsed time. Status 1 is server-approved immediate logout; 0
 cancels it. These messages are diagnostic only.
+
+### Resident mixed RAW/NCK reconstruction
+
+The same live world launcher now uses a single ordered stream of clipped
+ordinary RAW blits and normal/mirrored NCK masks. RAW frames use the
+original packed RGB565 bytes from the clipped source surface, two pixels
+per u32 (odd last word zero-padded), and the original inclusive source
+color-key range. No RGB565-to-RGBA conversion is performed on this path.
+GPU resolves the packed RAW word or the original NCK mask color directly
+before lighting. As before, only validated owned pixels in the pre-light
+upload are cleared. The real CPU surface and final frame are preserved
+for unported effects, reference lighting and fallback.
+
+Separate budgets allow up to 16 RAW and 16 NCK draws; at most 24 attempts
+of each, 1 MiB RAW and 4 MiB NCK source bytes per frame. A single mixed
+reverse-order ownership pass retains later unobserved CPU writes. Owner
+255 explicitly denotes a CPU conflict; it is not counted as a GPU hole.
+This also avoids clearing the conflict markers in another full-frame scan.
+Unsupported complex RAW geometry and special NCK effects remain CPU.
+
+The new 36-byte mixed ABI has its own export; the old 20-byte NCK-only ABI
+remains compatible through an adapter. A DLL lacking the new export
+cannot receive a pre-light upload containing sprite holes: it receives
+the already uploaded full CPU final frame as fallback instead.
+T5C_WORLD_GPU_RAW=0 disables only resident RAW capture; T5C_WORLD_GPU_NCK=0
+disables only NCK. Setting both reverts to resident lighting without sprite
+reconstruction. The usual windowed/borderless GPU world launchers are
+otherwise unchanged.
+
+Logs: bridge mixed staged records separate captured RAW/keyed, normal/mirror,
+actual raw_owned/nck_owned, attempts, bytes, CPU conflicts, decode/copy/prepare
+microseconds. Rust world-resident-raw and world-resident-nck counts refer to
+actual presented frames with nonzero GPU-owned pixels of the respective
+format; world-resident-mixed requires both in the same frame.
+The headless test reconstructs deliberately erased original packed RAW
+and NCK pixels, odd-length padding, both ends of a color-key range,
+opaque/transparent pixels, later CPU overrides, both light modes and
+linear/sRGB output. The portable ownership test checks interleaving,
+bounds, separate quotas and sealing.

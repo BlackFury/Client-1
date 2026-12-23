@@ -19,7 +19,10 @@ struct LightParams { mode: u32, mask: u32, step: u32, sprite_count: u32, }
 @group(0) @binding(0) var source: texture_2d<u32>;
 @group(0) @binding(1) var lightmap: texture_2d<u32>;
 @group(0) @binding(2) var<uniform> light_params: LightParams;
-struct SpriteDraw { offset_words: u32, x: u32, y: u32, width: u32, height: u32, }
+struct SpriteDraw {
+    offset_words: u32, x: u32, y: u32, width: u32, height: u32,
+    format: u32, keyed: u32, low: u32, high: u32,
+}
 @group(0) @binding(3) var sprite_owners: texture_2d<u32>;
 @group(0) @binding(4) var<storage, read> sprite_draws: array<SpriteDraw>;
 @group(0) @binding(5) var<storage, read> sprite_pixels: array<u32>;
@@ -34,7 +37,18 @@ fn prelight_pixel(pos: vec2<i32>) -> u32 {
     if xy.x < d.x || xy.y < d.y { return base; }
     let sprite_pos = xy - vec2<u32>(d.x,d.y);
     if sprite_pos.x >= d.width || sprite_pos.y >= d.height { return base; }
-    let index = d.offset_words + sprite_pos.y * d.width + sprite_pos.x;
+    let sprite_index = sprite_pos.y * d.width + sprite_pos.x;
+    if d.format == 1u {
+        // Original RAW RGB565: two consecutive 16-bit pixels per u32,
+        // including clipped odd widths. Apply the original inclusive color key.
+        let index = d.offset_words + sprite_index / 2u;
+        if index >= arrayLength(&sprite_pixels) { return base; }
+        let packed = (sprite_pixels[index] >> ((sprite_index & 1u) * 16u)) & 65535u;
+        if d.keyed != 0u && packed >= d.low && packed <= d.high { return base; }
+        return packed;
+    }
+    if d.format != 0u { return base; }
+    let index = d.offset_words + sprite_index;
     if index >= arrayLength(&sprite_pixels) { return base; }
     let rgba = sprite_pixels[index];
     if (rgba >> 24u) != 255u { return base; }
