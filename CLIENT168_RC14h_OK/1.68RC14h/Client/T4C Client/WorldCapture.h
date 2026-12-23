@@ -4,6 +4,7 @@
 #include "V2Sprite.h"
 #include "RenderLaunch.h"
 #include <vector>
+#include <chrono>
 
 #include "WorldProbeAbi.h"
 #include "WorldBatchCapture.h"
@@ -154,12 +155,13 @@ public:
             ++current->liveCandidates_;
             auto& counters=LiveCounters();
             ++counters.attempts;
-            const auto tick=GetTickCount64();
+            const auto tick=std::chrono::steady_clock::now();
             HRESULT result=DD_OK;
             const LiveStatus status=current->LiveNck(target,data,dataLen,palette,params,result);
-            const auto elapsed=GetTickCount64()-tick;
-            counters.totalMs+=elapsed;
-            if (elapsed>counters.maxMs) counters.maxMs=elapsed;
+            const auto elapsed=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now()-tick).count());
+            counters.totalUs+=elapsed;
+            if (elapsed>counters.maxUs) counters.maxUs=elapsed;
             if (status==LiveApplied) {
                 ++counters.applied;
                 if (FAILED(result)) ++counters.lockErrors;
@@ -170,6 +172,7 @@ public:
             if (status==LiveLockError) {++counters.lockErrors;current->liveDone_=true;return result;}
             if (status==LiveGpuFailed) {++counters.gpuFailed;counters.disabled=true;current->liveDone_=true;}
             else if (status==LiveBusy) {++counters.busy;current->liveDone_=true;}
+            else if (status==LivePending) {++counters.pending;current->liveDone_=true;}
             else if (status==LiveConflict) {++counters.conflicts;current->liveDone_=true;}
             else if (status==LiveShadow) ++counters.shadows;
             else ++counters.rejected;
@@ -206,10 +209,10 @@ public:
     }
 
 private:
-    enum LiveStatus { LiveRejected,LiveShadow,LiveGpuFailed,LiveBusy,LiveConflict,LiveLockError,LiveApplied };
+    enum LiveStatus { LiveRejected,LiveShadow,LiveGpuFailed,LiveBusy,LivePending,LiveConflict,LiveLockError,LiveApplied };
     struct LiveStats {
         unsigned long long frames=0,attempts=0,applied=0,normal=0,mirror=0,shadows=0,rejected=0,
-            gpuFailed=0,busy=0,conflicts=0,fallback=0,lockErrors=0,pixels=0,totalMs=0,maxMs=0,nextLog=0;
+            gpuFailed=0,busy=0,pending=0,conflicts=0,fallback=0,lockErrors=0,pixels=0,totalUs=0,maxUs=0,nextLog=0;
         bool disabled=false;
     };
     static LiveStats& LiveCounters() {static thread_local LiveStats stats;return stats;}
@@ -217,7 +220,7 @@ private:
         static const bool enabled=[]() {
             const bool on=t5c::render::ReadLaunchOptions().world.live;
             t5c::render::TraceRenderLaunch("world-gpu-live", on ?
-                "enabled: one verified NCK patch per normal world frame, CPU fallback, shadows excluded" :
+                "enabled: asynchronous cached NCK GPU patches; CPU fallback while pending; shadows excluded" :
                 "disabled by launch mode");
             return on;
         }();
@@ -228,13 +231,13 @@ private:
         const auto now=GetTickCount64();
         if (now<s.nextLog) return;
         s.nextLog=now+5000;
-        char msg[512]={};
+        char msg[640]={};
         sprintf_s(msg,sizeof(msg),
             "frames=%llu attempts=%llu applied=%llu nck_normal=%llu nck_mirror=%llu committed_pixels=%llu "
-            "fallback=%llu rejected=%llu shadows_deferred=%llu gpu_failed=%llu bridge_busy=%llu conflicts=%llu lock_errors=%llu "
-            "total_ms=%llu max_ms=%llu disabled=%u mode=authoritative-verified-patch",
-            s.frames,s.attempts,s.applied,s.normal,s.mirror,s.pixels,s.fallback,s.rejected,s.shadows,s.gpuFailed,s.busy,
-            s.conflicts,s.lockErrors,s.totalMs,s.maxMs,s.disabled?1u:0u);
+            "fallback=%llu rejected=%llu shadows_deferred=%llu gpu_failed=%llu bridge_busy=%llu pending=%llu conflicts=%llu lock_errors=%llu "
+            "total_ms=%llu max_ms=%llu total_us=%llu max_us=%llu disabled=%u mode=async-verified-cache",
+            s.frames,s.attempts,s.applied,s.normal,s.mirror,s.pixels,s.fallback,s.rejected,s.shadows,s.gpuFailed,s.busy,s.pending,
+            s.conflicts,s.lockErrors,s.totalUs/1000,(s.maxUs+999)/1000,s.totalUs,s.maxUs,s.disabled?1u:0u);
         t5c::render::TraceRenderLaunch("world-gpu-live",msg);
     }
     LiveStatus LiveNck(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,const BYTE* palette,
@@ -283,7 +286,8 @@ private:
         const int gpu=t5c::render::ComposeWorldNckPatchRgb565(scratch.before.data(),bytes,scratch.mask.data(),bytes*2,
             scratch.after.data(),bytes,meta.width,meta.height);
         if (gpu<0) return LiveBusy;
-        if (!gpu) return LiveGpuFailed;
+        if (gpu==2) return LivePending;
+        if (gpu!=1) return LiveGpuFailed;
 
         t5c::render::SpriteSurfaceLock publish(target);
         if (FAILED(publish.Lock())) return LiveConflict;

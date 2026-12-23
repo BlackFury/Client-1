@@ -94,7 +94,7 @@ class WgpuBridge {
         worldProbe_ = reinterpret_cast<WorldProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_probe"));
         worldBatchProbe_ = reinterpret_cast<WorldBatchProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_batch_probe"));
         worldMixedProbe_ = reinterpret_cast<WorldMixedProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_mixed_probe"));
-        worldNckPatch_ = reinterpret_cast<WorldNckPatchFn>(GetProcAddress(dll_, "t5c_wgpu_world_nck_patch"));
+        worldNckPatch_ = reinterpret_cast<WorldNckPatchFn>(GetProcAddress(dll_, "t5c_wgpu_world_nck_patch_async"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -370,7 +370,7 @@ public:
         return true;
     }
 
-    // -1: bridge busy, 0: unavailable/failed, 1: GPU patch returned.
+    // -1: bridge busy, 0: unavailable/failed, 1: GPU patch returned, 2: pending.
     int ComposeWorldNckPatch(const unsigned char* before,size_t frameLen,
         const unsigned char* mask,size_t maskLen,unsigned char* output,size_t outputLen,unsigned w,unsigned h) {
         if (!InterlockedCompareExchange(&active_,0,0)) return 0;
@@ -381,12 +381,13 @@ public:
         } guard(lock_);
         if (!guard.acquired) return -1;
         if (!presenter_ || !worldNckPatch_ || worldNckPatchFailed_) return 0;
-        if (!worldNckPatch_(presenter_,before,frameLen,mask,maskLen,output,outputLen,w,h)) {
+        const int result=worldNckPatch_(presenter_,before,frameLen,mask,maskLen,output,outputLen,w,h);
+        if (result!=1 && result!=2) {
             worldNckPatchFailed_=true;
             Log("live NCK GPU patch disabled after failure; CPU rendering remains active");
             return 0;
         }
-        return 1;
+        return result;
     }
 
     void Stop() {

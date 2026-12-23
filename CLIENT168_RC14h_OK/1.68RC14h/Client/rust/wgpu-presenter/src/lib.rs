@@ -549,6 +549,37 @@ mod windows_presenter {
         })))
     }
 
+    // Separate ABI symbol: old clients treat every nonzero return as a
+    // completed patch, so never expose pending=2 through the old symbol.
+    // 0=hard failure; 1=verified GPU output; 2=pending (output unchanged).
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_world_nck_patch_async(
+        handle:*mut c_void,before:*const u8,frame_len:usize,mask:*const u8,mask_len:usize,
+        output:*mut u8,output_len:usize,w:u32,h:u32,
+    )->i32 {
+        match catch_unwind(AssertUnwindSafe(|| {
+            use super::world_probe;
+            if handle.is_null() || before.is_null() || mask.is_null() || output.is_null() ||
+                world_probe::required_bytes(w,h)!=Some(frame_len) ||
+                frame_len.checked_mul(2)!=Some(mask_len) || output_len!=frame_len {
+                return Err("invalid async NCK patch ABI arguments".into());
+            }
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            if p.failed.load(Ordering::Acquire) || p.native_pipeline.is_none() {
+                return Err("async NCK patch requires working native RGB565 device".into());
+            }
+            if p.world_probe.is_none() {p.world_probe=Some(world_probe::WorldProbe::new(&p.device)?);}
+            p.world_probe.as_mut().ok_or("missing async NCK GPU pipeline")?.try_nck_patch(
+                &p.device,&p.queue,unsafe {std::slice::from_raw_parts(before,frame_len)},
+                unsafe {std::slice::from_raw_parts(mask,mask_len)},w,h,
+                unsafe {std::slice::from_raw_parts_mut(output,output_len)})
+        })) {
+            Ok(Ok(status))=>status,
+            Ok(Err(e))=>{log(&e);0},
+            Err(_)=>{log("panic contained at async NCK ABI boundary");0}
+        }
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_present(handle: *mut c_void, w: u32, h: u32) -> i32 {
         ffi_result(catch_unwind(AssertUnwindSafe(|| {
@@ -581,6 +612,7 @@ mod windows_presenter {
                 assert_eq!(t5c_wgpu_world_probe(ptr::null_mut(),ptr::null(),ptr::null(),ptr::null(),0,1,1,0,0,0,ptr::null_mut()),0);
                 assert_eq!(t5c_wgpu_world_batch_probe(ptr::null_mut(),ptr::null(),ptr::null(),0,ptr::null(),0,ptr::null(),0,1,1,ptr::null_mut()),0);
                 assert_eq!(t5c_wgpu_world_nck_patch(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null_mut(),0,1,1),0);
+                assert_eq!(t5c_wgpu_world_nck_patch_async(ptr::null_mut(),ptr::null(),0,ptr::null(),0,ptr::null_mut(),0,1,1),0);
                 assert_eq!(std::mem::size_of::<super::super::world_probe::ProbeResult>(),12);
                 t5c_wgpu_destroy(ptr::null_mut());
             }

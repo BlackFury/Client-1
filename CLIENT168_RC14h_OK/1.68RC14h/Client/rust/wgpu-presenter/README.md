@@ -608,16 +608,25 @@ padding is untouched. Rejected geometry, allocation failure, concurrent
 change, or GPU timeout/error fall back synchronously to the original CPU draw.
 The GPU live path is disabled for the draw thread after its first GPU failure;
 normal wgpu presentation and the previous diagnostic remain independent.
-A readback polling deadline of 40 ms is used in non-test builds, not a
-guarantee on GPU/driver calls. Diagnostic samples, if enabled simultaneously,
-use the original CPU reference path instead of live draws.
+Live mode now submits at most one asynchronous readback at a time.
+It polls once on later draw calls and uses the existing CPU draw immediately
+if no verified result exactly matches the current RGB565 background, RGBA
+mask and dimensions. No polling loop or sleep in the live drawing path.
+A bounded 16-entry, 8 MiB exact-content LRU cache retains verified GPU bytes;
+a changed background, mask or geometry cannot reuse a stale patch.
+A readback still incomplete after 2 seconds across frames disables live
+patches safely, without waiting two seconds on the draw thread. GPU/driver
+calls may still stall; this is a transitional hybrid path, not fully GPU
+resident rendering. Diagnostic samples, if enabled simultaneously, use
+the original CPU reference path instead of live draws. The asynchronous
+ABI has a different export name to ensure an old DLL cannot publish pending
+or uninitialized bytes. The old synchronous symbol remains for compatibility.
 
-The world-gpu-live lines are cumulative for the draw thread: frames, attempts,
+The world-gpu-live lines are cumulative for the draw thread: pending CPU fallbacks, high-resolution timing in total_us/max_us, frames, attempts,
 applied (actual GPU patch writes), normal/mirror, committed_pixels, fallback,
 rejected, shadows_deferred, gpu_failed, conflicts, lock_errors, elapsed
 total/max milliseconds and disabled. A successful live test requires applied
-greater than zero, both orientations where encountered, no unexpected fallback
-or visual regressions, and normal shutdown. Because each live patch still
-requires synchronous readback and verification, this first migration is not
-expected to be a performance improvement; later ordered GPU batches and
-GPU-resident lighting remove that synchronization.
+greater than zero, both orientations where encountered, no GPU failure
+or visual regressions, and normal shutdown. Pending CPU fallback is normal
+on content changes; a high reuse ratio is not guaranteed. Later ordered GPU
+batches and GPU-resident lighting will remove the hybrid readback entirely.

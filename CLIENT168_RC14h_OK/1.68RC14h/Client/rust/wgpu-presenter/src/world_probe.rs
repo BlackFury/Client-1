@@ -2,7 +2,7 @@
 // surface. Never writes to the live CPU surface or to the presentation layer.
 use crate::{native_frame::{self, NativeFramePipeline}, pixels::{self, PackedFormat},
             sprite_gpu::SpriteLayer, sprite_layer::{self, Placement}};
-use std::{sync::mpsc, time::{Duration, Instant}};
+use std::{collections::VecDeque, sync::mpsc, time::{Duration, Instant}};
 
 const OUTPUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const RGB565: PackedFormat = PackedFormat {bits:16, red:0xf800, green:0x07e0, blue:31};
@@ -106,9 +106,83 @@ fn checked_nck_patch(before:&[u8],mask:&[u8],rgba:&[u8])->Result<Vec<u8>,String>
     Ok(result)
 }
 
+// A readback owns its staging buffer until the map callback completes.
+struct PendingReadback {
+    buffer: wgpu::Buffer,
+    rx: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    row: u32,
+    w: u32,
+    h: u32,
+    submitted: Instant,
+}
+impl PendingReadback {
+    // One non-waiting poll. Only the diagnostic path calls this repeatedly.
+    fn try_read(&self, device: &wgpu::Device) -> Result<Option<Vec<u8>>, String> {
+        device.poll(wgpu::Maintain::Poll);
+        match self.rx.try_recv() {
+            Ok(Ok(())) => {},
+            Ok(Err(e)) => return Err(format!("world probe readback: {e}")),
+            Err(mpsc::TryRecvError::Disconnected) => return Err("world probe readback disconnected".into()),
+            Err(mpsc::TryRecvError::Empty) => return Ok(None),
+        }
+        let data=self.buffer.slice(..).get_mapped_range();
+        let mut rgba=Vec::with_capacity(self.w as usize*self.h as usize*4);
+        for y in 0..self.h as usize {
+            let from=y*self.row as usize;
+            rgba.extend_from_slice(&data[from..from+self.w as usize*4]);
+        }
+        drop(data);
+        self.buffer.unmap();
+        Ok(Some(rgba))
+    }
+}
+
+// Exact content keys: no resource pointer, digest collision, position or age
+// can cause a stale result to be applied to a different world background.
+#[derive(Debug)]
+struct PatchKey { w:u32, h:u32, before:Vec<u8>, mask:Vec<u8> }
+impl PatchKey {
+    fn new(w:u32,h:u32,before:&[u8],mask:&[u8])->Self {
+        Self {w,h,before:before.to_vec(),mask:mask.to_vec()}
+    }
+    fn matches(&self,w:u32,h:u32,before:&[u8],mask:&[u8])->bool {
+        self.w==w && self.h==h && self.before.as_slice()==before && self.mask.as_slice()==mask
+    }
+}
+struct PendingPatch { key:PatchKey, readback:PendingReadback }
+struct CachedPatch { key:PatchKey, pixels:Vec<u8> }
+// At most 16 entries and 8 MiB of owned input/output bytes.
+const PATCH_CACHE_COUNT:usize=16;
+const PATCH_CACHE_BYTES:usize=8*1024*1024;
+#[derive(Default)]
+struct PatchCache { entries:VecDeque<CachedPatch>, bytes:usize }
+impl PatchCache {
+    fn size(entry:&CachedPatch)->usize {
+        entry.key.before.len()+entry.key.mask.len()+entry.pixels.len()
+    }
+    fn insert(&mut self,entry:CachedPatch) {
+        let n=Self::size(&entry);
+        if n>PATCH_CACHE_BYTES { return; }
+        while self.entries.len()>=PATCH_CACHE_COUNT || self.bytes+n>PATCH_CACHE_BYTES {
+            if let Some(old)=self.entries.pop_back() { self.bytes-=Self::size(&old); } else { break; }
+        }
+        self.bytes+=n;
+        self.entries.push_front(entry);
+    }
+    fn copy_hit(&mut self,w:u32,h:u32,before:&[u8],mask:&[u8],out:&mut [u8])->bool {
+        let Some(i)=self.entries.iter().position(|v|v.key.matches(w,h,before,mask)) else { return false; };
+        let entry=self.entries.remove(i).expect("cache position");
+        out.copy_from_slice(&entry.pixels);
+        self.entries.push_front(entry);
+        true
+    }
+}
+
 pub struct WorldProbe {
     base: NativeFramePipeline,
     layer: SpriteLayer,
+    live_pending: Option<PendingPatch>,
+    live_cache: PatchCache,
 }
 
 pub fn required_bytes(w:u32,h:u32) -> Option<usize> {
@@ -120,6 +194,7 @@ impl WorldProbe {
         Ok(Self {
             base:NativeFramePipeline::new(device,OUTPUT)?,
             layer:SpriteLayer::new(device,OUTPUT,true)?,
+            live_pending:None, live_cache:PatchCache::default(),
         })
     }
 
@@ -141,11 +216,11 @@ impl WorldProbe {
         self.compare_mixed(device,queue,before,after,sprites,&mixed,w,h)
     }
 
-    // Real GPU output, tightly packed RGBA8. Comparing and publishing a
-    // patch deliberately share the exact same shader and readback path.
-    fn render_mixed(&mut self, device:&wgpu::Device,queue:&wgpu::Queue,
+    // Comparing and publishing a patch share the same GPU shader submission.
+    // Submission never waits for the map callback.
+    fn submit_mixed(&mut self, device:&wgpu::Device,queue:&wgpu::Queue,
                     before:&[u8],sprites:&[u8],draws:&[MixedProbeDraw],
-                    w:u32,h:u32,timeout_ms:u64)->Result<Vec<u8>,String> {
+                    w:u32,h:u32)->Result<PendingReadback,String> {
         let bytes=frame_bytes(w,h).ok_or("invalid world batch dimensions")?;
         if before.len()!=bytes || w>device.limits().max_texture_dimension_2d ||
             h>device.limits().max_texture_dimension_2d {
@@ -216,27 +291,54 @@ impl WorldProbe {
         let slice=buffer.slice(..);
         let (tx,rx)=mpsc::channel();
         slice.map_async(wgpu::MapMode::Read,move |r|{let _=tx.send(r);});
-        // No surface lock may be held by the native caller. Do not wait indefinitely in the drawing
-        // thread. Device polling does not take a surface or object lock.
-        let deadline=Instant::now()+Duration::from_millis(if cfg!(test) {5000} else {timeout_ms});
+        Ok(PendingReadback {buffer,rx,row,w,h,submitted:Instant::now()})
+    }
+
+    // Only the explicit diagnostic and legacy ABI retain synchronous readback.
+    fn render_mixed(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,before:&[u8],
+                    sprites:&[u8],draws:&[MixedProbeDraw],w:u32,h:u32,timeout_ms:u64)->Result<Vec<u8>,String> {
+        let pending=self.submit_mixed(device,queue,before,sprites,draws,w,h)?;
+        let timeout=Duration::from_millis(if cfg!(test) {5000} else {timeout_ms});
         loop {
-            device.poll(wgpu::Maintain::Poll);
-            match rx.try_recv() {
-                Ok(Ok(()))=>break,
-                Ok(Err(e))=>return Err(format!("world probe readback: {e}")),
-                Err(mpsc::TryRecvError::Disconnected)=>return Err("world probe readback disconnected".into()),
-                Err(mpsc::TryRecvError::Empty) if Instant::now()>=deadline=>return Err("world probe readback timed out".into()),
-                Err(mpsc::TryRecvError::Empty)=>std::thread::sleep(Duration::from_millis(1)),
+            if let Some(rgba)=pending.try_read(device)? { return Ok(rgba); }
+            if pending.submitted.elapsed()>=timeout { return Err("world probe readback timed out".into()); }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// One in-flight live patch and a bounded exact-content cache. If this
+    /// draw has no completed matching GPU result, the caller draws on CPU
+    /// immediately. No sleeping, repeated polling or waiting on this path.
+    /// 1 = verified GPU bytes in output; 2 = pending/cache miss (unchanged output).
+    pub fn try_nck_patch(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,
+                         before:&[u8],mask:&[u8],w:u32,h:u32,out:&mut [u8])->Result<i32,String> {
+        let n=required_bytes(w,h).ok_or("invalid live world patch dimensions")?;
+        if before.len()!=n || mask.len()!=n*2 || out.len()!=n {
+            return Err("invalid live world patch lengths".into());
+        }
+        if let Some(pending)=self.live_pending.take() {
+            match pending.readback.try_read(device)? {
+                Some(rgba)=>{
+                    let pixels=checked_nck_patch(&pending.key.before,&pending.key.mask,&rgba)?;
+                    self.live_cache.insert(CachedPatch {key:pending.key,pixels});
+                },
+                None=>{
+                    // Do not enqueue more work behind a stalled GPU. Time
+                    // is checked across frames, not spent waiting in one.
+                    if pending.readback.submitted.elapsed()>=Duration::from_secs(2) {
+                        return Err("async live NCK readback stalled for 2 s; CPU fallback".into());
+                    }
+                    self.live_pending=Some(pending);
+                }
             }
         }
-        let data=slice.get_mapped_range();
-        let mut rgba=Vec::with_capacity(w as usize*h as usize*4);
-        for y in 0..h as usize {
-            rgba.extend_from_slice(&data[y*row as usize..y*row as usize+w as usize*4]);
+        if self.live_cache.copy_hit(w,h,before,mask,out) { return Ok(1); }
+        if self.live_pending.is_none() {
+            let draw=MixedProbeDraw {length:mask.len() as u32,width:w,height:h,format:1,..Default::default()};
+            let readback=self.submit_mixed(device,queue,before,mask,&[draw],w,h)?;
+            self.live_pending=Some(PendingPatch {key:PatchKey::new(w,h,before,mask),readback});
         }
-        drop(data);
-        buffer.unmap();
-        Ok(rgba)
+        Ok(2)
     }
 
     /// Compose one bounded NCK patch. The returned bytes come exclusively
@@ -300,6 +402,32 @@ mod tests {
         let mut packed=Vec::new(); for v in 0..=u16::MAX {packed.extend_from_slice(&v.to_le_bytes());}
         let mut colors=Vec::new(); pixels::convert(&packed,256,256,512,RGB565,&mut colors).unwrap();
         assert_eq!(checked_nck_patch(&packed,&vec![0;colors.len()],&colors).unwrap(),packed);
+    }
+
+    #[test]
+    fn async_patch_cache_matches_exact_bytes_and_is_bounded() {
+        let mut cache=PatchCache::default();
+        let before=[1,2,3,4]; let mask=[0,0,0,0,255,0,0,255]; let mut out=[99;4];
+        cache.insert(CachedPatch {key:PatchKey::new(2,1,&before,&mask),pixels:vec![1,2,0,248]});
+        assert!(!cache.copy_hit(1,2,&before,&mask,&mut out));
+        assert!(!cache.copy_hit(2,1,&[1,2,3,5],&mask,&mut out));
+        let mut changed=mask; changed[7]=0;
+        assert!(!cache.copy_hit(2,1,&before,&changed,&mut out));
+        assert_eq!(out,[99;4]);
+        assert!(cache.copy_hit(2,1,&before,&mask,&mut out));
+        assert_eq!(out,[1,2,0,248]);
+        for i in 0..20u8 {
+            cache.insert(CachedPatch {key:PatchKey::new(2,1,&[i,0,0,0],&mask),pixels:vec![0;4]});
+        }
+        assert_eq!(cache.entries.len(),PATCH_CACHE_COUNT);
+        assert!(cache.bytes<=PATCH_CACHE_BYTES);
+        assert!(!cache.copy_hit(2,1,&before,&mask,&mut out));
+        for i in 0..8u8 {
+            let b=vec![i;512*512*2]; let m=vec![0;512*512*4];
+            cache.insert(CachedPatch {key:PatchKey::new(512,512,&b,&m),pixels:b.clone()});
+        }
+        assert_eq!(cache.entries.len(),4);
+        assert_eq!(cache.bytes,PATCH_CACHE_BYTES);
     }
 
     #[test]
@@ -393,6 +521,29 @@ mod tests {
         let live=probe.compose_nck_patch(&device,&queue,&live_before,&live_mask,2,2).unwrap();
         assert_eq!(live,[0x1f,0,0,0,0,0xf8,0xff,0xff]);
         assert!(probe.compose_nck_patch(&device,&queue,&live_before,&live_mask[..12],2,2).is_err());
+        // A live request must return pending, never wait on the first frame.
+        // Subsequent calls may publish only the verified matching GPU output.
+        let mut async_out=[99;8];
+        assert_eq!(probe.try_nck_patch(&device,&queue,&live_before,&live_mask,2,2,&mut async_out).unwrap(),2);
+        assert_eq!(async_out,[99;8]);
+        // A different background must not consume the earlier result.
+        let changed=[0xff,0xff,0,0xf8,0xe0,0x07,0xff,0xff];
+        assert_eq!(probe.try_nck_patch(&device,&queue,&changed,&live_mask,2,2,&mut async_out).unwrap(),2);
+        assert_eq!(async_out,[99;8]);
+        let deadline=Instant::now()+Duration::from_secs(5);
+        loop {
+            if probe.try_nck_patch(&device,&queue,&live_before,&live_mask,2,2,&mut async_out).unwrap()==1 {break;}
+            assert!(Instant::now()<deadline,"asynchronous GPU patch not completed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(&async_out[..],live.as_slice());
+        loop {
+            if probe.try_nck_patch(&device,&queue,&changed,&live_mask,2,2,&mut async_out).unwrap()==1 {break;}
+            assert!(Instant::now()<deadline,"changed GPU patch not completed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(async_out,[0xff,0xff,0,0,0,0xf8,0xff,0xff]);
+        eprintln!("Asynchronous NCK GPU patch and exact-background cache passed ({:?})",adapter.get_info().backend);
         eprintln!("Authoritative NCK GPU patch bytes, opaque black, transparent preservation and RGB565 round-trip passed ({:?})",adapter.get_info().backend);
         eprintln!("Mixed RAW/NCK native GPU parity, transparent hole and opaque black shadow passed ({:?})",adapter.get_info().backend);
         eprintln!("Ordered native world batch parity and reversed-order negative control passed ({:?})",adapter.get_info().backend);
