@@ -8,6 +8,7 @@ mod sprite_resource;
 mod world_capture;
 mod asset_packs;
 mod png_image;
+mod reference_export;
 mod zlib;
 mod indexed;
 mod nck;

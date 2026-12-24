@@ -991,3 +991,63 @@ baked terrain shadows, unsupported effects and ambiguous pixels keep the
 historical result. Disable independently with T5C_WORLD_GPU_COMMON_SHADOWS=0
 for A/B. Log `common-shadows:` reports committed frames, visible pixels,
 soft shadow samples, NCK pixels, overlap chains and conflict rejection.
+
+## Lighthaven pilot: fixed-target reference diagnostic (opt-in)
+
+The default client is unchanged. For the single `RockDoor1` resource
+(`s-526f636b446f6f7231-40x99` and **only** 40x99 logical pixels), run
+from CMD in the installed client folder:
+
+```bat
+set T5C_REFERENCE_ROCKDOOR1=1
+set T5C_WORLD_HD=0
+set T5C_WORLD_HD_INVENTORY=1
+Lancer-T5C-debug.cmd
+```
+
+Rename any existing `T5C-reference` directory before a new test so old
+diagnostics cannot be mistaken for new ones. The archive is never modified.
+The fixed target is exported during the original resource load, **before**
+NCK expansion into a RAW surface and before lighting, clipping or mirroring.
+The original parser is reused for NCK; RAW/ZIP data uses the original decoded
+indices and active palette. The output folder contains:
+
+- `s-526f636b446f6f7231-40x99-source.png`: complete source canvas,
+  straight RGBA8 sRGB, no intentional NCK shadow runs.
+- `...-source-coverage.png`: binary color and NCK shadow run coverage.
+- `...-shadow-coverage.png`: binary coverage of separate NCK shadow runs,
+  zero for RAW/ZIP. Do not interpret zero as proof that no shadows were
+  baked into a RAW/ZIP source; these cannot be separated automatically.
+- `...-palette.rgb`: original active 768 palette bytes.
+- `...-runtime-coverage.png`: actual decoded RAW RGB565 color-key mask,
+  when the target is actually used as an ordinary RAW sprite, including
+  any color-key collisions or already-expanded checker shadow samples.
+- `RockDoor1-metadata.txt`: exact name, mode, geometry, signed offsets,
+  transparency, palette identity/hash, source orientation and export status.
+
+Check `T5C-render.log` for `sprite-reference` lines: decoded runtime mode,
+source status, geometry and crop, mirror, phase, logical viewport and camera.
+In NCK mirror mode crop coordinates are in drawing order from the right.
+RAW logs record the exact clipped rectangle before its draw (unwrapped only).
+These are candidate placements, not a proof of visibility. Stand still near
+the door, then capture the **presented** game (Win+Shift+S; use no resizing),
+and retain the matching log. Multiple occurrences may be drawn; the temple
+door cannot be identified without the in-game screenshot and log.
+
+`terrain-inventory requested=Chairs 1` records the actual decoded bench
+name, dimensions and map-assembly surface separately, including the original
+inverted orientation's -1/-13 adjustment. A target other than
+`lpPreLightSurface` is excluded from resident RAW/NCK capture. This does not
+introduce a terrain HD replacement path. No new archive or map is required.
+
+For the future replacement put the 160x396 PNG at
+`mods/t5c-visual-pilot/world/s-526f636b446f6f7231-40x99-4x.png`,
+enable the pack via `mods/enabled.txt`, then repeat with
+`set T5C_WORLD_HD=1`. The targeted `found`, `gpu_staged` and
+`owned_pixels` trace distinguishes successful lookup, successful GPU stage
+and retained ownership, but only a Windows capture proves visible presentation.
+No log line for the stem is not proof of absence: the retained draw may have
+failed the original eligibility or capacity filters. Do not alter those filters
+for this diagnostic. Disable the experiment and restart by closing CMD or setting
+`T5C_REFERENCE_ROCKDOOR1=0`, `T5C_WORLD_HD=0` and
+`T5C_WORLD_HD_INVENTORY=0`.

@@ -8714,10 +8714,12 @@ bool TileSet::DrawTileSet (int xScreen, int yScreen, int TileSet, RECT *Clip, RE
 		break;
 
 		case SPEC_MARBLE_BANC: 
+            t5c::sprite_reference::BenchTile(Object[48],lpSurface==lpFractalSurface?"lpFractalSurface":lpSurface==lpSmoothSurface2?"lpSmoothSurface2":lpSurface==lpPreLightSurface?"lpPreLightSurface":"other",xScreen,yScreen,true,Wrap!=NULL);
 			Object[48].DrawSprite(xScreen, yScreen, Clip, OutBound, Wrap, lpSurface, 1);
 		break;
 
 		case SPEC_MARBLE_BANC_I:
+            t5c::sprite_reference::BenchTile(Object[48],lpSurface==lpFractalSurface?"lpFractalSurface":lpSurface==lpSmoothSurface2?"lpSmoothSurface2":lpSurface==lpPreLightSurface?"lpPreLightSurface":"other",xScreen-1,yScreen-13,false,Wrap!=NULL);
 			Object[48].DrawSprite(xScreen-1, yScreen-13, Clip, OutBound, Wrap, lpSurface); 
 		break;
 

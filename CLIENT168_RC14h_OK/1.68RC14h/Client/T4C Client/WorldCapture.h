@@ -11,6 +11,7 @@
 #include "WorldBatchCapture.h"
 #include "RustNckDraw.h"
 #include "WorldLivePatch.h"
+#include "SpriteReferenceDiagnostic.h"
 
 namespace t5c { namespace world_capture {
 
@@ -81,6 +82,7 @@ public:
     FrameScope(const FrameScope&)=delete;
     FrameScope& operator=(const FrameScope&)=delete;
     void Enter(Phase phase) {
+        referencePhase_=phase;
         if(handle_) t5c_world_capture_phase(handle_,phase);
         inShadowPass_=phase==Shadow;
         static const bool common=!t5c::render::EnvEquals("T5C_WORLD_GPU_COMMON_SHADOWS","0") &&
@@ -107,6 +109,7 @@ public:
         }
     }
     void Camera(unsigned world,int x,int y) {
+        referenceWorld_=world;referenceX_=x;referenceY_=y;
         if (motion_) t5c::render::WorldMotion().Camera(world,x,y,GetTickCount64());
     }
     void Complete() {
@@ -161,6 +164,15 @@ public:
                 c.nameTag=(c.nameTag^static_cast<unsigned char>(sprite.m_strName[i]))*16777619u;
         }
         t5c_world_capture_record(current->handle_,&c);
+    }
+    static void ReferencePlacement(LPDIRECTDRAWSURFACE target,const RECT& dest,const RECT& src,bool mirror,unsigned flags) {
+        if(!t5c::sprite_reference::Enabled() || dest.left>=dest.right || dest.top>=dest.bottom) return;
+        const auto* c=Active();
+        static const char* phases[]={"terrain","water","animated","selection","shadow","objects","overlap","weather","lighting","postlight"};
+        const bool pre=c && target && target==c->preLight_;
+        const auto phase=c && c->referencePhase_<PhaseCount?phases[c->referencePhase_]:"outside-world";
+        t5c::sprite_reference::Placement("RockDoor1",pre?"lpPreLightSurface":"other",phase,dest,src,mirror,
+            c?c->referenceWorld_:0,c?c->referenceX_:0,c?c->referenceY_:0,c?c->probeWidth_:0,c?c->probeHeight_:0,flags);
     }
     static t5c::render::SpriteActorKey CurrentActor() {
         const auto* current=Active();
@@ -293,6 +305,15 @@ public:
     static HRESULT NckDraw(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,
                           const BYTE* palette,const NckDrawParams& params,const std::string& name,unsigned logicalW) {
         const bool mirror=(params.flags&NckMirror)!=0;
+        if(t5c::sprite_reference::Enabled() && t5c::sprite_reference::Door(name,logicalW,params.spriteHeight)) {
+            const LONG height=static_cast<LONG>(params.spriteHeight);
+            const LONG top=params.clipTop>params.anchorY?params.clipTop:params.anchorY;
+            const LONG bottom=params.clipBottom<params.anchorY+height?params.clipBottom:params.anchorY+height;
+            const LONG span=params.clipEnd-params.clipStart;
+            const RECT dest={mirror?params.anchorX-span:params.anchorX,top,mirror?params.anchorX:params.anchorX+span,bottom};
+            const RECT src={params.clipStart,top-params.anchorY,params.clipEnd,bottom-params.anchorY};
+            ReferencePlacement(target,dest,src,mirror,params.flags);
+        }
         const long long originX=mirror?static_cast<long long>(params.anchorX)+params.clipStart-logicalW:
             static_cast<long long>(params.anchorX)-params.clipStart;
         auto asset=[&](t5c::render::ResidentSpriteBatch& b,const NckGpuSprite& m) {
@@ -635,6 +656,8 @@ private:
     bool probeFailed_=false;
     bool live_=false,liveDone_=false,resident_=false;
     unsigned liveCandidates_=0;
+    Phase referencePhase_=Terrain;
+    unsigned referenceWorld_=0; int referenceX_=0,referenceY_=0;
     unsigned initializedWidth_=0,initializedHeight_=0;
     bool inShadowPass_=false;
     unsigned probeWidth_=0,probeHeight_=0;

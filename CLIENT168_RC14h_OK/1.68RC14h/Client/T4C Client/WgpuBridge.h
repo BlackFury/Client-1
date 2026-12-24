@@ -363,8 +363,25 @@ public:
                             for(unsigned i=0;i<nck.draws.size();++i) {
                                 const auto& a=nck.drawAssets[i]; if(a.name.empty()) continue;
                                 T5CWorldRgbaView v={};
-                                if(t5c_world_sprite_rgba(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height,&v) &&
-                                    worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror)) ++accepted;
+                                const bool found=t5c_world_sprite_rgba(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height,&v)!=0;
+                                const bool uploaded=found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror)!=0;
+                                if(uploaded) ++accepted;
+                                if(a.name=="RockDoor1" && a.width==40 && a.height==99 && t5c::render::EnvEquals("T5C_REFERENCE_ROCKDOOR1","1")) {
+                                    // Ownership in this staged frame, not proof of actual presentation.
+                                    const auto& d=nck.draws[i];
+                                    unsigned owners=0;
+                                    for(unsigned yy=0;yy<d.height;++yy) for(unsigned xx=0;xx<d.width;++xx) {
+                                        const auto o=nck.owners[static_cast<size_t>(d.y+yy)*world.width+d.x+xx];
+                                        if(o!=t5c::render::ResidentSpriteBatch::Conflict && (o&t5c::render::ResidentSpriteBatch::DrawMask)==i+1) ++owners;
+                                    }
+                                    static ULONGLONG next=0;
+                                    const auto now=GetTickCount64();
+                                    if(now>=next) {
+                                        next=now+1000;
+                                        char msg[256]={};sprintf_s(msg,sizeof(msg),"sprite-reference: RockDoor1 stem=s-526f636b446f6f7231-40x99 found=%u gpu_staged=%u owned_pixels=%u dest=(%u,%u,%u,%u) crop=(%u,%u) mirror=%u presented=unverified",
+                                            found?1u:0u,uploaded?1u:0u,owners,d.x,d.y,d.width,d.height,a.cropX,a.cropY,a.mirror);Log(msg);
+                                    }
+                                }
                             }
                             if(accepted && (residentStaged_==0 || residentStaged_%150==0)) {
                                 char msg[128]={};sprintf_s(msg,sizeof(msg),"world-hd: %u native RGBA8 draw replacements staged",accepted);Log(msg);

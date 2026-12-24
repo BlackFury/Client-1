@@ -17,6 +17,7 @@
 #include "RustSpriteNck.h"
 #include "RustSpriteResource.h"
 #include "RenderLaunch.h"
+#include "SpriteReferenceDiagnostic.h"
 #include <new>
 #include <limits.h>
 
@@ -429,7 +430,7 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
         switch (sprite->Header.dwCompType)
         {
         case COMP_DD:
-            loaded = LoadSprite_DD(&sprite, &nativeMetadata, dwOffsetData);
+            loaded = LoadSprite_DD(&sprite, &nativeMetadata, lpszID, dwOffsetData);
             break;
         case COMP_NCK:
             loaded = LoadSprite_NCK(&sprite, &nativeMetadata, lpszID, lpPal, iPalIndex, dwOffsetData);
@@ -476,6 +477,10 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
             sprite.Header.ushTransColor <= 255)) &&
         ReadOuterSprite(m_pDataBuffer[ii->dwDataFileIndex], sprite, dwDataCompIndex);
 
+    if (ok && t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) {
+        const BYTE* actualPal=lpPal?lpPal:CV2PalManager::GetInstance()->GetPal(lpszID,1);
+        t5c::sprite_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,actualPal,COMP_NCK,0);
+    }
 	if (ok && expand)
 	{
 		const size_t decodedSize = stride * height;
@@ -549,6 +554,10 @@ bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 
 		// on dois construire la surface directX et changer le type
 		// pour dire que maintenant il est non compresser...
+        if(t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) {
+            const BYTE* actualPal=lpPal?lpPal:CV2PalManager::GetInstance()->GetPal(lpszID,1);
+            t5c::sprite_reference::Source(lpszID,sprite,pchUnpack,dwTailleUnc,actualPal,COMP_ZIP,static_cast<unsigned>(stride));
+        }
 		LoadSpriteUnpack_DD(lplpSpriteInfo, ii, pchUnpack, dwTailleUnc, lpszID, lpPal);
 
 		if (pchUnpack)
@@ -571,7 +580,7 @@ bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 // Load a Sprite RAW.
 // 
 //////////////////////////////////////////////////////////////////////////////////////////
-bool CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, int dwDataCompIndex)
+bool CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii, LPCTSTR lpszID, int dwDataCompIndex)
 {
 	V2SPRITEINFO& sprite = **lplpSpriteInfo;
 	if (!ReadOuterSprite(m_pDataBuffer[ii->dwDataFileIndex], sprite, dwDataCompIndex))
@@ -606,6 +615,8 @@ bool CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii,
 	if (CV2PalManager::GetInstance()->m_plRefPal.GetPalette() == nullptr)
 		CV2PalManager::GetInstance()->m_plRefPal.LoadPalette("Bright1");
 	LPBYTE lpPal = CV2PalManager::GetInstance()->GetPal("", 1);
+    if(t5c::sprite_reference::Enabled())
+        t5c::sprite_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,lpPal,COMP_DD,wWidth);
 	BlitIndexedSprite((*lplpSpriteInfo)->Data.lpDDSurface,
 		(*lplpSpriteInfo)->Data.lpbChunck, (*lplpSpriteInfo)->Header.dwDataUnpack,
 		lpPal, wWidth, wHeight);

@@ -80,7 +80,7 @@ typedef class CV2Database
       DWORD LoadSprite    (LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DWORD dwRelativeIndex,LPBYTE lpPal, int iPalIndex); // Load a Sprite Type.
       bool  LoadSprite_NCK(LPV2SPRITEINFO *, LPDATAHEADER ii,LPCTSTR lpszID,LPBYTE lpPal, int iPalIndex, int dwDataCompIndex);	// Load a g_V2Database.LoadSprite No Color Keying.
       bool  LoadSprite_ZIP(LPV2SPRITEINFO *, LPDATAHEADER ii,LPCTSTR lpszID,LPBYTE lpPal, int iPalIndex, int dwDataCompIndex);	// Load a g_V2Database.LoadSprite No Color Keying.
-      bool  LoadSprite_DD (LPV2SPRITEINFO *, LPDATAHEADER ii, int dwDataCompIndex);	// Load a g_V2Database.LoadSprite RAW,
+      bool  LoadSprite_DD (LPV2SPRITEINFO *, LPDATAHEADER ii, LPCTSTR lpszID, int dwDataCompIndex);	// Load a g_V2Database.LoadSprite RAW,
 
       void  LoadSpriteUnpack_DD(LPV2SPRITEINFO *,LPDATAHEADER ii,BYTE *pchUnpackData,size_t unpackedSize,LPCTSTR lpszID,LPBYTE lpPal);
       void  GetOffsetAndDB(LPSTR, long &dwOffset, char &bDB );
