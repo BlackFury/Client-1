@@ -1,4 +1,6 @@
 mod pixels;
+#[cfg(any(target_os = "windows",test))]
+mod capture_bmp;
 mod sprite_layer;
 #[cfg(target_os = "windows")]
 mod native_frame;
@@ -17,6 +19,59 @@ mod windows_presenter {
     use super::{native_frame::{self, NativeFramePipeline}, sprite_gpu::SpriteLayer, sprite_layer::{self, Placement}};
     use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
     use std::{ffi::c_void, fs::OpenOptions, io::Write, num::NonZeroIsize, panic::{catch_unwind, AssertUnwindSafe}, ptr, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+
+    use std::{os::windows::ffi::OsStringExt, path::{Path,PathBuf}};
+
+    // A one-shot capture reads the actual swap-chain image when supported.
+    // Otherwise an identical render pass targets a same-format offscreen image.
+    struct Capture {
+        texture:Option<wgpu::Texture>,
+        buffer:wgpu::Buffer,
+        pitch:u32,
+        bgra:bool,
+    }
+    impl Capture {
+        fn new(device:&wgpu::Device,config:&wgpu::SurfaceConfiguration)->Option<Self> {
+            let bgra=match config.format {
+                wgpu::TextureFormat::Bgra8Unorm|wgpu::TextureFormat::Bgra8UnormSrgb=>true,
+                wgpu::TextureFormat::Rgba8Unorm|wgpu::TextureFormat::Rgba8UnormSrgb=>false,
+                _=>return None,
+            };
+            let pitch=(config.width*4+255)&!255;
+            let size=u64::from(pitch)*u64::from(config.height);
+            if size>device.limits().max_buffer_size || config.width>8192 || config.height>8192 {return None;}
+            let texture=if config.usage.contains(wgpu::TextureUsages::COPY_SRC) {None} else {
+                Some(device.create_texture(&wgpu::TextureDescriptor {
+                    label:Some("T5C screenshot composition"),size:wgpu::Extent3d {width:config.width,height:config.height,depth_or_array_layers:1},
+                    mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:config.format,
+                    usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[],
+                }))
+            };
+            let buffer=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C screenshot readback"),
+                size,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
+            Some(Self {texture,buffer,pitch,bgra})
+        }
+        fn encode(&self,encoder:&mut wgpu::CommandEncoder,swapchain:&wgpu::Texture,width:u32,height:u32) {
+            encoder.copy_texture_to_buffer(wgpu::ImageCopyTexture {texture:self.texture.as_ref().unwrap_or(swapchain),
+                mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+                wgpu::ImageCopyBuffer {buffer:&self.buffer,layout:wgpu::ImageDataLayout {
+                    offset:0,bytes_per_row:Some(self.pitch),rows_per_image:Some(height)}},
+                wgpu::Extent3d {width,height,depth_or_array_layers:1});
+        }
+        fn save(&self,device:&wgpu::Device,dir:&Path,width:u32,height:u32)->Result<PathBuf,String> {
+            let slice=self.buffer.slice(..);
+            let (tx,rx)=std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read,move |r| {let _=tx.send(r);});
+            device.poll(wgpu::Maintain::Wait);
+            rx.recv().map_err(|e|e.to_string())?.map_err(|e|e.to_string())?;
+            let result={
+                let pixels=slice.get_mapped_range();
+                super::capture_bmp::save(dir,&pixels,width,height,self.pitch,self.bgra).map_err(|e|e.to_string())
+            };
+            self.buffer.unmap();
+            result
+        }
+    }
 
     fn log(message: &str) {
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open("T5C-render.log") {
@@ -124,6 +179,9 @@ mod windows_presenter {
             let caps = surface.get_capabilities(&adapter);
             if let Some(fmt) = caps.formats.iter().find(|f| f.is_srgb()) { config.format = *fmt; }
             config.present_mode = wgpu::PresentMode::Fifo;
+            if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+                config.usage|=wgpu::TextureUsages::COPY_SRC;
+            }
             device.push_error_scope(wgpu::ErrorFilter::Validation);
             surface.configure(&device, &config);
             let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -308,13 +366,13 @@ mod windows_presenter {
             Ok(())
         }
 
-        fn present(&mut self, width: u32, height: u32) -> Result<(), String> {
+        fn present(&mut self, width: u32, height: u32,capture_dir:Option<&Path>) -> Result<bool, String> {
             self.replay=None;
             let resident_ready=std::mem::take(&mut self.resident_ready);
             let motion_pending=self.motion_pending.take();
             let sprite_stats=std::mem::take(&mut self.resident_sprite_ready);
             let sprite_count = self.sprites.as_mut().map_or(0,SpriteLayer::take);
-            if width == 0 || height == 0 { return Ok(()); }
+            if width == 0 || height == 0 { return Ok(false); }
             if self.failed.load(Ordering::Acquire) || width > self.device.limits().max_texture_dimension_2d || height > self.device.limits().max_texture_dimension_2d {
                 return Err("device failed or invalid output size".into());
             }
@@ -335,10 +393,12 @@ mod windows_presenter {
                 Err(e) => {
                     self.missed_frames = self.missed_frames.saturating_add(1);
                     if self.missed_frames > 5 { return Err(format!("repeated surface errors: {e}")); }
-                    return Ok(());
+                    return Ok(false);
                 }
             };
             let view = output.texture.create_view(&Default::default());
+            let capture=capture_dir.and_then(|_|Capture::new(&self.device,&self.config));
+            let capture_view=capture.as_ref().and_then(|c|c.texture.as_ref()).map(|t|t.create_view(&Default::default()));
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("T5C present") });
             let mut motion_active=false;
             if let Some(((snapshot,actor_keys),(lit,reference,epoch)))=motion_pending.zip(
@@ -368,9 +428,9 @@ mod windows_presenter {
             let mut rgba_drawn = 0;
             let mut packed_drawn = 0;
             let mut debug_drawn=false;
-            {
+            for target in std::iter::once(&view).chain(capture_view.as_ref()) {
                 let attachments = [Some(wgpu::RenderPassColorAttachment {
-                    view: &view, resolve_target: None,
+                    view: target, resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })];
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -395,9 +455,19 @@ mod windows_presenter {
                     (sprite_drawn,ui_drawn,rgba_drawn,packed_drawn) = layer.draw(&mut pass,sprite_count,[width,height]);
                 }
             }
+            if let Some(c)=&capture { c.encode(&mut encoder,&output.texture,width,height); }
             self.queue.submit(Some(encoder.finish()));
             output.present();
             self.presented_count=self.presented_count.wrapping_add(1);
+            let saved=match (capture_dir,capture.as_ref()) {
+                (Some(dir),Some(c))=>match c.save(&self.device,dir,width,height) {
+                    Ok(path)=>{log(&format!("screenshot: GPU final {}x{} saved {}; source={}",width,height,path.display(),
+                        if c.texture.is_some() {"identical offscreen composition"} else {"swapchain"}));true},
+                    Err(e)=>{log(&format!("screenshot: GPU export failed: {e}"));false},
+                },
+                (Some(_),None)=>{log("screenshot: surface format/size unsupported");false},
+                _=>false,
+            };
             self.replay=Some((resident.is_some(),sprite_count));
             if motion_active {
                 if let Some(message)=self.motion.as_mut().and_then(|m|m.presented(false)) {log(&message);}
@@ -464,7 +534,7 @@ mod windows_presenter {
                 log(&format!("first frame presented at {width}x{height}"));
                 self.presented_first = true;
             }
-            Ok(())
+            Ok(saved)
         }
         // A successful original presentation owns all immutable resources.
         // Re-use the exact composed light/reference textures and ordered
@@ -899,6 +969,16 @@ mod windows_presenter {
         i32::from(result.unwrap_or(false))
     }
     #[no_mangle]
+    pub extern "C" fn t5c_wgpu_world_crop(handle:*mut c_void,x:u32,y:u32,w:u32,h:u32)->i32 {
+        if handle.is_null() {return 0;}
+        let result=catch_unwind(AssertUnwindSafe(|| {
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            if !p.resident_ready {return false;}
+            p.resident.as_ref().map_or(false,|r|r.set_crop(&p.queue,[x,y,w,h]).is_ok())
+        }));
+        i32::from(result.unwrap_or(false))
+    }
+    #[no_mangle]
     pub extern "C" fn t5c_wgpu_world_hd_sprite(handle:*mut c_void,index:u32,pixels:*const u8,len:usize,
         w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32)->i32 {
         // Missing/bad artwork is normal, does not invalidate the presenter.
@@ -946,8 +1026,22 @@ mod windows_presenter {
     pub unsafe extern "C" fn t5c_wgpu_present(handle: *mut c_void, w: u32, h: u32) -> i32 {
         ffi_result(catch_unwind(AssertUnwindSafe(|| {
             if handle.is_null() { return Err("null presenter".into()); }
-            unsafe { &mut *handle.cast::<Presenter>() }.present(w, h)
+            unsafe { &mut *handle.cast::<Presenter>() }.present(w,h,None).map(|_|())
         })))
+    }
+
+    // 0: presentation error; 1: normal present/no capture; 2: final BMP saved.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_present_capture(handle:*mut c_void,w:u32,h:u32,
+        directory:*const u16,len:usize)->i32 {
+        if handle.is_null() || directory.is_null() || len==0 || len>32767 {return 0;}
+        match catch_unwind(AssertUnwindSafe(|| {
+            let path=PathBuf::from(std::ffi::OsString::from_wide(unsafe {std::slice::from_raw_parts(directory,len)}));
+            unsafe {&mut *handle.cast::<Presenter>()}.present(w,h,Some(&path))
+        })) {
+            Ok(Ok(true))=>2,Ok(Ok(false))=>1,
+            Ok(Err(e))=>{log(&e);0},Err(_)=>{log("capture presentation panic contained");0}
+        }
     }
 
     #[no_mangle]

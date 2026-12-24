@@ -25,6 +25,8 @@ class WgpuBridge {
     typedef int (__cdecl *UploadFn)(void*, const unsigned char*, size_t, unsigned, unsigned,
                                     size_t, unsigned, unsigned, unsigned, unsigned);
     typedef int (__cdecl *PresentFn)(void*, unsigned, unsigned);
+    typedef int (__cdecl *PresentCaptureFn)(void*,unsigned,unsigned,const wchar_t*,size_t);
+    typedef int (__cdecl *WorldCropFn)(void*,unsigned,unsigned,unsigned,unsigned);
     typedef unsigned long long (__cdecl *PresentedCountFn)(void*);
     typedef int (__cdecl *RefreshFn)(void*,unsigned,unsigned,int,int);
     typedef int (__cdecl *MotionFn)(void*,unsigned,unsigned,int,int,unsigned long long,
@@ -68,6 +70,8 @@ class WgpuBridge {
     CreateFn create_;
     UploadFn upload_;
     PresentFn present_;
+    PresentCaptureFn presentCapture_=nullptr;
+    WorldCropFn worldCrop_=nullptr;
     PresentedCountFn presentedCount_=nullptr;
     RefreshFn refresh_=nullptr;
     MotionFn motion_=nullptr;
@@ -122,6 +126,8 @@ class WgpuBridge {
         create_ = reinterpret_cast<CreateFn>(GetProcAddress(dll_, "t5c_wgpu_create"));
         upload_ = reinterpret_cast<UploadFn>(GetProcAddress(dll_, "t5c_wgpu_upload"));
         present_ = reinterpret_cast<PresentFn>(GetProcAddress(dll_, "t5c_wgpu_present"));
+        presentCapture_=reinterpret_cast<PresentCaptureFn>(GetProcAddress(dll_,"t5c_wgpu_present_capture"));
+        worldCrop_=reinterpret_cast<WorldCropFn>(GetProcAddress(dll_,"t5c_wgpu_world_crop"));
         presentedCount_=reinterpret_cast<PresentedCountFn>(GetProcAddress(dll_,"t5c_wgpu_presented_count"));
         refresh_=reinterpret_cast<RefreshFn>(GetProcAddress(dll_,"t5c_wgpu_refresh_world"));
         motion_=reinterpret_cast<MotionFn>(GetProcAddress(dll_,"t5c_wgpu_world_motion"));
@@ -331,7 +337,7 @@ public:
         if (world.ready) {
             world.ready=false;
             if (residentWorld_ && !residentWorldFailed_ &&
-                world.width==desc.dwWidth && world.height==desc.dwHeight) {
+                world.width==desc.dwWidth && world.height==desc.dwHeight && (!world.Zoomed() || worldCrop_)) {
                 const auto& nck=world.sprites;
                 // The pre-light upload contains holes only for validated owned
                 // pixels. Never send that source to an old/non-sprite ABI.
@@ -349,6 +355,20 @@ public:
                         residentWorld_(presenter_,world.source.data(),world.source.size(),world.light.data(),world.light.size(),
                             world.reference.data(),world.reference.size(),world.width,world.height,world.mode,world.mask,world.shift)!=0;
                     if (staged) {
+                        if (world.Zoomed() && !worldCrop_(presenter_,world.cropX,world.cropY,world.cropW,world.cropH)) {
+                            // Re-upload on the normal CPU fallback path instead
+                            // of presenting a resident stage with wrong geometry.
+                            Log("world crop rejected; replaying complete CPU frame");
+                            return false;
+                        }
+                        static thread_local unsigned previousCrop[4]={};
+                        if (previousCrop[0]!=world.cropX || previousCrop[1]!=world.cropY ||
+                            previousCrop[2]!=world.cropW || previousCrop[3]!=world.cropH) {
+                            previousCrop[0]=world.cropX;previousCrop[1]=world.cropY;
+                            previousCrop[2]=world.cropW;previousCrop[3]=world.cropH;
+                            char msg[160]={};sprintf_s(msg,sizeof(msg),"world-crop: x=%u y=%u w=%u h=%u; GPU composition staged",
+                                world.cropX,world.cropY,world.cropW,world.cropH);Log(msg);
+                        }
                         const auto& shadow=nck.commonShadows;
                         if(commonShadows_ && shadow.visible && !shadow.packed.empty() &&
                             commonShadows_(presenter_,shadow.packed.data(),shadow.packed.size())) {
@@ -395,7 +415,7 @@ public:
                         const auto& motion=t5c::render::WorldMotion();
                         // Stage only complete, unzoomed resident world updates
                         // eligible for retained-cursor high-frequency presents.
-                        if (retainCursor && motion_ && motion.ready) {
+                        if (retainCursor && !world.Zoomed() && motion_ && motion.ready) {
                             static const bool actorIds=!t5c::render::EnvEquals("T5C_WORLD_GPU_ACTOR_IDS","0");
                             const bool tagged=actorIds && motionTagged_ && nck.owned &&
                                 motionTagged_(presenter_,motion.sequence,motion.world,motion.cameraX,motion.cameraY,
@@ -493,13 +513,20 @@ public:
             }
         }
         const auto before=presentedCount_?presentedCount_(presenter_):0;
-        if (!present_(presenter_, static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom))) {
+        auto& screenshot=t5c::render::FrameScreenshot();
+        int presentResult=0;
+        if (!screenshot.directory.empty() && !screenshot.saved && presentCapture_) {
+            presentResult=presentCapture_(presenter_,static_cast<unsigned>(rect.right),static_cast<unsigned>(rect.bottom),
+                screenshot.directory.data(),screenshot.directory.size());
+            screenshot.saved=presentResult==2;
+        } else presentResult=present_(presenter_, static_cast<unsigned>(rect.right), static_cast<unsigned>(rect.bottom));
+        if (!presentResult) {
             Disable("falling back to native GDI: presentation failed");
             return false;
         }
         if (debugOverlay_.Active())
             debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
-        if (retainCursor && refresh_ && presentedCount_ && presentedCount_(presenter_)!=before) {
+        if (retainCursor && !world.Zoomed() && refresh_ && presentedCount_ && presentedCount_(presenter_)!=before) {
             refreshReady_=true;cursorX_=cursorX;cursorY_=cursorY;
             refreshW_=static_cast<unsigned>(rect.right);refreshH_=static_cast<unsigned>(rect.bottom);
         }

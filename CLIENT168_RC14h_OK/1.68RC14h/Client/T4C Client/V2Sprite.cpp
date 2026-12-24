@@ -1075,7 +1075,13 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                   ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::CopyAndOutline);
             }
             else
-               ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &sourceRect, DDBLTFAST_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLTFAST_SRCCOLORKEY : NULL));
+               // The packed source is already mirrored; only the original HD asset
+               // needs the mirror metadata. Clipping is in mirrored draw order.
+               t5c::world_capture::FrameScope::RawBlt(ToBlit,lpNewSurface,destRect,sourceRect,
+                  m_lpV2SpriteInfo->Header.ushTransparency!=0,
+                  !bSemiTrans && chAlphaLevel==255 && wTransOption<=3 && Format==0 &&
+                  (FX->dwFX & ~(FX_NOCORRECTION|FX_LEFTRIGHTMIRROR))==0 && Clip && !Wrap,m_strName,
+                  m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight,true);
          }
          lpNewSurface->Release();
       } 

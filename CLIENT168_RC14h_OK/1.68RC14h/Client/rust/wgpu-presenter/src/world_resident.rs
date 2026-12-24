@@ -10,7 +10,8 @@ pub const MAX_SPRITES:usize=32;
 const HD_HEADER:usize=MAX_SPRITES*32;
 const HD_BYTES:usize=16*1024*1024+HD_HEADER;
 const SHADOW_FLAG_AT:usize=16+MAX_SPRITES*4;
-pub(crate) const LIGHT_PARAM_BYTES:usize=SHADOW_FLAG_AT+16;
+const CROP_AT:usize=SHADOW_FLAG_AT+16;
+pub(crate) const LIGHT_PARAM_BYTES:usize=CROP_AT+16;
 pub const MAX_SPRITE_BYTES:usize=5*1024*1024;
 pub const NCK:u32=0;
 pub const RAW:u32=1;
@@ -227,6 +228,9 @@ impl ResidentWorld {
         self.draw_count=sprite_count as usize;
         let mut bytes=[0u8;LIGHT_PARAM_BYTES]; for (i,v) in [desc.mode,desc.mask,desc.step,sprite_count].into_iter().enumerate() {
             bytes[i*4..i*4+4].copy_from_slice(&v.to_le_bytes());}
+        for (i,v) in [0u32,0,desc.width,desc.height].into_iter().enumerate() {
+            bytes[CROP_AT+i*4..CROP_AT+i*4+4].copy_from_slice(&v.to_le_bytes());
+        }
         queue.write_buffer(&self.params,0,&bytes);
         let rv=t.reference.create_view(&Default::default());let fv=final_texture.create_view(&Default::default());
         let ov=t.owners.create_view(&Default::default());let lv=t.light.create_view(&Default::default());
@@ -244,6 +248,16 @@ impl ResidentWorld {
                 wgpu::BindGroupEntry {binding:9,resource:self.hd.as_entire_binding()},
                 wgpu::BindGroupEntry {binding:10,resource:wgpu::BindingResource::TextureView(&sh)}]}));
         Ok(stats)
+    }
+    pub fn set_crop(&self,queue:&wgpu::Queue,crop:[u32;4])->Result<(),String> {
+        let t=self.targets.as_ref().ok_or("world crop targets")?;
+        let [x,y,w,h]=crop;
+        if self.compose_bind.is_none() || w==0 || h==0 || x>t.dims[0] || y>t.dims[1] ||
+            w>t.dims[0]-x || h>t.dims[1]-y {return Err("invalid world crop".into());}
+        let mut bytes=[0u8;16];
+        for (f,v) in bytes.chunks_exact_mut(4).zip(crop) { f.copy_from_slice(&v.to_le_bytes()); }
+        queue.write_buffer(&self.params,CROP_AT as u64,&bytes);
+        Ok(())
     }
     pub fn stage_common_shadows(&self,queue:&wgpu::Queue,pixels:&[u8])->Result<(),String> {
         let t=self.targets.as_ref().ok_or("common shadow targets")?;
@@ -442,6 +456,49 @@ mod tests {
         let out=render_output(&device,&queue,&r,[4,4],format);
         assert_eq!(&out[0..4],&rgb(0xffff));assert_eq!(&out[4..8],&rgb(0xffff));
         eprintln!("GPU world HD native RGBA8 subpixels, mirroring, cache and legacy reset PASS ({:?})",adapter.get_info().backend);
+    }
+
+    #[test]
+    fn headless_cropped_mirror_hd_preserves_screen_overlay_and_resets() {
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("world zoom test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("cropped HD test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let format=wgpu::TextureFormat::Rgba8Unorm;
+        let mut r=ResidentWorld::new(&device,format).unwrap();
+        let desc=LightDesc {width:4,height:4,mode:1,mask:65535,step:0};
+        let mut source=[0x001fu16;16];source[5]=0;
+        let mut reference=source;reference[5]=0xffff;
+        let mut final_pixels=[0u16;16];
+        for y in 0..4 {for x in 0..4 {final_pixels[y*4+x]=reference[(1+y/2)*4+1+x/2];}}
+        final_pixels[0]=0xf800; // UI on the post-stretch CPU image
+        let final_texture=texture(&device,"zoom final",[4,4],native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
+        native_frame::upload(&queue,&final_texture,&words(&final_pixels),4,4,8).unwrap();
+        let mut owners=[0u8;16];owners[5]=1;
+        let draws=[SpriteDraw {x:1,y:1,width:1,height:1,format:RAW,..Default::default()}];
+        let sprites=SpriteInput {owners:&owners,draws:&draws,pixels:&[255,255,0,0],owned:1};
+        let hd:Vec<u8>=(0..16).flat_map(|i|[i*13,255-i*13,7,255]).collect();
+        r.stage_with_sprites(&device,&queue,desc,&words(&source),&[0,0],&words(&reference),&final_texture,Some(&sprites)).unwrap();
+        assert!(r.set_crop(&queue,[3,3,2,2]).is_err());
+        r.set_crop(&queue,[1,1,2,2]).unwrap();
+        r.stage_hd(&queue,0,&hd,8,2,2,1,0,1).unwrap();
+        let out=render_output(&device,&queue,&r,[8,8],format);
+        assert_eq!(&out[0..4],&rgb(0xf800)); // unscaled overlay
+        assert_eq!(&out[8..12],&hd[16..20]); // mirrored original texel 4, clipped cropX=1
+        assert_eq!(&out[16..20],&rgb(0x001f)); // world outside draw
+        r.stage_hd(&queue,0,&hd,8,2,2,1,0,0).unwrap();
+        let out=render_output(&device,&queue,&r,[8,8],format);
+        assert_eq!(&out[8..12],&hd[12..16]); // direct original texel 3
+        native_frame::upload(&queue,&final_texture,&words(&reference),4,4,8).unwrap();
+        r.stage_with_sprites(&device,&queue,desc,&words(&source),&[0,0],&words(&reference),&final_texture,Some(&sprites)).unwrap();
+        r.stage_hd(&queue,0,&hd,8,2,2,1,0,1).unwrap();
+        let out=render_output(&device,&queue,&r,[8,8],format);
+        assert_eq!(&out[0..4],&rgb(0x001f)); // fresh stage reset: full crop
+        assert_eq!(&out[(2*8+2)*4..(2*8+3)*4],&hd[20..24]);
+        eprintln!("GPU cropped world HD, clipped mirror, screen overlay and crop reset PASS");
     }
 
     #[test]

@@ -27,6 +27,7 @@ struct GeoLight {
     mode:u32, mask:u32, step:u32, sprite_count:u32,
     actor_tags:array<vec4<u32>,8>,
     common_active:vec4<u32>,
+    crop:vec4<u32>,
 }
 @group(0) @binding(3) var geo_owners:texture_2d<u32>;
 @group(0) @binding(4) var<storage,read> geo_draws:array<GeoDraw>;
@@ -46,12 +47,20 @@ fn unpack565(p: u32) -> vec3<f32> {
 fn compose(in: VertexOut) -> vec3<f32> {
     let size = vec2<i32>(textureDimensions(cpu_final));
     let coord = clamp(vec2<i32>(in.uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
+    let origin=geo_light.crop.xy;
+    let extent=geo_light.crop.zw;
+    // Match the native surface's integer nearest-neighbour stretch for the
+    // CPU comparison. UI and text retain their original screen coordinates.
+    let reference_coord=vec2<i32>(origin+vec2<u32>(coord)*extent/vec2<u32>(size));
     let final_pixel = textureLoad(cpu_final, coord, 0).r;
-    let before_overlay = textureLoad(cpu_reference, coord, 0).r;
+    let before_overlay = textureLoad(cpu_reference, reference_coord, 0).r;
     if final_pixel != before_overlay {
         return unpack565(final_pixel);
     }
-    return hd_color(coord,fract(in.uv*vec2<f32>(size)),textureLoad(lit_world, coord, 0).rgb);
+    // Evaluate the GPU world continuously inside the exact legacy crop.
+    let logical=vec2<f32>(origin)+in.uv*vec2<f32>(extent);
+    let world_coord=clamp(vec2<i32>(logical),vec2<i32>(origin),vec2<i32>(origin+extent)-vec2<i32>(1));
+    return hd_color(world_coord,fract(logical),textureLoad(lit_world, world_coord, 0).rgb);
 }
 fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
     return select(pow((v + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)), v / vec3<f32>(12.92), v <= vec3<f32>(0.04045));

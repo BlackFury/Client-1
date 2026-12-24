@@ -12005,7 +12005,7 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
          SpriteZoom.dwFlags           = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH;
          SpriteZoom.ddsCaps.dwCaps    = DDSCAPS_SYSTEMMEMORY;
          SpriteZoom.dwWidth           = g_Global.GetScreenW();
-         SpriteZoom.dwHeight          = g_Global.GetScreenW();
+         SpriteZoom.dwHeight          = g_Global.GetScreenH();
          
          DXDErrorHandle(lpDXDirectDraw->CreateGameSurface(&SpriteZoom, &lpBackBuffer, NULL), "Surface Zoom");
          lpBackBuffer->Lock(NULL, &Surface, DDLOCK_WAIT | DDLOCK_SURFACEMEMORYPTR, NULL);
@@ -12041,7 +12041,8 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
          rcNewScr.bottom = rcNewScr.top +dwNewHeight;
         
          LPDIRECTDRAWSURFACE ToBlit = lpDXDirectDraw->GetBackBufferDirect();
-         ToBlit->Blt(&destRectTmp, lpBackBuffer, &rcNewScr, DDBLT_WAIT,NULL);
+         const HRESULT zoomBlit=ToBlit->Blt(&destRectTmp, lpBackBuffer, &rcNewScr, DDBLT_WAIT,NULL);
+         t5c::render::SetResidentCrop(rcNewScr.left,rcNewScr.top,dwNewWidth,dwNewHeight,zoomBlit==DD_OK);
          lpBackBuffer->Release();
          
  

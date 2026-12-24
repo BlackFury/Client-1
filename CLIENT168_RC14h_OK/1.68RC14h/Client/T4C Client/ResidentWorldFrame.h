@@ -7,6 +7,7 @@
 #include <vector>
 #include <cstring>
 #include <chrono>
+#include <string>
 
 namespace t5c { namespace render {
 
@@ -33,16 +34,37 @@ struct ResidentWorldFrame {
     ResidentSpriteBatch sprites;
     std::vector<unsigned char> source, light, reference;
     unsigned width=0,height=0,mode=0,mask=0,shift=0;
+    unsigned cropX=0,cropY=0,cropW=0,cropH=0;
+    bool Zoomed() const { return cropX!=0 || cropY!=0 || cropW!=width || cropH!=height; }
     bool ready=false;
 };
 inline ResidentWorldFrame& ResidentFrame() {
     static thread_local ResidentWorldFrame frame;
     return frame;
 }
+// Exact rectangle passed to the legacy RGB565 stretch. An invalid or failed
+// stretch must never present the unzoomed GPU world over the CPU frame.
+inline void SetResidentCrop(long x,long y,long w,long h,bool blitOK) {
+    auto& f=ResidentFrame();
+    if (!f.ready) return;
+    if (!blitOK || x<0 || y<0 || w<=0 || h<=0 ||
+        static_cast<unsigned long long>(x)+w>f.width ||
+        static_cast<unsigned long long>(y)+h>f.height) { f.ready=false;return; }
+    f.cropX=static_cast<unsigned>(x);f.cropY=static_cast<unsigned>(y);
+    f.cropW=static_cast<unsigned>(w);f.cropH=static_cast<unsigned>(h);
+}
+struct ScreenshotRequest {
+    std::wstring directory;
+    bool saved=false;
+};
+inline ScreenshotRequest& FrameScreenshot() {
+    static thread_local ScreenshotRequest request;
+    return request;
+}
 inline void ClearResidentFrame() { auto& f=ResidentFrame();f.ready=false;f.sprites.Reset();WorldMotion().Reset(); }
 
 // The old light loops operate on aligned 2x2 logical pixels. Limit this
-// migration to the full-frame, unzoomed, zero-offset path. Other geometry
+// migration to the full-frame, zero-offset path before the zoom stretch. Other geometry
 // remains the historical CPU renderer.
 class ResidentLightCapture {
 public:
@@ -60,7 +82,7 @@ public:
             if (!reported) {
                 reported=true;
                 char msg[160]={};
-                sprintf_s(msg,sizeof(msg),"unsupported geometry; CPU fallback logical=%ux%u pitch=%ld/%ld unzoomed_full=%u",
+                sprintf_s(msg,sizeof(msg),"unsupported geometry; CPU fallback logical=%ux%u pitch=%ld/%ld logical_full=%u",
                     w,h,sp,dp,geometrySupported?1u:0u);
                 TraceRenderLaunch("world-resident",msg);
             }
@@ -86,6 +108,7 @@ public:
                 f.light.assign(p,p+n);
             }
             f.width=w; f.height=h;
+            f.cropX=f.cropY=0;f.cropW=w;f.cropH=h;
             // Prepare alters only the immutable upload copy, never the CPU surface.
             if (ResidentSpritesEnabled()) {
                 const auto started=std::chrono::steady_clock::now();

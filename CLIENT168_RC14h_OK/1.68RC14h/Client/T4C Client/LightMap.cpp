@@ -255,7 +255,7 @@ void LightMap::MakeLightingFX(LPBYTE lpbDest, LPBYTE lpbSource, long lDPitch, lo
    const bool simple = g_SaveGame.GetOptionsParam()->bLightHightGraph != FALSE;
    t5c::render::ResidentLightCapture resident(lpbSource,lpbDest,lSPitch,lDPitch,lpwLightMap,
        g_Global.GetScreenW(),g_Global.GetScreenH(),simple,
-       xPos==0 && yPos==0 && g_Global.GetZoomStatus()==0 &&
+       xPos==0 && yPos==0 && g_Global.GetZoomStatus()>=0 &&
        g_Global.GetScreenW()==g_Global.GetDisplayW() && g_Global.GetScreenH()==g_Global.GetDisplayH() &&
        g_Global.GetScreenWDiv2()==g_Global.GetScreenW()/2 && g_Global.GetScreenHDiv2()==g_Global.GetScreenH()/2);
    if (simple) 

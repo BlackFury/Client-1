@@ -212,7 +212,7 @@ public:
     // Called at the exact legacy RAW BltFast branch after all legacy geometry
     // corrections/clipping. Never suppress the CPU draw; keep its HRESULT.
     static HRESULT RawBlt(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
-                          RECT& destination,RECT& sourceRect,bool keyed,bool simple,const std::string& name,unsigned logicalW,unsigned logicalH) {
+                          RECT& destination,RECT& sourceRect,bool keyed,bool simple,const std::string& name,unsigned logicalW,unsigned logicalH,bool mirrored=false) {
         const DWORD flags=DDBLTFAST_WAIT | (keyed ? DDBLTFAST_SRCCOLORKEY : 0);
         auto* current=Active();
         auto rawDraw=[&]() {
@@ -257,7 +257,7 @@ public:
                         static_cast<unsigned>(destination.top),static_cast<unsigned>(w),static_cast<unsigned>(h),
                         keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,actor,
                         underlay?before.data():nullptr,underlay?before.size():0))
-                    batch.SetLastAsset(name,logicalW,logicalH,sourceRect.left,sourceRect.top,false);
+                    batch.SetLastAsset(name,logicalW,logicalH,sourceRect.left,sourceRect.top,mirrored);
                 batch.rawCopyUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                     (capturedAt-start)+(std::chrono::steady_clock::now()-appendAt)).count());
                 return result; // exactly one CPU reference draw, even on capture failure

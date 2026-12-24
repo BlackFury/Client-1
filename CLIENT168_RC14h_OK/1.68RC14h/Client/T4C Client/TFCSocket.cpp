@@ -4,6 +4,7 @@
 #include "StaticSpriteOverlay.h"
 #include "FrameRefreshClock.h"
 #include "DebugOverlay.h"
+#include "ResidentWorldFrame.h"
 #pragma warning( disable : 4291 )
 
 #define uMinus(a, b) (b > a ? (0) : (a - b))
@@ -725,6 +726,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
             DXDReleaseDC(hdc, 42);
          }
 
+         const bool cpuScreenshot=Custom.TakeScreenShot && t5c::render::EnvEquals("T5C_SCREENSHOT_CPU","1");
          t5c::render::StaticSpriteBatch finalSprites;
          auto* overlayTarget = lpDXDirectDraw->GetBackBufferDirect();
          if(g_Var.wDisplayDisk >0)
@@ -737,7 +739,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
             VsfFX.lpClipRect->right = g_Global.GetScreenW();
             VsfFX.lpClipRect->bottom = g_Global.GetScreenH();
             finalSprites.DrawOrQueue(g_Var.vsfDisk, g_Global.GetScreenW()-g_Var.vsfDisk.GetWidth(),
-                g_Global.GetScreenH()-g_Var.vsfDisk.GetHeight(), VsfFX, overlayTarget, !Custom.TakeScreenShot, true);
+                g_Global.GetScreenH()-g_Var.vsfDisk.GetHeight(), VsfFX, overlayTarget, !cpuScreenshot, true);
             delete VsfFX.lpClipRect;
             if(++g_Var.wDisplayDisk >5)
                g_Var.wDisplayDisk = 0;
@@ -753,7 +755,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
             VsfFX.lpClipRect->right = g_Global.GetScreenW();
             VsfFX.lpClipRect->bottom = g_Global.GetScreenH();
             finalSprites.DrawOrQueue(g_Var.vsfMap, g_Global.GetScreenW()-g_Var.vsfMap.GetWidth(),
-                g_Global.GetScreenH()-g_Var.vsfMap.GetHeight(), VsfFX, overlayTarget, !Custom.TakeScreenShot, true);
+                g_Global.GetScreenH()-g_Var.vsfMap.GetHeight(), VsfFX, overlayTarget, !cpuScreenshot, true);
             delete VsfFX.lpClipRect;
             if(++g_Var.wDisplayMap >5)
                g_Var.wDisplayMap = 0;
@@ -769,7 +771,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
             VsfFX.lpClipRect->right = g_Global.GetScreenW();
             VsfFX.lpClipRect->bottom = g_Global.GetScreenH();
             finalSprites.DrawOrQueue(g_Var.vsfNetwork, g_Global.GetScreenW()-g_Var.vsfNetwork.GetWidth(),
-                g_Global.GetScreenH()-g_Var.vsfNetwork.GetHeight(), VsfFX, overlayTarget, !Custom.TakeScreenShot, true);
+                g_Global.GetScreenH()-g_Var.vsfNetwork.GetHeight(), VsfFX, overlayTarget, !cpuScreenshot, true);
             delete VsfFX.lpClipRect;
          }
 
@@ -846,17 +848,17 @@ UINT WINAPI DrawThread(LPVOID pParam)
             VsfFX.lpClipRect->right = g_Global.GetScreenW();
             VsfFX.lpClipRect->bottom = g_Global.GetScreenH();
             finalSprites.DrawOrQueue(g_Var.vsfCode[dwCode2-1], 0,
-                g_Global.GetScreenH()-g_Var.vsfCode[dwCode2-1].GetHeight(), VsfFX, overlayTarget, !Custom.TakeScreenShot, true);
+                g_Global.GetScreenH()-g_Var.vsfCode[dwCode2-1].GetHeight(), VsfFX, overlayTarget, !cpuScreenshot, true);
             delete VsfFX.lpClipRect;
          }
          
          Mouse2.GetPosition(&x, &y);
-         // Keep the historical screenshot path CPU-composited.
-         if (Custom.TakeScreenShot) finalSprites.FlushCpu(overlayTarget);
+         // Keep the historical CPU BMP as an explicit diagnostic option.
+         if (cpuScreenshot) finalSprites.FlushCpu(overlayTarget);
          const int cursorX=x, cursorY=y;
          const auto beforeCursor=finalSprites.Size();
-         CMouseCursor::GetInstance()->DrawCursor(x, y, Custom.TakeScreenShot ? nullptr : &finalSprites);
-         const bool retainedCursor=highRefresh && !Custom.TakeScreenShot &&
+         CMouseCursor::GetInstance()->DrawCursor(x, y, cpuScreenshot ? nullptr : &finalSprites);
+         const bool retainedCursor=highRefresh && g_Global.GetZoomStatus()==0 && !Custom.TakeScreenShot &&
             finalSprites.Size()==beforeCursor+1;   
          x = (x+48-16)/32;
          y = (y-8)/16;
@@ -866,22 +868,37 @@ UINT WINAPI DrawThread(LPVOID pParam)
          //**NMNMNM [Video record...]
          //g_NMVideoCapture.CaptureFrame();
 
-         if(Custom.TakeScreenShot)
-         {
-            finalSprites.FlushCpu(overlayTarget);
-            VideoCapture *pCap = new VideoCapture;
-            pCap->TakeDesktopSnapshot();
-         
+         const bool screenshot=Custom.TakeScreenShot!=FALSE;
+         auto& capture=t5c::render::FrameScreenshot();
+         capture.directory.clear();capture.saved=false;
+         char strScreenShotPath[1024]={};
+         if(screenshot) {
             ClientConfig *pConfig = g_Global.GetClientConfig();
-            char strScreenShotPath[1024];
-            sprintf(strScreenShotPath,"%s\\ScreenShot",pConfig->strSavePath);
-            CreateDirectory( strScreenShotPath, NULL );
-            pCap->SaveToFile(strScreenShotPath);
-            delete pCap;
-            Custom.TakeScreenShot = FALSE;
+            sprintf_s(strScreenShotPath,sizeof(strScreenShotPath),"%s\\ScreenShot",pConfig->strSavePath);
+            CreateDirectory(strScreenShotPath,NULL);
+            if (!cpuScreenshot) {
+               wchar_t directory[1024]={};
+               if(MultiByteToWideChar(CP_ACP,0,strScreenShotPath,-1,directory,1024))
+                  capture.directory=directory;
+            } else {
+               VideoCapture pCap;
+               if(pCap.TakeDesktopSnapshot()) pCap.SaveToFile(strScreenShotPath);
+            }
          }
 
          const bool canRefresh=lpDXDirectDraw->FlipWorldWithOverlay(finalSprites,retainedCursor,cursorX,cursorY);
+         if(screenshot) {
+            if(!cpuScreenshot && !capture.saved) {
+               // Only if the optional GPU export was unavailable or failed:
+               // replay queued CPU UI/cursor and save the diagnostic surface.
+               finalSprites.FlushCpu(overlayTarget);
+               VideoCapture pCap;
+               if(pCap.TakeDesktopSnapshot()) pCap.SaveToFile(strScreenShotPath);
+               t5c::render::TraceRenderLaunch("screenshot","GPU capture unavailable; CPU diagnostic BMP fallback");
+            }
+            capture.directory.clear();capture.saved=false;
+            Custom.TakeScreenShot=FALSE;
+         }
          refreshClock.BeginWorld(timeGetTime(),canRefresh);
          if (t5c::render::WorldLoading().Finish()) {
             t5c::render::TraceRenderLaunch("world-loading", "first world frame presented; loading screen released");

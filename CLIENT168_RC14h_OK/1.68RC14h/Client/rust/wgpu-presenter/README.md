@@ -1063,3 +1063,31 @@ surface/name/dimensions/mirror/wrap combination per thread (bounded to 32).
 Startup source export and runtime coverage results remain unchanged.
 The historical T5C-render.log still appends across launches; rename the old
 file before starting a fresh diagnostic session to keep its history.
+
+
+### HD world: mirrored RAW sprites, zoom, and screenshots
+
+The already-mirrored RAW source is captured once with its clipped coordinates
+in draw order. Only the original RGBA8 cache is mirrored in the shader;
+legacy offsets and transparent ownership remain unchanged.
+
+World crop is transmitted from the actual successful RGB565 stretch. The
+compositor uses integer nearest-neighbour coordinates for the CPU reference
+comparison and continuous cropped logical coordinates for GPU lighting/HD.
+UI, text and cursor stay in screen space. Retained motion interpolation
+remains disabled at positive zoom; normal world updates are still GPU-composed.
+The crop resets on every world stage.
+
+The normal in-game screenshot now saves the final GPU composition to
+`ScreenShot/imgNNN.bmp` at the output surface size, including queued UI and
+cursor. If direct swapchain copying is unavailable, the identical draw pass is
+replayed on a same-format offscreen target only for that capture.
+`T5C_SCREENSHOT_CPU=1` selects the historical logical RGB565 diagnostic BMP.
+GPU export errors are logged and fall back to the CPU diagnostic BMP. No GPU
+readback or extra pass on ordinary frames.
+
+Visual acceptance: use the same RockDoor1 PNG and fixed camera at zoom 0, 1,
+10, then 0. Check each orientation, clipping, overlap and text/click alignment,
+compare the Windows capture with the in-game BMP, and move closer for zoom 14.
+Look for `world-crop`, `sprite-reference` (when enabled), and
+`screenshot: GPU final` in the compact render log.
