@@ -468,7 +468,7 @@ jobs:
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing Rust sprite resource symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms Rust DDA sprite resource decoder integration.'
-          foreach ($symbol in @('t5c_asset_candidate','t5c_png_fit_rgb16','t5c_cursor_rgba','t5c_world_sprite_rgba')) {
+          foreach ($symbol in @('t5c_asset_candidate','t5c_png_fit_rgb16','t5c_cursor_rgba','t5c_world_sprite_acquire','t5c_world_sprite_release','t5c_terrain_asset_observed')) {
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing native asset pack symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms native resource pack and PNG integration.'
@@ -561,7 +561,7 @@ jobs:
           $dumpbin = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC/*/bin/Hostx64/x86/dumpbin.exe') | Select-Object -First 1 -ExpandProperty FullName
           if (!$dumpbin) { throw 'dumpbin.exe not found.' }
           $exports = & $dumpbin /nologo /exports $dll | Out-String
-          if ($LASTEXITCODE -or $exports -notmatch '\bt5c_wgpu_world_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_batch_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_mixed_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_nck_patch\b' -or $exports -notmatch '\bt5c_wgpu_world_nck_patch_async\b' -or $exports -notmatch '\bt5c_wgpu_resident_world\b' -or $exports -notmatch '\bt5c_wgpu_resident_world_sprites\b' -or $exports -notmatch '\bt5c_wgpu_resident_world_mixed\b' -or $exports -notmatch '\bt5c_wgpu_world_motion\b' -or $exports -notmatch '\bt5c_wgpu_world_motion_tagged\b' -or $exports -notmatch '\bt5c_wgpu_world_hd_sprite\b' -or $exports -notmatch '\bt5c_wgpu_world_common_shadows\b' -or $exports -notmatch '\bt5c_wgpu_world_crop\b' -or $exports -notmatch '\bt5c_wgpu_present_capture\b') { throw 'Missing world GPU probe DLL export.' }
+          if ($LASTEXITCODE -or $exports -notmatch '\bt5c_wgpu_world_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_batch_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_mixed_probe\b' -or $exports -notmatch '\bt5c_wgpu_world_nck_patch\b' -or $exports -notmatch '\bt5c_wgpu_world_nck_patch_async\b' -or $exports -notmatch '\bt5c_wgpu_resident_world\b' -or $exports -notmatch '\bt5c_wgpu_resident_world_sprites\b' -or $exports -notmatch '\bt5c_wgpu_resident_world_mixed\b' -or $exports -notmatch '\bt5c_wgpu_world_motion\b' -or $exports -notmatch '\bt5c_wgpu_world_motion_tagged\b' -or $exports -notmatch '\bt5c_wgpu_world_hd_sprite\b' -or $exports -notmatch '\bt5c_wgpu_world_hd_sprite_v2\b' -or $exports -notmatch '\bt5c_wgpu_world_common_shadows\b' -or $exports -notmatch '\bt5c_wgpu_world_crop\b' -or $exports -notmatch '\bt5c_wgpu_present_capture\b') { throw 'Missing world GPU probe DLL export.' }
 
           New-Item -ItemType Directory -Path 'wgpu-package' | Out-Null
           Copy-Item -LiteralPath $dll,$lock -Destination 'wgpu-package'
