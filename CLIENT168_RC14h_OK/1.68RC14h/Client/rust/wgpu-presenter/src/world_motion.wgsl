@@ -34,6 +34,7 @@ struct GeoDraw {
 struct GeoLight {
     mode:u32, mask:u32, step:u32, sprite_count:u32,
     actor_tags:array<vec4<u32>,8>,
+    common_active:vec4<u32>,
 }
 @group(0) @binding(6) var geo_owners:texture_2d<u32>;
 @group(0) @binding(7) var<storage,read> geo_draws:array<GeoDraw>;
@@ -42,6 +43,7 @@ struct GeoLight {
 @group(0) @binding(10) var geo_lightmap:texture_2d<u32>;
 @group(0) @binding(11) var geo_source:texture_2d<u32>;
 @group(0) @binding(12) var<storage,read> hd_data:array<u32>;
+@group(0) @binding(13) var geo_common_shadow:texture_2d<u32>;
 fn geo_owner(pos:vec2<i32>)->u32 {
     let v=textureLoad(geo_owners,pos,0).r;
     return select(v&63u,255u,v==255u);
@@ -290,7 +292,7 @@ fn unpack565(p: u32) -> vec3<f32> {
 // Exact reconstructed background sampled at the current camera-aligned
 // coordinate. Only certified bare backdrop or the saved original underlay
 // may be read. In particular 0 (unobserved) and 255 (CPU conflict) are not clear.
-fn layer_background(q:vec2<i32>,cam:vec2<i32>,size:vec2<i32>) -> Candidate {
+fn layer_background(q:vec2<i32>,cam:vec2<i32>,size:vec2<i32>,projected_opacity:u32) -> Candidate {
     let miss=Candidate(vec3<f32>(0.0),2.0);
     if params.geometry==0u || !clean_layer(q) {return miss;}
     let now=q-vec2<i32>(round(vec2<f32>(cam)*params.phase))+cam;
@@ -306,7 +308,23 @@ fn layer_background(q:vec2<i32>,cam:vec2<i32>,size:vec2<i32>) -> Candidate {
         if !inside(shifted,size) || !clean_layer(shifted) {return miss;}
         if geo_owner(shifted)!=0u && clean_tag(shifted)!=tag {return miss;}
     }
-    return Candidate(shade_geometry(textureLoad(geo_source,now,0).r,now),0.0);
+    var packed=textureLoad(geo_source,now,0).r;
+    var opacity=projected_opacity;
+    if geo_light.common_active.x!=0u {
+        let sh=textureLoad(geo_common_shadow,now,0);
+        if sh.b!=0u {
+            packed=sh.r|(sh.g<<8u);
+            // A tracked moving NCK shadow will be reprojected. Keep its
+            // static/soft component, not a second copy of its old position.
+            let st=clean_tag(now);
+            var active_opacity=sh.b;
+            if st>0u && st<=128u && clean_shadow(now,st) && params.actor_vectors[st-1u].z!=0 {
+                active_opacity=sh.a;
+            }
+            opacity=max(opacity,active_opacity);
+        }
+    }
+    return Candidate(shade_geometry(packed,now)*(1.0-f32(opacity)/256.0),0.0);
 }
 fn shadow_projected(q:vec2<i32>,tag:u32,size:vec2<i32>)->bool {
     if params.geometry==0u || tag==0u || tag>128u || !clean_layer(q) {return false;}
@@ -349,9 +367,9 @@ fn compose(in: VertexOut) -> vec3<f32> {
         if count==1u {return matched_color;}
         if count>1u {return current;}
         if params.geometry!=0u {
-            let base=layer_background(coord,cam,size);
+            let base=layer_background(coord,cam,size,select(0u,128u,shadow_coverage));
             if base.error==0.0 {
-                return base.color*select(1.0,0.5,shadow_coverage);
+                return base.color;
             }
         }
     }

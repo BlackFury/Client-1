@@ -132,4 +132,23 @@ int main() {
     assert(batch.owners[1]==64);
     std::puts("Scene layers: exact actor/shadow underlay, bare backdrop, unknown color and overlap fallback PASS");
 
+    // Separate common shadow texture does not alter the legacy reference.
+    t5c::render::CommonShadowLayer shadow;
+    assert(shadow.Begin(4,2));
+    shadow.Record(0,0,0xffff,0x7bef,128,false);
+    shadow.Record(0,0,0x7bef,0,160,false);
+    shadow.Record(1,0,0xffff,0x7bef,128,false);
+    shadow.Record(2,0,0xffff,0,128,false);
+    shadow.Occlude(2,0,1,1); // real opaque black, despite same RGB565
+    shadow.Record(3,0,0xffff,0x7bef,128,false);
+    std::vector<unsigned char> original={0,0,0xef,0x7b,0,0,0xff,0xff,0,0,0,0,0,0,0,0};
+    auto unchanged=original;
+    shadow.Finish(original,4,2);
+    assert(original==unchanged && shadow.visible==2 && shadow.conflicts==1);
+    assert(shadow.packed[0]==255 && shadow.packed[1]==255 && shadow.packed[2]==160);
+    assert(shadow.packed[6]==128 && shadow.packed[10]==0 && shadow.packed[14]==0);
+    assert(t5c::render::CommonShadowLayer::SoftOpacity(0xffff,0x7bef,0,160)==160);
+    shadow.Reset();assert(!shadow.Active()&&shadow.packed.empty());
+    std::puts("Common shadow layer: maximum opacity, original base, opaque black, conflict and reset PASS");
+
 }

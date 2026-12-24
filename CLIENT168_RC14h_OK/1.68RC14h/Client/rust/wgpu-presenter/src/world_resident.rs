@@ -9,7 +9,8 @@ pub const MAX_LEGACY_BYTES:usize=4*1024*1024;
 pub const MAX_SPRITES:usize=32;
 const HD_HEADER:usize=MAX_SPRITES*32;
 const HD_BYTES:usize=16*1024*1024+HD_HEADER;
-pub(crate) const LIGHT_PARAM_BYTES:usize=16+MAX_SPRITES*4;
+const SHADOW_FLAG_AT:usize=16+MAX_SPRITES*4;
+pub(crate) const LIGHT_PARAM_BYTES:usize=SHADOW_FLAG_AT+16;
 pub const MAX_SPRITE_BYTES:usize=5*1024*1024;
 pub const NCK:u32=0;
 pub const RAW:u32=1;
@@ -94,12 +95,12 @@ impl LightDesc {
 // a second upload. They remain resident across the retained refresh interval.
 #[derive(Clone,Copy)]
 pub(crate) struct ActorGeometry<'a> {
-    pub owners:&'a wgpu::Texture,pub light:&'a wgpu::Texture,pub source:&'a wgpu::Texture,
+    pub owners:&'a wgpu::Texture,pub light:&'a wgpu::Texture,pub source:&'a wgpu::Texture,pub shadow:&'a wgpu::Texture,
     pub draws:&'a wgpu::Buffer,pub pixels:&'a wgpu::Buffer,pub params:&'a wgpu::Buffer,pub hd:&'a wgpu::Buffer,
 }
 struct Targets {
     dims:[u32;2], light_dims:[u32;2],
-    source:wgpu::Texture, light:wgpu::Texture, reference:wgpu::Texture, owners:wgpu::Texture,
+    source:wgpu::Texture, light:wgpu::Texture, reference:wgpu::Texture, owners:wgpu::Texture,shadow:wgpu::Texture,
     _lit:wgpu::Texture, lit_view:wgpu::TextureView, light_bind:wgpu::BindGroup,
 }
 pub struct ResidentWorld {
@@ -142,7 +143,7 @@ impl ResidentWorld {
             entries:&[texture_entry(0,wgpu::TextureSampleType::Uint),texture_entry(1,wgpu::TextureSampleType::Uint),
             wgpu::BindGroupLayoutEntry {binding:2,visibility:wgpu::ShaderStages::FRAGMENT,
                 ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:wgpu::BufferSize::new(LIGHT_PARAM_BYTES as u64)},count:None},
-            texture_entry(3,wgpu::TextureSampleType::Uint),storage_entry(4),storage_entry(5)]});
+            texture_entry(3,wgpu::TextureSampleType::Uint),storage_entry(4),storage_entry(5),texture_entry(6,wgpu::TextureSampleType::Uint)]});
         let compose_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {label:Some("T5C world compose layout"),
             entries:&[texture_entry(0,wgpu::TextureSampleType::Float {filterable:false}),texture_entry(1,wgpu::TextureSampleType::Uint),
                 texture_entry(2,wgpu::TextureSampleType::Uint),texture_entry(3,wgpu::TextureSampleType::Uint),
@@ -151,7 +152,7 @@ impl ResidentWorld {
                     ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,
                         min_binding_size:wgpu::BufferSize::new(LIGHT_PARAM_BYTES as u64)},count:None},
                 texture_entry(7,wgpu::TextureSampleType::Uint),texture_entry(8,wgpu::TextureSampleType::Uint),
-                storage_entry(9)]});
+                storage_entry(9),texture_entry(10,wgpu::TextureSampleType::Uint)]});
         let light_pipeline=pipeline(device,"T5C resident lighting",&light_layout,include_str!("world_light.wgsl"),LIT_FORMAT,"fs_light");
         let compose_pipeline=pipeline(device,"T5C resident composition",&compose_layout,concat!(include_str!("world_composite.wgsl"),include_str!("world_hd.wgsl")),output,
             if output.is_srgb() {"fs_srgb"} else {"fs_linear"});
@@ -188,19 +189,21 @@ impl ResidentWorld {
             let light=texture(device,"world lightmap",ld,native_frame::FORMAT,usage);
             let reference=texture(device,"world CPU lighting reference",dims,native_frame::FORMAT,usage);
             let owners=texture(device,"world resident mixed ownership",dims,wgpu::TextureFormat::R8Uint,usage);
+            let shadow=texture(device,"world common shadow layer",dims,wgpu::TextureFormat::Rgba8Uint,usage);
             let lit=texture(device,"world resident RGBA8",dims,LIT_FORMAT,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_SRC);
             let lit_view=lit.create_view(&Default::default());
             let sv=source.create_view(&Default::default());let lv=light.create_view(&Default::default());
-            let ov=owners.create_view(&Default::default());
+            let ov=owners.create_view(&Default::default());let sh=shadow.create_view(&Default::default());
             let light_bind=device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("resident light binding"),layout:&self.light_layout,
                 entries:&[wgpu::BindGroupEntry {binding:0,resource:wgpu::BindingResource::TextureView(&sv)},
                 wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&lv)},
                 wgpu::BindGroupEntry {binding:2,resource:self.params.as_entire_binding()},
                 wgpu::BindGroupEntry {binding:3,resource:wgpu::BindingResource::TextureView(&ov)},
                 wgpu::BindGroupEntry {binding:4,resource:self.sprite_draws.as_entire_binding()},
-                wgpu::BindGroupEntry {binding:5,resource:self.sprite_pixels.as_entire_binding()}]});
+                wgpu::BindGroupEntry {binding:5,resource:self.sprite_pixels.as_entire_binding()},
+                    wgpu::BindGroupEntry {binding:6,resource:wgpu::BindingResource::TextureView(&sh)}]});
             self.target_epoch=self.target_epoch.wrapping_add(1);
-            self.targets=Some(Targets {dims,light_dims:ld,source,light,reference,owners,_lit:lit,lit_view,light_bind});
+            self.targets=Some(Targets {dims,light_dims:ld,source,light,reference,owners,shadow,_lit:lit,lit_view,light_bind});
         }
         let t=self.targets.as_ref().ok_or("resident world targets missing")?;
         native_frame::upload(queue,&t.source,source,dims[0],dims[1],dims[0] as usize*2)?;
@@ -227,7 +230,7 @@ impl ResidentWorld {
         queue.write_buffer(&self.params,0,&bytes);
         let rv=t.reference.create_view(&Default::default());let fv=final_texture.create_view(&Default::default());
         let ov=t.owners.create_view(&Default::default());let lv=t.light.create_view(&Default::default());
-        let sv=t.source.create_view(&Default::default());
+        let sv=t.source.create_view(&Default::default());let sh=t.shadow.create_view(&Default::default());
         self.compose_bind=Some(device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("resident final composition binding"),layout:&self.compose_layout,
             entries:&[wgpu::BindGroupEntry {binding:0,resource:wgpu::BindingResource::TextureView(&t.lit_view)},
                 wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&rv)},
@@ -238,8 +241,21 @@ impl ResidentWorld {
                 wgpu::BindGroupEntry {binding:6,resource:self.params.as_entire_binding()},
                 wgpu::BindGroupEntry {binding:7,resource:wgpu::BindingResource::TextureView(&lv)},
                 wgpu::BindGroupEntry {binding:8,resource:wgpu::BindingResource::TextureView(&sv)},
-                wgpu::BindGroupEntry {binding:9,resource:self.hd.as_entire_binding()}]}));
+                wgpu::BindGroupEntry {binding:9,resource:self.hd.as_entire_binding()},
+                wgpu::BindGroupEntry {binding:10,resource:wgpu::BindingResource::TextureView(&sh)}]}));
         Ok(stats)
+    }
+    pub fn stage_common_shadows(&self,queue:&wgpu::Queue,pixels:&[u8])->Result<(),String> {
+        let t=self.targets.as_ref().ok_or("common shadow targets")?;
+        if self.compose_bind.is_none() || pixels.len()!=t.dims[0] as usize*t.dims[1] as usize*4 {
+            return Err("invalid common shadow dimensions".into());
+        }
+        queue.write_texture(wgpu::ImageCopyTexture {texture:&t.shadow,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+            pixels,wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(t.dims[0]*4),rows_per_image:Some(t.dims[1])},
+            wgpu::Extent3d {width:t.dims[0],height:t.dims[1],depth_or_array_layers:1});
+        // Each normal world stage zeroes the flag; no stale texture use.
+        queue.write_buffer(&self.params,SHADOW_FLAG_AT as u64,&1u32.to_le_bytes());
+        Ok(())
     }
     // Pixels belong to the immutable decoder cache, so the pointer is a
     // process-lifetime cache token. Capacity failure preserves the old art.
@@ -275,7 +291,7 @@ impl ResidentWorld {
         let t=self.targets.as_ref()?;
         self.compose_bind.as_ref()?;
         if self.draw_count==0 {return None;}
-        Some(ActorGeometry {owners:&t.owners,light:&t.light,source:&t.source,
+        Some(ActorGeometry {owners:&t.owners,light:&t.light,source:&t.source,shadow:&t.shadow,
             draws:&self.sprite_draws,pixels:&self.sprite_pixels,params:&self.params,hd:&self.hd})
     }
     pub fn motion_input(&self)->Option<(&wgpu::Texture,&wgpu::Texture,u64)> {
@@ -362,6 +378,38 @@ mod tests {
         let out=(0..dims[1] as usize).flat_map(|y|data[y*row as usize..y*row as usize+dims[0] as usize*4].to_vec()).collect();
         drop(data);buffer.unmap();out
     }
+    #[test]
+    fn headless_common_shadow_layer_single_opacity_and_reset() {
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("common shadow GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("common shadow test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let format=wgpu::TextureFormat::Rgba8Unorm;
+        let mut r=ResidentWorld::new(&device,format).unwrap();
+        let desc=LightDesc {width:4,height:2,mode:1,mask:65535,step:0};
+        let source=words(&[0,0x7bef,0,0,0xffff,0xffff,0xffff,0xffff]);
+        let reference=source.clone();
+        let final_texture=texture(&device,"shadow final",[4,2],native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
+        let mut final_pixels=reference.clone();final_pixels[6..8].copy_from_slice(&0x07e0u16.to_le_bytes());
+        native_frame::upload(&queue,&final_texture,&final_pixels,4,2,8).unwrap();
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,None).unwrap();
+        let mut shadow=[0u8;32];
+        shadow[..16].copy_from_slice(&[255,255,160,160, 255,255,160,160, 255,255,128,0, 255,255,160,160]);
+        r.stage_common_shadows(&queue,&shadow).unwrap();
+        let out=render_output(&device,&queue,&r,[4,2],format);
+        assert_eq!(&out[..4],&out[4..8],"shadow overlap and standalone use the same max opacity");
+        assert!((i16::from(out[0])-96).abs()<=1,"single 160/256 opacity, not double");
+        assert!((i16::from(out[8])-128).abs()<=1);
+        assert_eq!(&out[12..16],&rgb(0x07e0),"post-light overlay remains opaque");
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,None).unwrap();
+        let out=render_output(&device,&queue,&r,[4,2],format);
+        assert_eq!(&out[..4],&rgb(0));assert_eq!(&out[4..8],&rgb(0x7bef));
+        eprintln!("GPU common shadow layer: single max opacity, independent original base, overlay and reset PASS ({:?})",adapter.get_info().backend);
+    }
+
     #[test]
     fn headless_world_hd_native_subpixels_mirror_and_reset() {
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,

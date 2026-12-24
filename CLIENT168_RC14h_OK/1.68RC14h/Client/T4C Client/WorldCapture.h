@@ -82,6 +82,13 @@ public:
     FrameScope& operator=(const FrameScope&)=delete;
     void Enter(Phase phase) {
         if(handle_) t5c_world_capture_phase(handle_,phase);
+        inShadowPass_=phase==Shadow;
+        static const bool common=!t5c::render::EnvEquals("T5C_WORLD_GPU_COMMON_SHADOWS","0") &&
+            !t5c::render::EnvEquals("T5C_WORLD_GPU_SHADOWS","0");
+        if(inShadowPass_ && common && resident_ && initializedWidth_>=probeWidth_ && initializedHeight_>=probeHeight_) {
+            auto& layer=t5c::render::ResidentFrame().sprites.commonShadows;
+            layer.Begin(probeWidth_,probeHeight_);
+        }
         // The entire pre-object surface was initialized by the terrain blit.
         // Capture after water/animation/selection, before shadow/object draws.
         static const bool layers=!t5c::render::EnvEquals("T5C_WORLD_GPU_LAYERS","0");
@@ -161,12 +168,55 @@ public:
         const auto& a=t5c::render::ActiveActorAnchor();
         return {a.id,a.type};
     }
+    static HRESULT SoftShadowBlt(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE blended,
+                           LPDIRECTDRAWSURFACE sprite,RECT& destination,RECT& blendedRect,RECT& spriteRect,
+                           unsigned alpha,unsigned key,const std::string& name) {
+        auto* current=Active();
+        auto& layer=t5c::render::ResidentFrame().sprites.commonShadows;
+        const auto w=destination.right-destination.left,h=destination.bottom-destination.top;
+        const bool eligible=current && current->inShadowPass_ && target==current->preLight_ &&
+            name=="PlayerShadow" && destination.left>=0 && destination.top>=0 && w>0 && h>0 &&
+            layer.Rect(destination.left,destination.top,w,h) && w<=512 && h<=512;
+        static thread_local std::vector<unsigned char> before,after,ink;
+        const bool captured=eligible &&
+            CopyRegion(target,destination,before,BatchCapture::MaxSprite) &&
+            CopyRegion(blended,blendedRect,after,BatchCapture::MaxSprite) &&
+            CopyRegion(sprite,spriteRect,ink,BatchCapture::MaxSprite) &&
+            before.size()==after.size() && ink.size()==after.size() &&
+            after.size()==static_cast<size_t>(w)*h*2;
+        const HRESULT result=target->BltFast(destination.left,destination.top,blended,&blendedRect,DDBLTFAST_WAIT);
+        if(captured && result==DD_OK) {
+            for(unsigned y=0;y<static_cast<unsigned>(h);++y) for(unsigned x=0;x<static_cast<unsigned>(w);++x) {
+                const auto i=2*(static_cast<size_t>(y)*w+x);const auto color=layer.Read(ink.data()+i);
+                if(color==key) continue;
+                const auto a=layer.Read(before.data()+i),b=layer.Read(after.data()+i);
+                const auto opacity=layer.SoftOpacity(a,b,color,alpha);
+                if(opacity) layer.Record(destination.left+x,destination.top+y,a,b,opacity,false);
+                else if(a!=b) layer.Occlude(destination.left+x,destination.top+y,1,1);
+            }
+        } else if(eligible) layer.Occlude(destination.left,destination.top,w,h);
+        return result;
+    }
     // Called at the exact legacy RAW BltFast branch after all legacy geometry
     // corrections/clipping. Never suppress the CPU draw; keep its HRESULT.
     static HRESULT RawBlt(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
                           RECT& destination,RECT& sourceRect,bool keyed,bool simple,const std::string& name,unsigned logicalW,unsigned logicalH) {
         const DWORD flags=DDBLTFAST_WAIT | (keyed ? DDBLTFAST_SRCCOLORKEY : 0);
         auto* current=Active();
+        auto rawDraw=[&]() {
+            auto& layer=t5c::render::ResidentFrame().sprites.commonShadows;
+            const auto w=destination.right-destination.left,h=destination.bottom-destination.top;
+            const bool touches=current && target==current->preLight_ && destination.left>=0 && destination.top>=0 &&
+                w>0 && h>0 && layer.Intersects(destination.left,destination.top,w,h);
+            static thread_local std::vector<unsigned char> occluder;
+            DDCOLORKEY k={};
+            const bool got=touches && source && (!keyed || source->GetColorKey(DDCKEY_SRCBLT,&k)==DD_OK) &&
+                CopyRegion(source,sourceRect,occluder,BatchCapture::MaxSprite);
+            const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+            if(touches && result==DD_OK) layer.Occlude(destination.left,destination.top,w,h,
+                got?occluder.data():nullptr,got?occluder.size():0,keyed,k.dwColorSpaceLowValue,k.dwColorSpaceHighValue);
+            return result;
+        };
         if (simple && current && current->resident_ && t5c::render::ResidentRawEnabled() &&
             target && target==current->preLight_ && source && source!=target) {
             auto& batch=t5c::render::ResidentFrame().sprites;
@@ -188,7 +238,7 @@ public:
                 const bool underlay=captured && actor.id && batch.BackdropReady() &&
                     CopyRegion(target,destination,before,BatchCapture::MaxSprite);
                 const auto capturedAt=std::chrono::steady_clock::now();
-                const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+                const HRESULT result=rawDraw();
                 const auto appendAt=std::chrono::steady_clock::now();
                 if (captured && result==DD_OK &&
                     batch.AppendRaw(packed.data(),packed.size(),static_cast<unsigned>(destination.left),
@@ -203,7 +253,7 @@ public:
         }
         if (!simple || !current || !current->handle_ || current->probeFailed_ || !target || target!=current->preLight_ ||
             !source || source==target || !ProbeEnabled() || !current->probe_.CanAttempt() || current->rawAttempts_>=8) {
-            return target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+            return rawDraw();
         }
         const auto w=static_cast<long long>(destination.right)-destination.left;
         const auto h=static_cast<long long>(destination.bottom)-destination.top;
@@ -212,7 +262,7 @@ public:
             destination.bottom>static_cast<LONG>(current->probeHeight_) || sourceRect.left<0 || sourceRect.top<0 ||
             static_cast<long long>(sourceRect.right)-sourceRect.left!=w ||
             static_cast<long long>(sourceRect.bottom)-sourceRect.top!=h || !current->probe_.BeginAttempt()) {
-            return target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+            return rawDraw();
         }
         ++current->rawAttempts_;
         // Capture the entire visible pre-light frame to identify all
@@ -224,7 +274,7 @@ public:
             CopyRegion(target,frame,before,BatchCapture::MaxSide) &&
             CopyRegion(source,sourceRect,pixels,BatchCapture::MaxSprite);
         // Execute the legacy path exactly once even if probing failed.
-        const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+        const HRESULT result=rawDraw();
         if (captured && result==DD_OK && CopyRegion(target,frame,after,BatchCapture::MaxSide)) {
             const t5c::render::WorldMixedProbeDraw draw={0,0,static_cast<unsigned>(w),static_cast<unsigned>(h),
                 static_cast<unsigned>(destination.left),static_cast<unsigned>(destination.top),
@@ -250,6 +300,10 @@ public:
                 static_cast<long long>(m.x)-originX,static_cast<long long>(m.y)-params.anchorY,mirror);
         };
         auto* current=Active();
+        auto layer=t5c::render::ShadowLayerView{};
+        if(current && target==current->preLight_ && t5c::render::ResidentFrame().sprites.commonShadows.Active())
+            layer=t5c::render::ResidentFrame().sprites.commonShadows.View();
+        const bool dynamic=CurrentActor().id!=0;
         if (current && current->resident_ && t5c::render::ResidentNckEnabled() && target && target==current->preLight_ &&
             data && dataLen && dataLen<=1024*1024 && palette &&
             params.spriteHeight<=BatchCapture::MaxSprite && (params.flags&~NckMirror)==0) {
@@ -277,7 +331,7 @@ public:
                 }
                 NckSurfaceLayout layout={};
                 const auto started=std::chrono::steady_clock::now();
-                const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout,&capture);
+                const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout,&capture,layer,dynamic);
                 if (capture.status>=0) {
                     if (result==DD_OK) {
                         ++batch.nckFused;
@@ -358,13 +412,13 @@ public:
         if (!current || !current->handle_ || current->probeFailed_ || !target || target!=current->preLight_ ||
             !ProbeEnabled() || !data || !dataLen || !palette || dataLen>1024*1024 ||
             params.spriteHeight>BatchCapture::MaxSprite || !current->probe_.BeginAttempt())
-            return t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params);
+            return t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,nullptr,nullptr,layer,dynamic);
         ++current->nckAttempts_;
         const RECT frame={0,0,static_cast<LONG>(current->probeWidth_),static_cast<LONG>(current->probeHeight_)};
         std::vector<unsigned char> before,after;
         const bool captured=CopyRegion(target,frame,before,BatchCapture::MaxSide);
         NckSurfaceLayout layout={};
-        const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout);
+        const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout,nullptr,layer,dynamic);
         if (!captured || result!=DD_OK || !CopyRegion(target,frame,after,BatchCapture::MaxSide)) {
             ++current->nckRejected_;current->probe_.Reject();return result;
         }
@@ -582,6 +636,7 @@ private:
     bool live_=false,liveDone_=false,resident_=false;
     unsigned liveCandidates_=0;
     unsigned initializedWidth_=0,initializedHeight_=0;
+    bool inShadowPass_=false;
     unsigned probeWidth_=0,probeHeight_=0;
     unsigned rawAttempts_=0,nckAttempts_=0,nckDecoded_=0,nckNoop_=0,nckRejected_=0;
     BatchCapture probe_;

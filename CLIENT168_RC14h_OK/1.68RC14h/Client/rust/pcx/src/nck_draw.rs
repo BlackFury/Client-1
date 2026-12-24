@@ -47,6 +47,8 @@ trait PixelTarget {
     fn wrote(&self) -> bool;
     fn put(&mut self, x: i64, y: usize, color: [u8; 2]);
     fn aligned4(&self, x: i64, y: usize) -> bool;
+    // Only the explicitly initialized layer path calls this.
+    fn initialized_pixel(&self,_x:usize,_y:usize)->Option<u16> {None}
     fn shadow(&mut self, x: i64, y: usize) { self.put(x,y,[0,0]); }
     fn shadow_run(&mut self, first:i64, y:usize, lo:i64, hi:i64, phase:i64) {
         let i=lo+((phase-lo).rem_euclid(2));
@@ -71,9 +73,67 @@ impl PixelTarget for Target<'_> {
         self.bytes[offset + 1].write(color[1]);
         self.wrote = true;
     }
+    fn initialized_pixel(&self,x:usize,y:usize)->Option<u16> {
+        if x>=self.width || y>=self.height {return None;}
+        let at=y*self.pitch+x*2;
+        Some(unsafe {u16::from_le_bytes([self.bytes[at].assume_init(),self.bytes[at+1].assume_init()])})
+    }
     fn aligned4(&self, x: i64, y: usize) -> bool {
         ((self.bytes.as_ptr() as usize & 3) + (y * self.pitch & 3)
             + x.rem_euclid(2) as usize * 2) & 3 == 0
+    }
+}
+
+#[repr(C)]
+#[derive(Clone,Copy,Default)]
+pub struct ShadowCell {base:u16,expected:u16,opacity:u8,static_opacity:u8,pad:[u8;2]}
+struct ShadowLayer<'a> {cells:&'a mut [ShadowCell],width:usize,height:usize,dynamic:bool}
+impl ShadowLayer<'_> {
+    fn get(&mut self,x:i64,y:usize)->Option<&mut ShadowCell> {
+        if x<0 || x as usize>=self.width || y>=self.height {return None;}
+        self.cells.get_mut(y*self.width+x as usize)
+    }
+}
+struct TrackedTarget<'a,'b,T> {target:&'a mut T,layer:&'a mut ShadowLayer<'b>}
+impl<T:PixelTarget> PixelTarget for TrackedTarget<'_,'_,T> {
+    fn width(&self)->usize {self.target.width()}
+    fn height(&self)->usize {self.target.height()}
+    fn valid(&self)->bool {self.target.valid()}
+    fn wrote(&self)->bool {self.target.wrote()}
+    fn aligned4(&self,x:i64,y:usize)->bool {self.target.aligned4(x,y)}
+    fn put(&mut self,x:i64,y:usize,color:[u8;2]) {
+        if let Some(c)=self.layer.get(x,y) {c.opacity=0;c.static_opacity=0;c.pad=[0;2];}
+        self.target.put(x,y,color);
+    }
+    fn shadow_run(&mut self,first:i64,y:usize,lo:i64,hi:i64,phase:i64) {
+        let dynamic=self.layer.dynamic;
+        for i in lo..hi {
+            let x=first+i;
+            if let Some(c)=self.layer.get(x,y) {
+                if let Some(before)=self.target.initialized_pixel(x as usize,y) {
+                    if c.opacity==0 || c.expected!=before {
+                        *c=ShadowCell{base:before,..Default::default()};
+                    } else {c.pad[0]|=2;}
+                    c.expected=if (i-phase).rem_euclid(2)==0 {0} else {before};
+                    c.opacity=c.opacity.max(128);c.pad[0]|=1;
+                    if !dynamic {c.static_opacity=c.static_opacity.max(128);}
+                }
+            }
+        }
+        // Exactly the historical CPU run, including painted/gap parity.
+        self.target.shadow_run(first,y,lo,hi,phase);
+    }
+}
+unsafe fn shadow_layer<'a>(cells:*mut ShadowCell,len:usize,w:u32,h:u32,dynamic:u32,width:usize,height:usize)->Option<ShadowLayer<'a>> {
+    if cells.is_null() || cells as usize%std::mem::align_of::<ShadowCell>()!=0 ||
+        w==0 || h==0 || w>2048 || h>2048 || w as usize>width || h as usize>height ||
+        len!=w as usize*h as usize || dynamic>1 {return None;}
+    Some(ShadowLayer {cells:unsafe {slice::from_raw_parts_mut(cells,len)},width:w as usize,height:h as usize,dynamic:dynamic!=0})
+}
+fn draw_tracked(data:&[u8],palette:&[u8],target:&mut impl PixelTarget,p:&NckDrawParams,layer:Option<&mut ShadowLayer<'_>>)->Option<bool> {
+    match layer {
+        Some(layer)=>draw(data,palette,&mut TrackedTarget{target,layer},p),
+        None=>draw(data,palette,target,p)
     }
 }
 
@@ -205,6 +265,21 @@ pub unsafe extern "C" fn t5c_nck_draw_rgb16(
     width: usize, height: usize, pitch: usize,
     params: *const NckDrawParams,
 ) -> i32 {
+    unsafe {draw_rgb16_impl(data,data_len,palette,palette_len,dest,dest_len,width,height,pitch,params,None)}
+}
+#[no_mangle]
+pub unsafe extern "C" fn t5c_nck_draw_layer_rgb16(
+    data:*const u8,data_len:usize,palette:*const u8,palette_len:usize,dest:*mut u8,dest_len:usize,
+    width:usize,height:usize,pitch:usize,params:*const NckDrawParams,
+    cells:*mut ShadowCell,len:usize,w:u32,h:u32,dynamic:u32)->i32 {
+    let Some(mut layer)= (unsafe {shadow_layer(cells,len,w,h,dynamic,width,height)}) else {
+        return unsafe {t5c_nck_draw_rgb16(data,data_len,palette,palette_len,dest,dest_len,width,height,pitch,params)};
+    };
+    unsafe {draw_rgb16_impl(data,data_len,palette,palette_len,dest,dest_len,width,height,pitch,params,Some(&mut layer))}
+}
+unsafe fn draw_rgb16_impl(data:*const u8,data_len:usize,palette:*const u8,palette_len:usize,
+    dest:*mut u8,dest_len:usize,width:usize,height:usize,pitch:usize,params:*const NckDrawParams,
+    layer:Option<&mut ShadowLayer<'_>>)->i32 {
     if data.is_null() || palette.is_null() || dest.is_null() || params.is_null()
         || data_len > isize::MAX as usize || dest_len > isize::MAX as usize
         || palette_len != PALETTE_SIZE
@@ -216,7 +291,7 @@ pub unsafe extern "C" fn t5c_nck_draw_rgb16(
     let bytes = unsafe { slice::from_raw_parts_mut(dest.cast::<MaybeUninit<u8>>(), dest_len) };
     let params = unsafe { &*params };
     let mut target = Target { bytes, width, height, pitch, wrote: false };
-    match draw(data, palette, &mut target, params) {
+    match draw_tracked(data,palette,&mut target,params,layer) {
         Some(true) => 2,
         Some(false) => 1,
         None => 0,
@@ -348,6 +423,7 @@ impl PixelTarget for FusedTarget<'_,'_> {
     fn valid(&self)->bool {self.cpu.valid()}
     fn wrote(&self)->bool {self.cpu.wrote() || (self.modern && self.mask.wrote())}
     fn aligned4(&self,x:i64,y:usize)->bool {self.cpu.aligned4(x,y)}
+    fn initialized_pixel(&self,x:usize,y:usize)->Option<u16> {self.cpu.initialized_pixel(x,y)}
     fn put(&mut self,x:i64,y:usize,color:[u8;2]) {
         self.cpu.put(x,y,color);
         self.mask.put(x,y,color);
@@ -404,6 +480,19 @@ pub unsafe extern "C" fn t5c_nck_draw_capture_rgb16(
     data:*const u8,data_len:usize,palette:*const u8,palette_len:usize,
     dest:*mut u8,dest_len:usize,width:usize,height:usize,pitch:usize,
     params:*const NckDrawParams,output:*mut u8,output_len:usize,meta:*mut NckGpuSprite)->i32 {
+    unsafe {draw_capture_impl(data,data_len,palette,palette_len,dest,dest_len,width,height,pitch,params,output,output_len,meta,None)}
+}
+#[no_mangle]
+pub unsafe extern "C" fn t5c_nck_draw_capture_layer_rgb16(
+    data:*const u8,data_len:usize,palette:*const u8,palette_len:usize,dest:*mut u8,dest_len:usize,
+    width:usize,height:usize,pitch:usize,params:*const NckDrawParams,output:*mut u8,output_len:usize,meta:*mut NckGpuSprite,
+    cells:*mut ShadowCell,len:usize,w:u32,h:u32,dynamic:u32)->i32 {
+    let Some(mut layer)= (unsafe {shadow_layer(cells,len,w,h,dynamic,width,height)}) else {return -1;};
+    unsafe {draw_capture_impl(data,data_len,palette,palette_len,dest,dest_len,width,height,pitch,params,output,output_len,meta,Some(&mut layer))}
+}
+unsafe fn draw_capture_impl(data:*const u8,data_len:usize,palette:*const u8,palette_len:usize,
+    dest:*mut u8,dest_len:usize,width:usize,height:usize,pitch:usize,params:*const NckDrawParams,
+    output:*mut u8,output_len:usize,meta:*mut NckGpuSprite,layer:Option<&mut ShadowLayer<'_>>)->i32 {
     if data.is_null() || palette.is_null() || dest.is_null() || params.is_null() ||
         output.is_null() || meta.is_null() ||
         params as usize%std::mem::align_of::<NckDrawParams>()!=0 ||
@@ -455,7 +544,7 @@ pub unsafe extern "C" fn t5c_nck_draw_capture_rgb16(
     mask_bytes.fill(0);
     let mut target=FusedTarget{cpu:Target{bytes,width,height,pitch,wrote:false},
         mask:MaskTarget::new(layout,Some((rect,mask_bytes))),modern};
-    match draw(data,palette,&mut target,&p) {
+    match draw_tracked(data,palette,&mut target,&p,layer) {
         None=>return 0,
         Some(false)=>return 1,
         Some(true)=>{}
@@ -732,6 +821,27 @@ mod tests {
     }
 
 
+    #[test]
+    fn common_shadow_tracker_preserves_checker_and_unions_soft_shadow() {
+        let data=[0,0,0,4,1,0];
+        let mut pal=palette();pal[..3].fill(0);
+        let mut p=params();p.anchor_x=0;p.anchor_y=0;p.clip_end=4;p.clip_bottom=1;p.sprite_height=1;
+        let mut pixels=[0xef,0x7b,0xff,0xff,0xff,0xff,0xff,0xff];
+        let mut expected=pixels;
+        assert_eq!(abi(&data,&pal,&mut expected,4,1,8,&p),2);
+        let mut cells=[ShadowCell::default();4];
+        cells[0]=ShadowCell {base:65535,expected:0x7bef,opacity:160,static_opacity:160,pad:[0;2]};
+        assert_eq!(unsafe {t5c_nck_draw_layer_rgb16(data.as_ptr(),data.len(),pal.as_ptr(),pal.len(),
+            pixels.as_mut_ptr(),pixels.len(),4,1,8,&p,cells.as_mut_ptr(),4,4,1,1)},2);
+        assert_eq!(pixels,expected);
+        assert_eq!(cells[0].base,65535);assert_eq!(cells[0].opacity,160);assert_eq!(cells[0].static_opacity,160);
+        assert_eq!(cells[1].opacity,128);assert_eq!(cells[1].static_opacity,0);
+        for (c,b) in cells.iter().zip(pixels.chunks_exact(2)) {assert_eq!(c.expected,u16::from_le_bytes([b[0],b[1]]));}
+        let opaque=[0,0,0,1,0,0,0];
+        assert_eq!(unsafe {t5c_nck_draw_layer_rgb16(opaque.as_ptr(),opaque.len(),pal.as_ptr(),pal.len(),
+            pixels.as_mut_ptr(),pixels.len(),4,1,8,&p,cells.as_mut_ptr(),4,4,1,0)},2);
+        assert_eq!(cells[0].opacity,0,"later true black pixel must occlude a shadow");
+    }
     #[test]
     fn alpha_shadow_full_run_keeps_cpu_checker_and_exact_underlay() {
         // Four shadow pixels, a true black opaque write, and a second shadow

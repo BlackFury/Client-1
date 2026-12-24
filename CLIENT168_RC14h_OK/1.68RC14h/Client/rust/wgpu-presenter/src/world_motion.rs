@@ -143,7 +143,7 @@ impl MotionRenderer {
         entries.push(wgpu::BindGroupLayoutEntry {binding:5,visibility:wgpu::ShaderStages::FRAGMENT,
             ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,
                 min_binding_size:wgpu::BufferSize::new(PARAM_BYTES as u64)},count:None});
-        for binding in [6,10,11] {
+        for binding in [6,10,11,13] {
             entries.push(wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
                 ty:wgpu::BindingType::Texture {sample_type:wgpu::TextureSampleType::Uint,
                     view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None});
@@ -202,11 +202,12 @@ impl MotionRenderer {
         let mut entries:Vec<_>=views.iter().enumerate().map(|(i,v)|wgpu::BindGroupEntry {
             binding:i as u32,resource:wgpu::BindingResource::TextureView(v)}).collect();
         entries.push(wgpu::BindGroupEntry {binding:5,resource:self.params.as_entire_binding()});
-        let g=geometry.unwrap_or(ActorGeometry {owners:&self.empty_geometry_tex,light:&self.empty_geometry_tex,source:&self.empty_geometry_tex,
+        let g=geometry.unwrap_or(ActorGeometry {owners:&self.empty_geometry_tex,light:&self.empty_geometry_tex,source:&self.empty_geometry_tex,shadow:&self.empty_geometry_tex,
             draws:&self.empty_geometry_storage,pixels:&self.empty_geometry_storage,params:&self.empty_geometry_params,hd:&self.empty_geometry_storage});
         let owner_view=g.owners.create_view(&Default::default());
         let light_view=g.light.create_view(&Default::default());
         let source_view=g.source.create_view(&Default::default());
+        let sh=g.shadow.create_view(&Default::default());
         entries.extend([
             wgpu::BindGroupEntry {binding:6,resource:wgpu::BindingResource::TextureView(&owner_view)},
             wgpu::BindGroupEntry {binding:7,resource:g.draws.as_entire_binding()},
@@ -214,7 +215,8 @@ impl MotionRenderer {
             wgpu::BindGroupEntry {binding:9,resource:g.params.as_entire_binding()},
             wgpu::BindGroupEntry {binding:10,resource:wgpu::BindingResource::TextureView(&light_view)},
             wgpu::BindGroupEntry {binding:11,resource:wgpu::BindingResource::TextureView(&source_view)},
-            wgpu::BindGroupEntry {binding:12,resource:g.hd.as_entire_binding()}
+            wgpu::BindGroupEntry {binding:12,resource:g.hd.as_entire_binding()},
+            wgpu::BindGroupEntry {binding:13,resource:wgpu::BindingResource::TextureView(&sh)}
         ]);
         self.bind=Some(device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("motion composition"),layout:&self.layout,entries:&entries}));
         let mut vector_bytes=[0u8;MAX_ACTORS*16];

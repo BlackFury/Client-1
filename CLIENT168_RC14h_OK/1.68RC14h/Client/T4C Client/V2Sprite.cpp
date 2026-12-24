@@ -1175,7 +1175,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                         ddColorKey.dwColorSpaceLowValue = 65535;
                         if ((!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey))) &&
                             SUCCEEDED(TransAlphaImproved(m_lpV2SpriteInfo->Data.lpDDSurface, lpNewSurface, 0,0,0,0, sourceRect, chAlphaLevel, ddColorKey.dwColorSpaceLowValue, 16)))
-                           ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                           t5c::world_capture::FrameScope::SoftShadowBlt(ToBlit,lpNewSurface,lpSpriteSurface,destRect,destRectTmp,sourceRect,chAlphaLevel,ddColorKey.dwColorSpaceLowValue,m_strName);
                      }
 
                      lpNewSurface->Release();

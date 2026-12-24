@@ -19,6 +19,7 @@ struct LightParams {
     mode: u32, mask: u32, step: u32, sprite_count: u32,
     // Small parallel table of 32 actor tags, padded as vec4 uniforms.
     actor_tags: array<vec4<u32>,8>,
+    common_active: vec4<u32>,
 }
 @group(0) @binding(0) var source: texture_2d<u32>;
 @group(0) @binding(1) var lightmap: texture_2d<u32>;
@@ -31,8 +32,16 @@ struct SpriteDraw {
 @group(0) @binding(4) var<storage, read> sprite_draws: array<SpriteDraw>;
 @group(0) @binding(5) var<storage, read> sprite_pixels: array<u32>;
 
+@group(0) @binding(6) var common_shadow: texture_2d<u32>;
+
 fn prelight_pixel(pos: vec2<i32>) -> u32 {
     let base = textureLoad(source, pos, 0).r;
+    if light_params.common_active.x!=0u {
+        let sh=textureLoad(common_shadow,pos,0);
+        // Prevalidated unshadowed background. One common coverage, never
+        // repeated black blending, regardless of how many shadows overlap.
+        if sh.b!=0u {return sh.r|(sh.g<<8u)|(sh.b<<16u);}
+    }
     if light_params.sprite_count == 0u { return base; }
     let encoded = textureLoad(sprite_owners, pos, 0).r;
     let owner = encoded & 63u;
@@ -63,7 +72,7 @@ fn prelight_pixel(pos: vec2<i32>) -> u32 {
     // only for checking the unchanged historical CPU checker reference.
     // Restore the exact captured background and flag a black 50% blend.
     if coverage == 128u || coverage == 129u {
-        return (rgba & 65535u) | 65536u;
+        return (rgba & 65535u) | (128u<<16u);
     }
     if coverage != 255u { return base; }
     // CPU upload is deliberately zero at owned pixels: resolve the original
@@ -101,5 +110,5 @@ fn fs_light(in: VertexOut) -> @location(0) vec4<f32> {
     // The alpha byte of the internal lit texture is not output transparency:
     // final composition reads RGB only. 255 denotes untracked geometry.
     let identity=select(1.0,f32(tag)/255.0,tag>0u && tag<=128u);
-    return vec4<f32>(color * select(1.0,0.5,(packed_sample & 65536u)!=0u), identity);
+    return vec4<f32>(color * (1.0-f32((packed_sample>>16u)&255u)/256.0), identity);
 }

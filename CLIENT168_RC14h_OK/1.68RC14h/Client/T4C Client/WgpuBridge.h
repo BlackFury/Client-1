@@ -50,6 +50,7 @@ class WgpuBridge {
     typedef int (__cdecl *ResidentSpritesFn)(void*,const unsigned char*,size_t,const unsigned char*,size_t,
         const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,const unsigned char*,size_t,
         const t5c::render::ResidentSpriteDraw*,unsigned,const unsigned char*,size_t,unsigned);
+    typedef int (__cdecl *CommonShadowsFn)(void*,const unsigned char*,size_t);
     typedef int (__cdecl *WorldHdFn)(void*,unsigned,const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
     typedef void (__cdecl *DestroyFn)(void*);
 
@@ -90,6 +91,8 @@ class WgpuBridge {
     ResidentWorldFn residentWorld_=nullptr;
     ResidentSpritesFn residentSprites_=nullptr;
     WorldHdFn worldHd_=nullptr;
+    CommonShadowsFn commonShadows_=nullptr;
+    unsigned long long commonShadowFrames_=0;
     bool residentWorldFailed_=false;
     unsigned long long residentStaged_=0,residentSpritesStaged_=0,layerActorTotal_=0,layerShadowTotal_=0;
     bool residentSpritesMissingLogged_=false;
@@ -132,6 +135,7 @@ class WgpuBridge {
         worldMixedProbe_ = reinterpret_cast<WorldMixedProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_mixed_probe"));
         worldNckPatch_ = reinterpret_cast<WorldNckPatchFn>(GetProcAddress(dll_, "t5c_wgpu_world_nck_patch_async"));
         residentWorld_ = reinterpret_cast<ResidentWorldFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world"));
+        commonShadows_ = reinterpret_cast<CommonShadowsFn>(GetProcAddress(dll_, "t5c_wgpu_world_common_shadows"));
         worldHd_ = reinterpret_cast<WorldHdFn>(GetProcAddress(dll_, "t5c_wgpu_world_hd_sprite"));
         residentSprites_ = reinterpret_cast<ResidentSpritesFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world_mixed"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
@@ -344,6 +348,15 @@ public:
                         residentWorld_(presenter_,world.source.data(),world.source.size(),world.light.data(),world.light.size(),
                             world.reference.data(),world.reference.size(),world.width,world.height,world.mode,world.mask,world.shift)!=0;
                     if (staged) {
+                        const auto& shadow=nck.commonShadows;
+                        if(commonShadows_ && shadow.visible && !shadow.packed.empty() &&
+                            commonShadows_(presenter_,shadow.packed.data(),shadow.packed.size())) {
+                            ++commonShadowFrames_;
+                            if(commonShadowFrames_==1 || commonShadowFrames_%150==0) {
+                                char msg[256]={};sprintf_s(msg,sizeof(msg),"common-shadows: frames=%llu visible=%u soft_samples=%u nck_pixels=%u overlaps=%u rejected=%u; max opacity, single GPU composition",
+                                    commonShadowFrames_,shadow.visible,shadow.softPixels,shadow.nckPixels,shadow.overlaps,shadow.conflicts);Log(msg);
+                            }
+                        }
                         if (nck.owned && worldHd_ && (t5c::render::EnvEquals("T5C_WORLD_HD","1") ||
                             t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1"))) {
                             unsigned accepted=0;

@@ -970,3 +970,24 @@ the historical pixel remains. Palette variants with the same name and
 logical canvas share a replacement in this initial version. Floor tile
 and effect coverage is not comprehensive. Inventory is observed draws,
 not a complete offline catalog.
+
+
+### Common shadow layer (default)
+
+The normal GPU world path now tracks the explicit PlayerShadow semitransparent
+pass and normal NCK shadow runs, including NCK draws outside the mixed sprite
+budget. The legacy CPU reference and checker stay unchanged. A validated
+prelight shadow cell stores its exact original RGB565 background, expected
+CPU value, maximum opacity and static coverage; recognized opaque writes
+occlude it and unexplained final pixel changes leave the legacy path intact.
+A separate RGBA8Uint GPU texture retains these cells. The lighting pass blends
+black once using max opacity, not stacked multiplication; motion composition
+also uses max for known projected shadows. Old mirror/overlap shadow
+suppression and post-light overlays are preserved. Gray soft artwork uses
+measured attenuation, non-darkening effects fall back. The player's soft
+shadow uses current-world/camera alignment rather than new actor-specific
+motion tracking. This is not a full scene-wide lighting/shadow engine yet:
+baked terrain shadows, unsupported effects and ambiguous pixels keep the
+historical result. Disable independently with T5C_WORLD_GPU_COMMON_SHADOWS=0
+for A/B. Log `common-shadows:` reports committed frames, visible pixels,
+soft shadow samples, NCK pixels, overlap chains and conflict rejection.

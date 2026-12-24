@@ -889,6 +889,16 @@ mod windows_presenter {
 
     // Additive 36-byte mixed format ABI. Never reinterpret legacy draw records.
     #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_world_common_shadows(handle:*mut c_void,pixels:*const u8,len:usize)->i32 {
+        if handle.is_null() || pixels.is_null() || len==0 || len>2048*2048*4 {return 0;}
+        let result=catch_unwind(AssertUnwindSafe(|| {
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            if !p.resident_ready {return false;}
+            p.resident.as_ref().map_or(false,|r|r.stage_common_shadows(&p.queue,unsafe {std::slice::from_raw_parts(pixels,len)}).is_ok())
+        }));
+        i32::from(result.unwrap_or(false))
+    }
+    #[no_mangle]
     pub extern "C" fn t5c_wgpu_world_hd_sprite(handle:*mut c_void,index:u32,pixels:*const u8,len:usize,
         w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32)->i32 {
         // Missing/bad artwork is normal, does not invalidate the presenter.

@@ -3,6 +3,9 @@
 // HD cannot expand geometry, overwrite a later CPU operation or alter shadows.
 fn hd_color(pos:vec2<i32>,sub:vec2<f32>,legacy:vec3<f32>)->vec3<f32> {
     if arrayLength(&hd_data)<=256u || geo_light.sprite_count==0u {return legacy;}
+    // An apparent opaque owner under a later certified shadow must not
+    // replace its visible common-shadow result with an unshadowed HD pixel.
+    if geo_light.common_active.x!=0u && textureLoad(geo_common_shadow,pos,0).b!=0u {return legacy;}
     let encoded=textureLoad(geo_owners,pos,0).r;
     let id=encoded&63u;
     if encoded==255u || id==0u || id>geo_light.sprite_count {return legacy;}

@@ -26,6 +26,7 @@ struct GeoDraw {
 struct GeoLight {
     mode:u32, mask:u32, step:u32, sprite_count:u32,
     actor_tags:array<vec4<u32>,8>,
+    common_active:vec4<u32>,
 }
 @group(0) @binding(3) var geo_owners:texture_2d<u32>;
 @group(0) @binding(4) var<storage,read> geo_draws:array<GeoDraw>;
@@ -34,6 +35,7 @@ struct GeoLight {
 @group(0) @binding(7) var geo_lightmap:texture_2d<u32>;
 @group(0) @binding(8) var geo_source:texture_2d<u32>;
 @group(0) @binding(9) var<storage,read> hd_data:array<u32>;
+@group(0) @binding(10) var geo_common_shadow:texture_2d<u32>;
 
 fn unpack565(p: u32) -> vec3<f32> {
     let r = (p >> 11u) & 31u;

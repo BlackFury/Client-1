@@ -5,6 +5,7 @@
 #include <vector>
 #include <array>
 #include <string>
+#include "CommonShadowLayer.h"
 
 // Portable ordered mixed sprite records. RAW data remains RGB565 (two pixels
 // per u32, last word padded when odd); NCK uses original-run RGBA8 masks.
@@ -24,7 +25,7 @@ public:
                       MaxSide=2048, MaxSprite=512, MaxNckBytes=4*1024*1024,
                       MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255, CleanLayer=64, DrawMask=63, ShadowGap=128, ShadowPainted=129 };
     void Reset(unsigned w=0,unsigned h=0) {
-        width_=w;height_=h;draws.clear();pixels.clear();owners.clear();
+        width_=w;height_=h;draws.clear();pixels.clear();owners.clear();commonShadows.Reset();
         for(auto& a:drawAssets) a.name.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
         backdrop.clear();backdropStart_=0;for(auto& u:underlays_) u.clear();
@@ -67,6 +68,7 @@ public:
     // Only the copied prelight upload is cleared; the live CPU surface, its
     // lighting reference, and the complete final fallback remain untouched.
     bool Prepare(std::vector<unsigned char>& source,unsigned w,unsigned h) {
+        commonShadows.Finish(source,w,h);
         sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=shadowOwned=layerActors=layerShadows=0;owners.clear();
         if (draws.empty() || w!=width_ || h!=height_ ||
             source.size()!=static_cast<std::size_t>(w)*h*2) return false;
@@ -172,6 +174,7 @@ public:
             a.cropX=static_cast<unsigned>(cropX);a.cropY=static_cast<unsigned>(cropY);a.mirror=mirror?1u:0u;
         } catch(...) {}
     }
+    CommonShadowLayer commonShadows;
     std::array<WorldAssetMeta,MaxDraws> drawAssets={};
     std::vector<ResidentSpriteDraw> draws;
     std::array<SpriteActorKey,MaxDraws> drawActors={};

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "CommonShadowLayer.h"
 
 // Decode the packed NCK stream to four-byte-aligned indexed rows.
 // The buffers must be disjoint; Rust initializes every byte on success.
@@ -52,4 +53,12 @@ extern "C" int __cdecl t5c_nck_draw_capture_rgb16(const unsigned char* data,size
     const unsigned char* palette,size_t paletteLen,unsigned char* dest,size_t destLen,
     size_t width,size_t height,size_t pitch,const NckDrawParams* params,
     unsigned char* output,size_t outputLen,NckGpuSprite* meta);
+// Initialized prelight-only tracking. The old CPU draw is unchanged.
+extern "C" int __cdecl t5c_nck_draw_layer_rgb16(
+    const unsigned char*,size_t,const unsigned char*,size_t,unsigned char*,size_t,
+    size_t,size_t,size_t,const NckDrawParams*,t5c::render::ShadowCell*,size_t,unsigned,unsigned,unsigned);
+extern "C" int __cdecl t5c_nck_draw_capture_layer_rgb16(
+    const unsigned char*,size_t,const unsigned char*,size_t,unsigned char*,size_t,
+    size_t,size_t,size_t,const NckDrawParams*,unsigned char*,size_t,NckGpuSprite*,
+    t5c::render::ShadowCell*,size_t,unsigned,unsigned,unsigned);
 #endif
