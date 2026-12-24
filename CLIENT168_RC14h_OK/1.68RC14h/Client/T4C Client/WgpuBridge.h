@@ -54,7 +54,7 @@ class WgpuBridge {
         const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,const unsigned char*,size_t,
         const t5c::render::ResidentSpriteDraw*,unsigned,const unsigned char*,size_t,unsigned);
     typedef int (__cdecl *CommonShadowsFn)(void*,const unsigned char*,size_t);
-    typedef int (__cdecl *WorldHdFn)(void*,unsigned,const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
+    typedef int (__cdecl *WorldHdFn)(void*,unsigned,const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -143,7 +143,7 @@ class WgpuBridge {
         worldNckPatch_ = reinterpret_cast<WorldNckPatchFn>(GetProcAddress(dll_, "t5c_wgpu_world_nck_patch_async"));
         residentWorld_ = reinterpret_cast<ResidentWorldFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world"));
         commonShadows_ = reinterpret_cast<CommonShadowsFn>(GetProcAddress(dll_, "t5c_wgpu_world_common_shadows"));
-        worldHd_ = reinterpret_cast<WorldHdFn>(GetProcAddress(dll_, "t5c_wgpu_world_hd_sprite"));
+        worldHd_ = reinterpret_cast<WorldHdFn>(GetProcAddress(dll_, "t5c_wgpu_world_hd_sprite_v2"));
         residentSprites_ = reinterpret_cast<ResidentSpritesFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world_mixed"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
@@ -383,9 +383,10 @@ public:
                             unsigned accepted=0;
                             for(unsigned i=0;i<nck.draws.size();++i) {
                                 const auto& a=nck.drawAssets[i]; if(a.name.empty()) continue;
-                                T5CWorldRgbaView v={};
-                                const bool found=t5c_world_sprite_rgba(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height,&v)!=0;
-                                const bool uploaded=found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror)!=0;
+                                const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height);
+                                const auto& v=asset.view;
+                                const bool found=static_cast<bool>(asset);
+                                const bool uploaded=found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror,v.id)!=0;
                                 if(uploaded) ++accepted;
                                 if(a.name=="RockDoor1" && a.width==40 && a.height==99 && t5c::render::EnvEquals("T5C_REFERENCE_ROCKDOOR1","1")) {
                                     // Sample before scanning ownership. The normal renderer and HD

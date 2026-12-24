@@ -76,5 +76,33 @@ int wmain(int argc,wchar_t**argv) {
     CHECK(memcmp(again.pixels,expectedRGBA,sizeof(expectedRGBA))==0);
     puts("Native cursor PNG -> Rust-owned C ABI RGBA view: alpha, corrupt fallback, stable lifetime OK");
 
+    CHECK(SetEnvironmentVariableA("T5C_WORLD_HD","1") && SetEnvironmentVariableA("T5C_WORLD_HD_INVENTORY","1"));
+    CHECK(Dir("mods/high/world"));
+    CHECK(Put("mods/high/world/s-61-1x1-2x.png",green,sizeof(green)));
+    DeleteFileA("T5C-world-assets.tsv");
+    DeleteFileA("T5C-terrain-assets.tsv");
+    const unsigned char a[]={'a'},b[]={'b'};
+    {
+        const T5CWorldRgbaLease asset(a,1,1,1);
+        CHECK(asset && asset.view.id && asset.view.pixels && asset.view.len==16);
+        CHECK(asset.view.width==2 && asset.view.height==2 && asset.view.scale==2);
+        CHECK(asset.view.pixels[0]==0 && asset.view.pixels[1]==255 && asset.view.pixels[2]==0 && asset.view.pixels[3]==255);
+        const T5CWorldRgbaLease same(a,1,1,1);
+        CHECK(same && same.view.id==asset.view.id && same.view.pixels==asset.view.pixels);
+        const T5CWorldRgbaLease missing(b,1,1,1);
+        CHECK(!missing && !missing.view.pixels && !missing.view.lease);
+        CHECK(asset.view.pixels[1]==255);
+    }
+    CHECK(t5c_terrain_asset_observed(a,1,1,1,0,1,-1,-13,2,3,1,0));
+    CHECK(!t5c_terrain_asset_observed(a,1,1,1,0,1,-1,-13,2,3,1,0));
+    FILE* terrain=fopen("T5C-terrain-assets.tsv","r");CHECK(terrain);
+    char line[256]={};CHECK(fgets(line,sizeof(line),terrain));
+    CHECK(strcmp(line,"s-61-1x1\t1\t1\ta\t0\t1\t-1\t-13\t2\t3\t1\t0\tmap-assembly-only\n")==0);
+    CHECK(!fgets(line,sizeof(line),terrain));fclose(terrain);
+    FILE* world=fopen("T5C-world-assets.tsv","r");CHECK(world);
+    CHECK(fgets(line,sizeof(line),world) && strcmp(line,"s-61-1x1\t1\t1\ta\n")==0);
+    CHECK(fgets(line,sizeof(line),world) && strcmp(line,"s-62-1x1\t1\t1\tb\n")==0);
+    CHECK(!fgets(line,sizeof(line),world));fclose(world);
+    puts("Native HD asset lease, generation reuse, missing fallback and separate terrain TSV PASS");
     return 0;
 }

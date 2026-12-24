@@ -163,13 +163,58 @@ pub unsafe extern "C" fn t5c_asset_candidate(
 }
 
 // World artwork names are losslessly escaped, never used as filesystem paths.
-const MAX_WORLD_BYTES:usize=32*1024*1024;
+const MAX_WORLD_FILE:usize=32*1024*1024;
+const MAX_WORLD_BYTES:usize=64*1024*1024;
+const MAX_WORLD_ENTRIES:usize=16384;
+const MAX_INVENTORY:usize=65536;
 type WorldKey=(Vec<u8>,u32,u32);
-struct WorldAsset { image:RgbaImage, scale:u32 }
+struct WorldAsset { image:RgbaImage, scale:u32, id:u32 }
+struct WorldEntry { asset:Option<std::sync::Arc<WorldAsset>>, touch:u64 }
 #[derive(Default)]
 struct WorldCache {
-    entries:std::collections::HashMap<WorldKey,Option<Box<WorldAsset>>>,
-    bytes:usize,
+    entries:std::collections::HashMap<WorldKey,WorldEntry>,
+    bytes:usize, clock:u64, next_id:u32,
+}
+impl WorldCache {
+    // A view pins the Arc: do not evict its bytes while native code borrows
+    // them. Negative entries are evictable too and never permanently exhaust
+    // the catalog. Failed allocation/capacity does not poison an asset ID.
+    fn evict_one(&mut self,need_bytes:bool)->bool {
+        let key=self.entries.iter().filter(|(_,e)| match &e.asset {
+            Some(a)=>std::sync::Arc::strong_count(a)==1,
+            None=>!need_bytes,
+        }).min_by_key(|(_,e)|(e.asset.is_some(),e.touch)).map(|(k,_)|k.clone());
+        let Some(key)=key else {return false;};
+        if let Some(e)=self.entries.remove(&key) {
+            if let Some(a)=e.asset {self.bytes-=a.image.pixels.len();}
+        }
+        true
+    }
+    fn acquire(&mut self,key:WorldKey,budget:usize,max_entries:usize,load:impl FnOnce()->Option<WorldAsset>)
+        ->Option<std::sync::Arc<WorldAsset>> {
+        self.clock=self.clock.saturating_add(1);
+        if let Some(e)=self.entries.get_mut(&key) {
+            e.touch=self.clock;
+            return e.asset.clone();
+        }
+        let candidate=load();
+        let size=candidate.as_ref().map_or(0,|a|a.image.pixels.len());
+        if size>budget || max_entries==0 {return None;}
+        while size>budget-self.bytes {
+            if !self.evict_one(true) {return None;}
+        }
+        while self.entries.len()>=max_entries {
+            if !self.evict_one(false) {return None;}
+        }
+        let asset=if let Some(mut a)=candidate {
+            self.next_id=self.next_id.checked_add(1)?;
+            a.id=self.next_id;
+            self.bytes+=size;
+            Some(std::sync::Arc::new(a))
+        } else {None};
+        self.entries.insert(key,WorldEntry {asset:asset.clone(),touch:self.clock});
+        asset
+    }
 }
 static WORLD:OnceLock<std::sync::Mutex<WorldCache>>=OnceLock::new();
 fn world_stem(name:&[u8],w:u32,h:u32)->Option<String> {
@@ -184,56 +229,139 @@ fn load_world(resolver:&Resolver,root:&Path,stem:&str,w:u32,h:u32)->Option<World
             let path=root.join(format!("{provider}/world/{stem}-{scale}x.png"));
             let Ok(file)=File::open(path) else {continue};
             let mut bytes=Vec::new();
-            if file.take((MAX_WORLD_BYTES+1) as u64).read_to_end(&mut bytes).is_err() || bytes.len()>MAX_WORLD_BYTES {continue;}
-            let Some(image)=png_image::decode_rgba_bounded(&bytes,2048) else {continue};
+            if file.take((MAX_WORLD_FILE+1) as u64).read_to_end(&mut bytes).is_err() || bytes.len()>MAX_WORLD_FILE {continue;}
+            let Some(image)=png_image::decode_rgba_bounded(&bytes,2048) else {continue;};
             if image.width!=(w*scale) as usize || image.height!=(h*scale) as usize ||
                 !image.pixels.chunks_exact(4).any(|p|p[3]!=0) {continue;}
-            return Some(WorldAsset {image,scale});
+            return Some(WorldAsset {image,scale,id:0});
         }
     }
     None
 }
-#[repr(C)]
-pub struct WorldRgbaView {pixels:*const u8,len:usize,width:u32,height:u32,scale:u32}
+fn world_flags()->(bool,bool) {
+    static FLAGS:OnceLock<(bool,bool)>=OnceLock::new();
+    *FLAGS.get_or_init(||(
+        std::env::var("T5C_WORLD_HD").ok().as_deref()==Some("1"),
+        std::env::var("T5C_WORLD_HD_INVENTORY").ok().as_deref()==Some("1")))
+}
+fn display_name(name:&[u8])->String {
+    String::from_utf8_lossy(name).replace(['\t','\r','\n']," ")
+}
+// Inventory lifetime is independent of decoded image eviction. The main
+// TSV stays compatible; terrain has its own file and explicitly does not
+// claim that an observed map-assembly draw is already replaceable.
+struct Inventory<K> {
+    seen:std::collections::HashSet<K>,
+}
+impl<K> Default for Inventory<K> {
+    fn default()->Self {Self {seen:Default::default()}}
+}
+impl<K:std::hash::Hash+Eq> Inventory<K> {
+    fn append(&mut self,path:&Path,key:K,line:impl FnOnce()->String)->bool {
+        use std::io::Write;
+        if self.seen.len()>=MAX_INVENTORY || self.seen.contains(&key) {return false;}
+        let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open(path) else {return false;};
+        if writeln!(f,"{}",line()).is_err() {return false;}
+        self.seen.insert(key);true
+    }
+}
+type TerrainKey=(WorldKey,u32,u32,[i32;4],u32,u32);
+static WORLD_INVENTORY:OnceLock<std::sync::Mutex<Inventory<WorldKey>>>=OnceLock::new();
+static TERRAIN_INVENTORY:OnceLock<std::sync::Mutex<Inventory<TerrainKey>>>=OnceLock::new();
 #[no_mangle]
-pub unsafe extern "C" fn t5c_world_sprite_rgba(name:*const u8,len:usize,w:u32,h:u32,out:*mut WorldRgbaView)->i32 {
+pub unsafe extern "C" fn t5c_terrain_asset_observed(name:*const u8,len:usize,w:u32,h:u32,
+    mode:u32,transparency:u32,ox1:i32,oy1:i32,ox2:i32,oy2:i32,mirror:u32,wrap:u32)->i32 {
+    if !world_flags().1 || name.is_null() || len==0 || len>96 || mirror>1 || wrap>1 {return 0;}
+    let name=unsafe {slice::from_raw_parts(name,len)};
+    if w==0 || h==0 || w>512 || h>512 {return 0;}
+    let Ok(mut inv)=TERRAIN_INVENTORY.get_or_init(Default::default).lock() else {return 0;};
+    let key=((name.to_vec(),w,h),mode,transparency,[ox1,oy1,ox2,oy2],mirror,wrap);
+    i32::from(inv.append(Path::new("T5C-terrain-assets.tsv"),key,|| {
+        let stem=world_stem(name,w,h).expect("validated dimensions and name");
+        format!("{stem}\t{w}\t{h}\t{}\t{mode}\t{transparency}\t{ox1}\t{oy1}\t{ox2}\t{oy2}\t{mirror}\t{wrap}\tmap-assembly-only",display_name(name))
+    }))
+}
+#[repr(C)]
+pub struct WorldRgbaView {pixels:*const u8,len:usize,width:u32,height:u32,scale:u32,id:u32,lease:*const std::ffi::c_void}
+#[no_mangle]
+pub unsafe extern "C" fn t5c_world_sprite_acquire(name:*const u8,len:usize,w:u32,h:u32,out:*mut WorldRgbaView)->i32 {
     if out.is_null() || out as usize%std::mem::align_of::<WorldRgbaView>()!=0 {return 0;}
-    unsafe {out.write(WorldRgbaView {pixels:ptr::null(),len:0,width:0,height:0,scale:0});}
+    unsafe {out.write(WorldRgbaView {pixels:ptr::null(),len:0,width:0,height:0,scale:0,id:0,lease:ptr::null()});}
     if name.is_null() || len==0 || len>96 {return 0;}
     let name=unsafe {slice::from_raw_parts(name,len)};
-    static FLAGS:OnceLock<(bool,bool)>=OnceLock::new();
-    let (enabled,inventory)=*FLAGS.get_or_init(||(
-        std::env::var("T5C_WORLD_HD").ok().as_deref()==Some("1"),
-        std::env::var("T5C_WORLD_HD_INVENTORY").ok().as_deref()==Some("1")));
+    let (enabled,inventory)=world_flags();
     if !enabled && !inventory {return 0;}
     if w==0 || h==0 || w>512 || h>512 {return 0;}
-    let Ok(mut cache)=WORLD.get_or_init(Default::default).lock() else {return 0};
     let key=(name.to_vec(),w,h);
-    if !cache.entries.contains_key(&key) {
-        if cache.entries.len()>=8192 {return 0;}
-        let Some(stem)=world_stem(name,w,h) else {return 0};
-        if inventory {
-            use std::io::Write;
-            if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open("T5C-world-assets.tsv") {
-                let display=String::from_utf8_lossy(name).replace(['\t','\r','\n']," ");
-                let _=writeln!(f,"{stem}\t{w}\t{h}\t{display}");
-            }
+    if inventory {
+        if let Ok(mut inv)=WORLD_INVENTORY.get_or_init(Default::default).lock() {
+            inv.append(Path::new("T5C-world-assets.tsv"),key.clone(),|| {
+                let stem=world_stem(name,w,h).expect("validated dimensions and name");
+                format!("{stem}\t{w}\t{h}\t{}",display_name(name))
+            });
         }
-        let resolver=RESOLVER.get_or_init(||Resolver::load(Path::new("mods/enabled.txt")));
-        let found=if enabled {load_world(resolver,Path::new("."),&stem,w,h)} else {None};
-        let found=found.filter(|a|a.image.pixels.len()<=MAX_WORLD_BYTES-cache.bytes);
-        if let Some(a)=&found {cache.bytes+=a.image.pixels.len();}
-        cache.entries.insert(key.clone(),found.map(Box::new));
     }
-    let Some(asset)=cache.entries.get(&key).and_then(|a|a.as_ref()) else {return 0;};
-    unsafe {out.write(WorldRgbaView {pixels:asset.image.pixels.as_ptr(),len:asset.image.pixels.len(),
-        width:asset.image.width as u32,height:asset.image.height as u32,scale:asset.scale});}
+    if !enabled {return 0;}
+    let Ok(mut cache)=WORLD.get_or_init(Default::default).lock() else {return 0};
+    let Some(asset)=cache.acquire(key,MAX_WORLD_BYTES,MAX_WORLD_ENTRIES,|| {
+        let stem=world_stem(name,w,h)?;
+        let resolver=RESOLVER.get_or_init(||Resolver::load(Path::new("mods/enabled.txt")));
+        load_world(resolver,Path::new("."),&stem,w,h)
+    }) else {return 0;};
+    let view=WorldRgbaView {pixels:asset.image.pixels.as_ptr(),len:asset.image.pixels.len(),
+        width:asset.image.width as u32,height:asset.image.height as u32,scale:asset.scale,id:asset.id,
+        lease:std::sync::Arc::into_raw(asset).cast()};
+    unsafe {out.write(view);}
     1
+}
+// Exactly one release per successful acquire. No borrowed pointer survives
+// its native RAII guard, even when another thread is loading new textures.
+#[no_mangle]
+pub unsafe extern "C" fn t5c_world_sprite_release(lease:*const std::ffi::c_void) {
+    if !lease.is_null() {drop(unsafe {std::sync::Arc::from_raw(lease.cast::<WorldAsset>())});}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn world_cache_evicts_lru_and_pins_native_views() {
+        let mut c=WorldCache::default();
+        let key=|n:u8| (vec![n],1,1);
+        let load=||Some(WorldAsset {image:RgbaImage {width:1,height:1,pixels:vec![255;4]},scale:1,id:0});
+        let a=c.acquire(key(1),8,3,load).unwrap();
+        let b=c.acquire(key(2),8,3,load).unwrap();let b_id=b.id;
+        // Both views are pinned. A miss does not become a permanent negative.
+        assert!(c.acquire(key(3),8,3,load).is_none());
+        assert_eq!(a.image.pixels,[255;4]);
+        drop(b);
+        let d=c.acquire(key(3),8,3,load).unwrap();
+        assert_ne!(d.id,b_id);assert_eq!(c.bytes,8);
+        drop(d);drop(a);
+        let again=c.acquire(key(2),8,3,load).unwrap();
+        assert_ne!(again.id,b_id);
+        assert!(c.entries.contains_key(&key(3)));
+        assert!(!c.entries.contains_key(&key(1)));
+        drop(again);
+        assert!(c.acquire(key(4),8,3,||None).is_none());
+        assert!(c.acquire(key(4),8,3,||panic!("negative cache missed")).is_none());
+        assert!(c.acquire(key(5),8,3,||None).is_none());
+        assert!(c.entries.len()<=3 && c.bytes<=8);
+    }
+    #[test]
+    fn terrain_inventory_is_deduplicated_and_separate() {
+        let root=std::env::temp_dir().join(format!("t5c-inventory-{}",std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut world=Inventory::default();let mut terrain=Inventory::default();
+        let p=root.join("world.tsv");let q=root.join("terrain.tsv");
+        let line="s-61-1x1\t1\t1\ta".to_owned();
+        assert!(world.append(&p,1,||line.clone()));
+        assert!(!world.append(&p,1,||line.clone()));
+        assert!(terrain.append(&q,1,||format!("{line}\tmap-assembly-only")));
+        assert_eq!(std::fs::read_to_string(p).unwrap().lines().count(),1);
+        assert!(std::fs::read_to_string(q).unwrap().contains("map-assembly-only"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn world_key_and_dimensions() {
         assert_eq!(world_stem(b"A /",32,16).as_deref(),Some("s-41202f-32x16"));

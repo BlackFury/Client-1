@@ -993,6 +993,22 @@ mod windows_presenter {
         i32::from(result.unwrap_or(false))
     }
 
+    // V2 receives an immutable decoder generation from the native RAII
+    // lease. The old entry point stays available for old immutable clients.
+    #[no_mangle]
+    pub extern "C" fn t5c_wgpu_world_hd_sprite_v2(handle:*mut c_void,index:u32,pixels:*const u8,len:usize,
+        w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,id:u32)->i32 {
+        if handle.is_null() || pixels.is_null() || id==0 || w==0 || h==0 || w>2048 || h>2048 ||
+            len!=w as usize*h as usize*4 {return 0;}
+        let result=catch_unwind(AssertUnwindSafe(|| {
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            if !p.resident_ready {return false;}
+            p.resident.as_mut().map_or(false,|r|r.stage_hd_id(&p.queue,index as usize,
+                unsafe {std::slice::from_raw_parts(pixels,len)},w,h,scale,crop_x,crop_y,mirror,id).is_ok())
+        }));
+        i32::from(result.unwrap_or(false))
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_resident_world_mixed(
         handle:*mut c_void,source:*const u8,source_len:usize,light:*const u8,light_len:usize,

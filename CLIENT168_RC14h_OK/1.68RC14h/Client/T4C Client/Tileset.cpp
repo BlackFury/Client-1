@@ -7213,6 +7213,7 @@ BOOL OVERLAP = FALSE;
 
 bool TileSet::DrawTileSet (int xScreen, int yScreen, int TileSet, RECT *Clip, RECT *OutBound, RECT *Wrap, bool Chk, LPDIRECTDRAWSURFACE lpSurface, bool Overlap, BOOL ParamDither,UINT uiID /*=0*/,UINT uiAnimCount/*=0*/) 
 {
+   t5c::world_capture::TerrainInventoryScope terrainInventory(lpSurface==lpFractalSurface?lpSurface:nullptr);
 // This function draw the image for the land type.
  //Time critical function.
 	//Random Rnd(1, 12);

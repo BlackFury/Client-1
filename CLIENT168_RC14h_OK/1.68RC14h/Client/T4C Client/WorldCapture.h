@@ -16,6 +16,31 @@
 
 namespace t5c { namespace world_capture {
 
+// Inventory is scoped to the real map-assembly target, not a global
+// frame or a guessed tile name. The map can be built outside UpdateView
+// and on a different thread from the renderer.
+class TerrainInventoryScope {
+public:
+    explicit TerrainInventoryScope(LPDIRECTDRAWSURFACE target): previous_(Target()) {
+        static const bool enabled=t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1");
+        Target()=enabled?target:nullptr;
+    }
+    ~TerrainInventoryScope() {Target()=previous_;}
+    TerrainInventoryScope(const TerrainInventoryScope&)=delete;
+    TerrainInventoryScope& operator=(const TerrainInventoryScope&)=delete;
+    static void Observe(const CV2Sprite& sprite,const V2SPRITEFX* fx) {
+        if(!Target() || !fx || fx->lpDirectDrawSurface!=Target() || !sprite.m_lpV2SpriteInfo ||
+           sprite.m_strName.empty() || (fx->dwFX&FX_NODRAW)) return;
+        const auto& h=sprite.m_lpV2SpriteInfo->Header;
+        t5c_terrain_asset_observed(reinterpret_cast<const unsigned char*>(sprite.m_strName.data()),
+            sprite.m_strName.size(),h.dwWidth,h.dwHeight,h.dwCompType,h.ushTransparency,
+            h.shOffX1,h.shOffY1,h.shOffX2,h.shOffY2,(fx->dwFX&FX_LEFTRIGHTMIRROR)?1u:0u,fx->lpWrapRect?1u:0u);
+    }
+private:
+    static LPDIRECTDRAWSURFACE& Target() {static thread_local LPDIRECTDRAWSURFACE target=nullptr;return target;}
+    LPDIRECTDRAWSURFACE previous_;
+};
+
 // Live is explicitly opt-in. The diagnostic remains a separate CPU-reference
 // path. Live GPU patches are published synchronously at the exact NCK call site.
 class FrameScope {
@@ -119,6 +144,7 @@ public:
     }
 
     static void Observe(const CV2Sprite& sprite,LONG x,LONG y,const V2SPRITEFX* fx,bool semi,unsigned char alpha) {
+        TerrainInventoryScope::Observe(sprite,fx);
         auto* current=Active();
         if (!current || !sprite.m_lpV2SpriteInfo || !fx) return;
         const auto& h=sprite.m_lpV2SpriteInfo->Header;
@@ -215,8 +241,8 @@ public:
         static const bool enabled=t5c::render::EnvEquals("T5C_WORLD_HD","1");
         if(!enabled || !current || !current->resident_ || target!=current->preLight_ ||
             !t5c::render::ResidentRawEnabled() || name.empty()) return false;
-        T5CWorldRgbaView v={};
-        return t5c_world_sprite_rgba(reinterpret_cast<const unsigned char*>(name.data()),name.size(),w,h,&v)!=0;
+        const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(name.data()),name.size(),w,h);
+        return static_cast<bool>(asset);
     }
     template<class Draw>
     static HRESULT HdRawDraw(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,

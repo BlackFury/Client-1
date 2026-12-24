@@ -8,7 +8,8 @@ pub const MAX_LEGACY_SPRITES:usize=16;
 pub const MAX_LEGACY_BYTES:usize=4*1024*1024;
 pub const MAX_SPRITES:usize=32;
 const HD_HEADER:usize=MAX_SPRITES*32;
-const HD_BYTES:usize=16*1024*1024+HD_HEADER;
+const HD_BYTES:usize=32*1024*1024+HD_HEADER;
+const MAX_HD_ENTRIES:usize=16384;
 const SHADOW_FLAG_AT:usize=16+MAX_SPRITES*4;
 const CROP_AT:usize=SHADOW_FLAG_AT+16;
 pub(crate) const LIGHT_PARAM_BYTES:usize=CROP_AT+16;
@@ -105,11 +106,57 @@ struct Targets {
     source:wgpu::Texture, light:wgpu::Texture, reference:wgpu::Texture, owners:wgpu::Texture,shadow:wgpu::Texture,
     _lit:wgpu::Texture, lit_view:wgpu::TextureView, light_bind:wgpu::BindGroup,
 }
+// GPU byte ranges are reused only between distinct world stages. The
+// active draw headers (including retained cursor/motion presents) pin every
+// range referenced during that stage, so eviction cannot corrupt a draw.
+type HdKey=(bool,usize,u32,u32);
+struct HdEntry { offset:usize, len:usize, touched:u64 }
+#[derive(Default)]
+struct HdCache {
+    entries:std::collections::HashMap<HdKey,HdEntry>,
+    frame:u64,
+}
+impl HdCache {
+    fn begin(&mut self) {
+        self.frame=self.frame.saturating_add(1);
+    }
+    fn gap(&self,len:usize,capacity:usize)->Option<usize> {
+        let mut ranges:Vec<_>=self.entries.values().map(|e|(e.offset,e.len)).collect();
+        ranges.sort_unstable();
+        let mut next=HD_HEADER;
+        for (start,n) in ranges {
+            if len<=start-next {return Some(next);}
+            next=start+n;
+        }
+        if next<=capacity && len<=capacity-next {Some(next)} else {None}
+    }
+    // Return byte offset and whether a physical upload is needed.
+    fn stage(&mut self,key:HdKey,len:usize,capacity:usize)->Option<(usize,bool)> {
+        if len==0 || len%4!=0 || capacity<HD_HEADER || len>capacity-HD_HEADER {return None;}
+        if let Some(e)=self.entries.get_mut(&key) {
+            if e.len!=len {return None;}
+            e.touched=self.frame;return Some((e.offset,false));
+        }
+        loop {
+            if self.entries.len()<MAX_HD_ENTRIES {
+                if let Some(offset)=self.gap(len,capacity) {
+                    self.entries.insert(key,HdEntry {offset,len,touched:self.frame});
+                    return Some((offset,true));
+                }
+            }
+            // Never replace a live range even if a different asset happens
+            // to have the same size, address or an overlapping crop.
+            let victim=self.entries.iter().filter(|(_,e)|e.touched!=self.frame)
+                .min_by_key(|(_,e)|(e.touched,e.offset)).map(|(k,_)|*k)?;
+            self.entries.remove(&victim);
+        }
+    }
+}
 pub struct ResidentWorld {
     light_pipeline:wgpu::RenderPipeline, light_layout:wgpu::BindGroupLayout,
     compose_pipeline:wgpu::RenderPipeline, compose_layout:wgpu::BindGroupLayout,
     params:wgpu::Buffer, sprite_draws:wgpu::Buffer, sprite_pixels:wgpu::Buffer,
-    hd:wgpu::Buffer,hd_next:usize,hd_cache:std::collections::HashMap<(usize,u32,u32),u32>,
+    hd:wgpu::Buffer,hd_cache:HdCache,
     current_draws:Vec<SpriteDraw>,
     targets:Option<Targets>, compose_bind:Option<wgpu::BindGroup>, target_epoch:u64, draw_count:usize,
 }
@@ -168,11 +215,12 @@ impl ResidentWorld {
         let hd=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C native RGBA8 artwork cache"),
             size:hd_size as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("resident world pipeline validation: {e}"));}
-        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_next:HD_HEADER,hd_cache:Default::default(),current_draws:Vec::new(),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
+        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_cache:Default::default(),current_draws:Vec::new(),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
     }
     pub fn stage_with_sprites(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
         light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<SpriteStats,String> {
         self.compose_bind=None;self.draw_count=0;self.current_draws.clear();
+        self.hd_cache.begin();
         queue.write_buffer(&self.hd,0,&[0u8;HD_HEADER]);
         let (n,l)=desc.lengths().ok_or("invalid resident world dimensions/mode")?;
         let dims=[desc.width,desc.height]; let ld=desc.light_size();
@@ -272,21 +320,25 @@ impl ResidentWorld {
         queue.write_buffer(&self.params,SHADOW_FLAG_AT as u64,&1u32.to_le_bytes());
         Ok(())
     }
-    // Pixels belong to the immutable decoder cache, so the pointer is a
-    // process-lifetime cache token. Capacity failure preserves the old art.
+    // old ABI: immutable process-lifetime pointer from the previous client.
     pub fn stage_hd(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32)->Result<(),String> {
+        self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(false,pixels.as_ptr() as usize,w,h))
+    }
+    // New ABI uses a monotonic decoder generation, never a recycled address.
+    pub fn stage_hd_id(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,id:u32)->Result<(),String> {
+        if id==0 {return Err("HD asset identity".into());}
+        self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(true,id as usize,w,h))
+    }
+    fn stage_hd_key(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,key:HdKey)->Result<(),String> {
         let d=self.current_draws.get(index).ok_or("HD draw index")?;
         if !matches!(scale,1|2|4) || w==0 || h==0 || w>2048 || h>2048 ||
             w%scale!=0 || h%scale!=0 || w/scale>512 || h/scale>512 || mirror>1 ||
             crop_x>w/scale || d.width>w/scale-crop_x || crop_y>h/scale || d.height>h/scale-crop_y ||
             pixels.len()!=w as usize*h as usize*4 {return Err("HD dimensions".into());}
-        let key=(pixels.as_ptr() as usize,w,h);
-        let offset=if let Some(&offset)=self.hd_cache.get(&key) {offset} else {
-            if pixels.len()>self.hd.size() as usize-self.hd_next {return Err("HD GPU cache full".into());}
-            let offset=(self.hd_next/4) as u32;
-            queue.write_buffer(&self.hd,self.hd_next as u64,pixels);
-            self.hd_next+=pixels.len();self.hd_cache.insert(key,offset);offset
-        };
+        let (offset,upload)=self.hd_cache.stage(key,pixels.len(),self.hd.size() as usize)
+            .ok_or("HD GPU live frame exceeds available cache")?;
+        if upload {queue.write_buffer(&self.hd,offset as u64,pixels);}
+        let offset=(offset/4) as u32;
         let mut bytes=[0u8;32];
         for (f,v) in bytes.chunks_exact_mut(4).zip([offset,w,h,scale,crop_x,crop_y,mirror,0]) {f.copy_from_slice(&v.to_le_bytes());}
         queue.write_buffer(&self.hd,(index*32) as u64,&bytes);
@@ -426,6 +478,25 @@ mod tests {
     }
 
     #[test]
+    fn hd_cache_recycles_ranges_without_overwriting_active_frame() {
+        let mut cache=HdCache::default();
+        let key=|id| (true,id,1,1);
+        let cap=HD_HEADER+16;
+        cache.begin();
+        assert_eq!(cache.stage(key(1),8,cap),Some((HD_HEADER,true)));
+        assert_eq!(cache.stage(key(2),8,cap),Some((HD_HEADER+8,true)));
+        assert_eq!(cache.stage(key(1),8,cap),Some((HD_HEADER,false)));
+        assert!(cache.stage(key(3),4,cap).is_none());
+        cache.begin();
+        assert_eq!(cache.stage(key(2),8,cap),Some((HD_HEADER+8,false)));
+        assert_eq!(cache.stage(key(3),8,cap),Some((HD_HEADER,true)));
+        assert!(!cache.entries.contains_key(&key(1)));
+        assert!(cache.stage(key(1),8,cap).is_none());
+        cache.begin();
+        assert_eq!(cache.stage(key(4),16,cap),Some((HD_HEADER,true)));
+        assert_eq!(cache.entries.len(),1);
+    }
+    #[test]
     fn headless_world_hd_native_subpixels_mirror_and_reset() {
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
             dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
@@ -448,11 +519,19 @@ mod tests {
         let out=render_output(&device,&queue,&r,[4,4],format);
         assert_eq!(&out[0..8],&hd[0..8]);assert_eq!(&out[16..24],&hd[8..16]);
         assert_eq!(&out[8..12],&rgb(0x001f));
-        let offset=r.hd_next;
+        let cached=r.hd_cache.entries.len();
         r.stage_hd(&queue,0,&hd,2,2,2,0,0,1).unwrap();
-        assert_eq!(r.hd_next,offset);
+        assert_eq!(r.hd_cache.entries.len(),cached);
         let out=render_output(&device,&queue,&r,[4,4],format);
         assert_eq!(&out[0..4],&hd[4..8]);assert_eq!(&out[4..8],&hd[0..4]);
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        let mut reused=hd;
+        r.stage_hd_id(&queue,0,&reused,2,2,2,0,0,0,11).unwrap();
+        assert_eq!(&render_output(&device,&queue,&r,[4,4],format)[..4],&hd[..4]);
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        reused[..4].copy_from_slice(&[42,19,78,255]);
+        r.stage_hd_id(&queue,0,&reused,2,2,2,0,0,0,12).unwrap();
+        assert_eq!(&render_output(&device,&queue,&r,[4,4],format)[..4],&reused[..4]);
         r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
         let out=render_output(&device,&queue,&r,[4,4],format);
         assert_eq!(&out[0..4],&rgb(0xffff));assert_eq!(&out[4..8],&rgb(0xffff));

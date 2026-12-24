@@ -961,8 +961,13 @@ shadow, same full logical canvas/anchor. Prefer 4x master, then 2x or 1x.
 Paths: `mods/<enabled-pack>/world/<stem>-4x.png` or `assets/world/<stem>-4x.png`.
 Each enabled pack is checked in manifest order, 4x then 2x then 1x, then
 the base assets. Invalid sizes/PNG fall through. Restart to reload.
-The bounded immutable decoded cache is 32 MiB, GPU cache 16 MiB, no
-eviction; capacity exhaustion leaves the original art. Only captured
+The decoded artwork cache is bounded at 64 MiB (plus transient decode
+buffers), GPU cache at 32 MiB; both evict least-recently-used entries. A
+native RAII lease pins decoded bytes during access. A unique monotonic
+asset generation, not a recycled address, identifies GPU texture data.
+The active world stage pins every staged GPU range until the next complete
+stage, including retained presentations. If one scene exceeds its available
+ranges or mixed-sprite draw budget, the remaining art stays historical. Only captured
 eligible RAW/NCK legacy coverage is replaced; no expansion into old
 transparent pixels, no new geometry, no replacement of historical shadow
 runs or CPU overlays. Partial alpha uses certified backdrop only; otherwise
@@ -1107,3 +1112,40 @@ historical ordering. Motion interpolation is suspended during these
 active effects, while normal resident GPU presentation and cursor refresh
 continue. Diagnostic samples: `world-hd-effects` (outline or alpha count,
 verified actor reveal pixels).
+
+
+### Larger HD packs and separate terrain inventory
+
+With `T5C_WORLD_HD=1`, previously cached textures can be recycled when new
+artwork is encountered; returning to an earlier area loads evicted textures
+again. The pack manifest is still loaded once per launch, and changing PNG
+files requires a restart. GPU replacement draw records retain the old 32
+mixed-draw, 16-per-kind and byte budgets; eviction is not a promise that
+every object in a dense scene can be upgraded yet. The world HD V2 export
+uses the decoded asset generation and is required for this client; keep
+the EXE and presenter DLL from the same package.
+
+Set `T5C_WORLD_HD_INVENTORY=1` and launch the debug client. The
+existing `T5C-world-assets.tsv` is unchanged. The new
+`T5C-terrain-assets.tsv` records observed V2Sprite submissions inside
+the actual map assembly surface (`lpFractalSurface`), including wrapped
+scroll updates. This is diagnostic only; it does not mark those draws
+as renderable HD or replace the terrain blits. The columns, without a
+header for compatibility with the main TSV, are:
+
+```text
+stem | logical width | logical height | display name | compression code |
+transparency code | offset X1 | offset Y1 | offset X2 | offset Y2 |
+mirrored (0/1) | wrapped (0/1) | map-assembly-only
+```
+
+Fields are tab-separated. Compression and transparency are the raw
+runtime header codes. Entries are deduplicated per session including
+geometry and mirror/wrap variants, and append across restarts. The
+inventory only includes named sprites with valid logical dimensions
+(1–512); each file is bounded to 65,536 distinct entries per session.
+No per-draw render-log spam or historical archive changes. For a fresh
+relevé, rename old TSV files, restart and explore the desired area.
+The terrain list is submitted-draw evidence, not proof of final visible
+pixels. Compare bench, ground, wall and vegetation names against the
+in-game location and the existing world TSV before producing new art.

@@ -27,11 +27,28 @@ struct T5CCursorRgbaView {
 };
 extern "C" int T5C_ASSET_CALL t5c_cursor_rgba(T5CCursorRgbaView* view);
 
+// A decoded world asset is borrowed only while its native RAII guard
+// holds the opaque lease. Identity is a monotonic Rust decoder generation.
 struct T5CWorldRgbaView {
-    const unsigned char* pixels; std::size_t len; unsigned width,height,scale;
+    const unsigned char* pixels; std::size_t len; unsigned width,height,scale,id;
+    const void* lease;
 };
-extern "C" int T5C_ASSET_CALL t5c_world_sprite_rgba(const unsigned char* name,std::size_t len,
+extern "C" int T5C_ASSET_CALL t5c_world_sprite_acquire(const unsigned char* name,std::size_t len,
     unsigned width,unsigned height,T5CWorldRgbaView* view);
+extern "C" void T5C_ASSET_CALL t5c_world_sprite_release(const void* lease);
+extern "C" int T5C_ASSET_CALL t5c_terrain_asset_observed(const unsigned char* name,std::size_t len,
+    unsigned width,unsigned height,unsigned mode,unsigned transparency,int ox1,int oy1,int ox2,int oy2,
+    unsigned mirror,unsigned wrap);
+struct T5CWorldRgbaLease {
+    T5CWorldRgbaView view={};
+    T5CWorldRgbaLease(const unsigned char* name,std::size_t len,unsigned w,unsigned h) {
+        t5c_world_sprite_acquire(name,len,w,h,&view);
+    }
+    ~T5CWorldRgbaLease() {if(view.lease) t5c_world_sprite_release(view.lease);}
+    T5CWorldRgbaLease(const T5CWorldRgbaLease&)=delete;
+    T5CWorldRgbaLease& operator=(const T5CWorldRgbaLease&)=delete;
+    explicit operator bool() const {return view.lease!=nullptr && view.id!=0;}
+};
 
 namespace t5c { namespace assets {
 enum class Kind : unsigned int { Screen = 0, Audio = 1, Sprite = 2 };
