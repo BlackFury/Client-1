@@ -16,6 +16,18 @@ fn hd_color(pos:vec2<i32>,sub:vec2<f32>,legacy:vec3<f32>)->vec3<f32> {
     let d=geo_draws[id-1u];
     let xy=pos-vec2<i32>(i32(d.x),i32(d.y));
     if any(xy<vec2<i32>(0)) || any(xy>=vec2<i32>(i32(d.width),i32(d.height))) {return legacy;}
+    var explicit_backdrop=false;
+    var effect_opacity=1.0;
+    var effect_background=0u;
+    if d.format==2u {
+        let i=d.offset_words+(u32(xy.y)*d.width+u32(xy.x))*2u;
+        if i+1u>=arrayLength(&geo_pixels) {return legacy;}
+        let flags=geo_pixels[i+1u];
+        if (flags&3u)!=1u {return legacy;} // legacy selection contour
+        explicit_backdrop=true;
+        effect_background=geo_pixels[i]>>16u;
+        effect_opacity=f32((flags>>16u)&255u)/255.0;
+    }
     if d.format==0u {
         let i=d.offset_words+u32(xy.y)*d.width+u32(xy.x);
         if i>=arrayLength(&geo_pixels) || geo_pixels[i]>>24u!=255u {return legacy;}
@@ -28,7 +40,8 @@ fn hd_color(pos:vec2<i32>,sub:vec2<f32>,legacy:vec3<f32>)->vec3<f32> {
     if at>=arrayLength(&hd_data) {return legacy;}
     let rgba=unpack4x8unorm(hd_data[at]);
     // Straight alpha over verified original backdrop; otherwise stay exact.
-    if rgba.a<1.0 && (encoded&64u)==0u {return legacy;}
+    let opacity=rgba.a*effect_opacity;
+    if opacity<1.0 && !explicit_backdrop && (encoded&64u)==0u {return legacy;}
     var factor=vec3<f32>(1.0);
     if geo_light.mode==1u {
         factor=vec3<f32>(1.0/f32(1u<<geo_light.step));
@@ -37,8 +50,8 @@ fn hd_color(pos:vec2<i32>,sub:vec2<f32>,legacy:vec3<f32>)->vec3<f32> {
         factor=vec3<f32>(vec3<u32>((light>>10u)&31u,(light>>5u)&31u,light&31u))/32.0;
     }
     let rgb=rgba.rgb*factor;
-    if rgba.a>=1.0 {return rgb;}
-    let packed=textureLoad(geo_source,pos,0).r;
+    if opacity>=1.0 {return rgb;}
+    let packed=select(textureLoad(geo_source,pos,0).r,effect_background,explicit_backdrop);
     var background=0u;
     if geo_light.mode==1u {
         background=(packed>>geo_light.step)&geo_light.mask;
@@ -49,5 +62,5 @@ fn hd_color(pos:vec2<i32>,sub:vec2<f32>,legacy:vec3<f32>)->vec3<f32> {
         let b=((packed&31u)*(light&31u))>>5u;
         background=(r<<11u)|(g<<5u)|b;
     }
-    return mix(unpack565(background),rgb,rgba.a);
+    return mix(unpack565(background),rgb,opacity);
 }

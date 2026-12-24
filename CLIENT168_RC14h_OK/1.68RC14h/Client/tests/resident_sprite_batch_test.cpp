@@ -151,4 +151,37 @@ int main() {
     shadow.Reset();assert(!shadow.Active()&&shadow.packed.empty());
     std::puts("Common shadow layer: maximum opacity, original base, opaque black, conflict and reset PASS");
 
+    // HD object records retain the original legacy result and true backdrop.
+    // Only the nearest matching opaque actor is eligible for reveal.
+    const unsigned char actor[]={31,0,31,0};
+    const unsigned char door[]={0,248,0,248,0,248,255,255};
+    const unsigned char behind[]={31,0,31,0,224,7,0,0};
+    const unsigned char finalDoor[]={0,248,0,248,0,248,0,0};
+    batch.Reset(4,2);
+    assert(batch.AppendRaw(actor,4,0,0,2,1,false,0,0,{42,1}));
+    const unsigned char barrier[]={31,0};
+    assert(batch.AppendRaw(barrier,2,1,0,1,1,false,0,0));
+    assert(batch.AppendHdRaw(door,behind,finalDoor,8,0,0,4,1,true,65535,65535,false,255));
+    batch.SetLastAsset("test",4,1,0,0,false);
+    std::vector<unsigned char> hdSource(finalDoor,finalDoor+8);hdSource.resize(16,0);
+    assert(batch.Prepare(hdSource,4,2));
+    const auto at=4u*batch.draws[2].offsetWords;
+    assert(batch.hdOccluded==1 && batch.owners[0]==3 && batch.owners[1]==3);
+    assert(batch.pixels[at+6]==140 && batch.pixels[at+8+6]==255);
+    assert(batch.pixels[at+2]==31 && batch.pixels[at+4]==ResidentSpriteBatch::HdInk);
+    assert(batch.pixels[at+24+4]==0); // key hole
+    // Surrounded selected ink stays HD; the exact CPU contour gets no replacement.
+    const unsigned char outlineSrc[]={255,255,0,248,0,248,0,248,255,255,255,255};
+    const unsigned char outlineBefore[]={31,0,31,0,31,0,31,0,31,0,31,0};
+    const unsigned char outlineAfter[]={255,255,0,248,0,248,0,248,31,0,255,255};
+    batch.Reset(6,2);
+    assert(batch.AppendHdRaw(outlineSrc,outlineBefore,outlineAfter,12,0,0,6,1,true,65535,65535,true,255));
+    assert(batch.hdEffects==1 && batch.pixels[4]==ResidentSpriteBatch::HdContour &&
+        batch.pixels[12]==ResidentSpriteBatch::HdInk && batch.pixels[44]==ResidentSpriteBatch::HdContour);
+    std::vector<unsigned char> focusSource(outlineAfter,outlineAfter+12);focusSource.resize(24,0);
+    assert(batch.Prepare(focusSource,6,2));
+    assert(batch.owners[0]==1 && batch.owners[1]==1 && batch.owners[4]==0 && batch.owners[5]==1);
+    batch.Reset(6,2);assert(batch.hdEffects==0 && batch.hdOccluded==0);
+    std::puts("HD focus contour, truthful actor underlay, nearest-writer barrier and reset PASS");
+
 }

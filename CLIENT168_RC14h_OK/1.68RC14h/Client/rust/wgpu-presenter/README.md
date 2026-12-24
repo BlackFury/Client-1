@@ -1091,3 +1091,19 @@ Visual acceptance: use the same RockDoor1 PNG and fixed camera at zoom 0, 1,
 compare the Windows capture with the in-game BMP, and move closer for zoom 14.
 Look for `world-crop`, `sprite-reference` (when enabled), and
 `screenshot: GPU final` in the compact render log.
+
+
+### RAW HD focus and actor visibility
+
+Registered native HD RAW sprites retain the exact clipped pre-draw RGB565
+backdrop and the historical post-draw result in bounded ordered records.
+The compositor keeps the legacy selection contour and replaces the actual
+ink underneath with the native texture. Explicit legacy blending and native
+PNG alpha are evaluated over the retained real backdrop, not a cleared hole.
+When a static HD object covers a verified immediately preceding character
+pixel, only that pixel uses 140/255 object opacity. Other foreground pixels
+stay opaque; unmatched, intervening and later CPU writes retain their
+historical ordering. Motion interpolation is suspended during these
+active effects, while normal resident GPU presentation and cursor refresh
+continue. Diagnostic samples: `world-hd-effects` (outline or alpha count,
+verified actor reveal pixels).

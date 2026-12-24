@@ -1067,12 +1067,35 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
          }
          else
          {
+            // The old mirrored RAW branch ignored dither / explicit alpha.
+            // Apply the same existing blend to verified HD assets, once.
+            if((bDither || (wTransOption==3 && bSemiTrans && chAlphaLevel<255)) && wTransOption<=3 &&
+               Clip && !Wrap && t5c::world_capture::FrameScope::HasHdRaw(ToBlit,m_strName,
+               m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight)) {
+               DDCOLORKEY k={65535,65535};
+               if(!wTransOption || SUCCEEDED(lpNewSurface->GetColorKey(DDCKEY_SRCBLT,&k))) {
+                  const WORD alpha=bDither?140:chAlphaLevel;
+                  t5c::world_capture::FrameScope::HdRawDraw(ToBlit,lpNewSurface,destRect,sourceRect,true,
+                     k.dwColorSpaceLowValue,k.dwColorSpaceLowValue,m_strName,m_lpV2SpriteInfo->Header.dwWidth,
+                     m_lpV2SpriteInfo->Header.dwHeight,true,false,alpha,
+                     [&]() {return t5c::render::BlendLockedSpriteRgb565(lpNewSurface,ToBlit,destRect.left,destRect.top,
+                        sourceRect,alpha,k.dwColorSpaceLowValue,16);});
+                  lpNewSurface->Release();
+                  return V2SPRITE_OK;
+               }
+            }
             if(boOutline)
             {
                DDCOLORKEY ddColorKey = {65535,65535};
                lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey);
-               t5c::render::DrawLockedSpriteContourRgb565(lpNewSurface, ToBlit, sourceRect, destRect,
-                  ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::CopyAndOutline);
+               auto drawOutline=[&]() {return t5c::render::DrawLockedSpriteContourRgb565(lpNewSurface, ToBlit, sourceRect, destRect,
+                  ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::CopyAndOutline);};
+               if(wTransOption<=3 && Clip && !Wrap && t5c::world_capture::FrameScope::HasHdRaw(ToBlit,m_strName,
+                  m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight))
+                  t5c::world_capture::FrameScope::HdRawDraw(ToBlit,lpNewSurface,destRect,sourceRect,true,
+                     ddColorKey.dwColorSpaceLowValue,ddColorKey.dwColorSpaceLowValue,m_strName,
+                     m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight,true,true,255,drawOutline);
+               else drawOutline();
             }
             else
                // The packed source is already mirrored; only the original HD asset
@@ -1146,7 +1169,15 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                            ddColorKey.dwColorSpaceLowValue = 65535;
                            if ((!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey))) &&
                                SUCCEEDED(TransAlphaImproved(m_lpV2SpriteInfo->Data.lpDDSurface, lpNewSurface, 0,0,0,0, sourceRect, 140, ddColorKey.dwColorSpaceLowValue, 16)))
-                              ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                           {
+                              auto drawBlend=[&]() {return ToBlit->BltFast(destRect.left,destRect.top,lpNewSurface,&destRectTmp,DDBLTFAST_WAIT);};
+                              if(Clip && !Wrap && t5c::world_capture::FrameScope::HasHdRaw(ToBlit,m_strName,
+                                 m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight))
+                                 t5c::world_capture::FrameScope::HdRawDraw(ToBlit,lpSpriteSurface,destRect,sourceRect,true,
+                                    ddColorKey.dwColorSpaceLowValue,ddColorKey.dwColorSpaceLowValue,m_strName,
+                                    m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight,false,false,140,drawBlend);
+                              else drawBlend();
+                           }
                         }
 
                         lpNewSurface->Release();
@@ -1186,7 +1217,15 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                         ddColorKey.dwColorSpaceLowValue = 65535;
                         if ((!m_lpV2SpriteInfo->Header.ushTransparency || SUCCEEDED(lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey))) &&
                             SUCCEEDED(TransAlphaImproved(m_lpV2SpriteInfo->Data.lpDDSurface, lpNewSurface, 0,0,0,0, sourceRect, chAlphaLevel, ddColorKey.dwColorSpaceLowValue, 16)))
-                           t5c::world_capture::FrameScope::SoftShadowBlt(ToBlit,lpNewSurface,lpSpriteSurface,destRect,destRectTmp,sourceRect,chAlphaLevel,ddColorKey.dwColorSpaceLowValue,m_strName);
+                        {
+                           if(Clip && !Wrap && t5c::world_capture::FrameScope::HasHdRaw(ToBlit,m_strName,
+                              m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight))
+                              t5c::world_capture::FrameScope::HdRawDraw(ToBlit,lpSpriteSurface,destRect,sourceRect,true,
+                                 ddColorKey.dwColorSpaceLowValue,ddColorKey.dwColorSpaceLowValue,m_strName,
+                                 m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight,false,false,chAlphaLevel,
+                                 [&]() {return ToBlit->BltFast(destRect.left,destRect.top,lpNewSurface,&destRectTmp,DDBLTFAST_WAIT);});
+                           else t5c::world_capture::FrameScope::SoftShadowBlt(ToBlit,lpNewSurface,lpSpriteSurface,destRect,destRectTmp,sourceRect,chAlphaLevel,ddColorKey.dwColorSpaceLowValue,m_strName);
+                        }
                      }
 
                      lpNewSurface->Release();
@@ -1348,8 +1387,14 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                   {
                      DDCOLORKEY ddColorKey = {65535,65535};
                      lpSpriteSurface->GetColorKey(DDCKEY_SRCBLT, &ddColorKey);
-                     t5c::render::DrawLockedSpriteContourRgb565(lpSpriteSurface, ToBlit, sourceRect, destRect,
-                        ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::CopyAndOutline);
+                     auto drawOutline=[&]() {return t5c::render::DrawLockedSpriteContourRgb565(lpSpriteSurface, ToBlit, sourceRect, destRect,
+                        ddColorKey.dwColorSpaceLowValue, (WORD)FX->dwOutlineColor, t5c::render::SpriteContourMode::CopyAndOutline);};
+                     if(wTransOption<=3 && Clip && !Wrap && t5c::world_capture::FrameScope::HasHdRaw(ToBlit,m_strName,
+                        m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight))
+                        t5c::world_capture::FrameScope::HdRawDraw(ToBlit,lpSpriteSurface,destRect,sourceRect,true,
+                           ddColorKey.dwColorSpaceLowValue,ddColorKey.dwColorSpaceLowValue,m_strName,
+                           m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight,false,true,255,drawOutline);
+                     else drawOutline();
                   }
                   else
                      t5c::world_capture::FrameScope::RawBlt(ToBlit,lpSpriteSurface,destRect,sourceRect,

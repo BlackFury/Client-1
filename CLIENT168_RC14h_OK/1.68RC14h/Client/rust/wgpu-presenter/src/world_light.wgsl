@@ -63,6 +63,13 @@ fn prelight_pixel(pos: vec2<i32>) -> u32 {
         if d.keyed != 0u && packed >= d.low && packed <= d.high { return base; }
         return packed | (actor_tag << 24u);
     }
+    if d.format==2u {
+        let index=d.offset_words+sprite_index*2u;
+        if index+1u>=arrayLength(&sprite_pixels) || (sprite_pixels[index+1u]&3u)==0u {return base;}
+        // Retain the exact pre-light legacy result for the comparison and
+        // fallback. HD and alpha compositing occur in the final shader.
+        return (sprite_pixels[index]&65535u)|(actor_tag<<24u);
+    }
     if d.format != 0u { return base; }
     let index = d.offset_words + sprite_index;
     if index >= arrayLength(&sprite_pixels) { return base; }

@@ -21,7 +21,7 @@ static_assert(sizeof(SpriteActorKey)==8,"resident draw actor ABI");
 struct WorldAssetMeta {std::string name; unsigned width=0,height=0,cropX=0,cropY=0,mirror=0;};
 class ResidentSpriteBatch {
 public:
-    enum : unsigned { Nck=0, Raw=1, MaxPerKind=16, MaxDraws=32, MaxAttempts=24,
+    enum : unsigned { Nck=0, Raw=1, HdRaw=2, MaxPerKind=16, MaxDraws=32, MaxAttempts=24,
                       MaxSide=2048, MaxSprite=512, MaxNckBytes=4*1024*1024,
                       MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255, CleanLayer=64, DrawMask=63, ShadowGap=128, ShadowPainted=129 };
     void Reset(unsigned w=0,unsigned h=0) {
@@ -30,7 +30,7 @@ public:
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
         backdrop.clear();backdropStart_=0;for(auto& u:underlays_) u.clear();
         layerActors=layerShadows=0;
-        sealed_=false;nckFused=nckFallback=shadowDraws=shadowOwned=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
+        hdEffects=hdOccluded=0;sealed_=false;nckFused=nckFallback=shadowDraws=shadowOwned=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
     }
     bool BackdropReady() const {return width_ && height_ && backdrop.size()==static_cast<std::size_t>(width_)*height_*2;}
     void MarkBackdrop() {backdropStart_=draws.size();}
@@ -61,6 +61,65 @@ public:
         return true;
     }
 
+    // HD RAW records contain the exact legacy result and the actual
+    // pre-draw RGB565 backdrop, plus explicit coverage/opacity. No native
+    // alpha or actor fade can expose a guessed or cleared background.
+    enum : unsigned { HdInk=1, HdContour=2, HdPending=256, HdOpacityShift=16 };
+    bool AppendHdRaw(const unsigned char* ink,const unsigned char* before,const unsigned char* after,
+                     size_t len,unsigned x,unsigned y,unsigned w,unsigned h,bool keyed,
+                     unsigned low,unsigned high,bool outline,unsigned opacity,SpriteActorKey actor={}) {
+        if (!ValidRect(ink,x,y,w,h) || !before || !after || raw>=MaxPerKind ||
+            len!=static_cast<size_t>(w)*h*2 || (keyed && low>high) || opacity>255) return false;
+        const size_t bytes=static_cast<size_t>(w)*h*8;
+        if(bytes>MaxRawBytes-rawBytes || bytes>MaxBytes-pixels.size()) return false;
+        std::vector<unsigned char> records;
+        try {records.assign(bytes,0);} catch (...) {return false;}
+        // Preserve the legacy horizontal contour (including internal
+        // boundaries). A trailing outline pixel outside the rectangle
+        // remains an ordinary CPU write and is never claimed by HD.
+        for(unsigned yy=0;yy<h;++yy) {
+            bool inside=false;
+            for(unsigned xx=0;xx<w;++xx) {
+                const size_t i=static_cast<size_t>(yy)*w+xx;
+                const auto color=Read16(ink+i*2);
+                const auto background=Read16(before+i*2);
+                const auto actual=Read16(after+i*2);
+                const bool solid=!keyed || color<low || color>high;
+                unsigned cover=solid?HdInk:0;
+                if(!outline && opacity==255 && solid && actual!=color) cover=HdContour;
+                if(outline) {
+                    if(solid && actual!=color) cover=HdContour;
+                    if(!solid && actual!=background) cover=HdContour;
+                    // Reproduce the contour operation's explicit horizontal
+                    // edge conditions, even when colors happen to match.
+                    if(xx+2<w) {
+                        if(Read16(ink+(i+1)*2)!=low && Read16(ink+(i+2)*2)!=low && !inside) {
+                            cover=HdContour;inside=true;
+                        } else if(color==low && inside) {
+                            cover=HdContour;inside=false;
+                        }
+                    } else if(inside) {
+                        if(xx+1<w) records[(i+1)*8+4]=HdContour;
+                        inside=false;
+                    }
+                    if(records[i*8+4]==HdContour && !solid) cover=HdContour;
+                }
+                if(!cover) continue;
+                auto* p=records.data()+i*8;
+                p[0]=after[i*2];p[1]=after[i*2+1];
+                p[2]=before[i*2];p[3]=before[i*2+1];
+                p[4]=static_cast<unsigned char>(cover);
+                p[5]=(cover==HdInk && opacity==255)?1:0; // nearest earlier write to certify
+                p[6]=static_cast<unsigned char>(opacity);
+            }
+        }
+        if(!AppendBytes(records.data(),bytes,bytes,x,y,w,h,HdRaw,0,0,0,actor,
+            actor.id && opacity==255 && !outline?before:nullptr,len)) return false;
+        rawBytes+=static_cast<unsigned>(bytes);++raw;if(keyed) ++rawKeyed;
+        if(outline || opacity<255) ++hdEffects;
+        return true;
+    }
+
     // Work back-to-front to preserve the last selected write. A subsequent
     // unobserved CPU writer may have changed a pixel: leave that pixel intact.
     // 255 is an explicit CPU conflict (not a sprite ID); the mixed GPU ABI
@@ -85,6 +144,10 @@ public:
                     const auto* p=data+i*2;
                     expected=p[0]|(static_cast<unsigned>(p[1])<<8);
                     if (d.keyed && expected>=d.low && expected<=d.high) continue;
+                } else if(d.format==HdRaw) {
+                    const auto* p=data+i*8;
+                    if(!p[4]) continue;
+                    expected=Read16(p);
                 } else {
                     const auto* p=data+i*4;
                     if (p[3]==ShadowGap || p[3]==ShadowPainted) {
@@ -103,6 +166,23 @@ public:
                     // An opaque write or mismatching CPU value stops the chain.
                     const unsigned encoded=owners[at];
                     const unsigned id=encoded==Conflict?Conflict:(encoded&DrawMask);
+                    // A last visible HD object may hide an earlier character.
+                    // Verify the exact immediate RGB565 underlay and only
+                    // reveal the nearest recorded opaque character pixel.
+                    // Never reveal a character through an intervening object.
+                    if(id!=Conflict && id && draws[id-1].format==HdRaw && !drawActors[id-1].id) {
+                        const auto& last=draws[id-1];
+                        const auto index=static_cast<size_t>(d.y+y-last.y)*last.width+d.x+x-last.x;
+                        auto* q=pixels.data()+4*static_cast<size_t>(last.offsetWords)+8*index;
+                        if(q[5]&1) {
+                            q[5]=0;
+                            if(!shadow && drawActors[j-1].id &&
+                                (d.format!=HdRaw || (data[i*8+4]==HdInk && data[i*8+6]==255)) && Read16(q+2)==expected) {
+                                q[6]=140;
+                                ++hdOccluded;
+                            }
+                        }
+                    }
                     // Any overlapping recorded write after the clean backdrop
                     // makes a single-layer translation ambiguous. Keep the
                     // existing ordered reconstruction; do not reveal it.
@@ -146,7 +226,7 @@ public:
                     }
                 }
                 ++owned;
-                if(d.format==Raw) ++rawOwned;else {++nckOwned;if(shadow) ++shadowOwned;}
+                if(d.format==Raw || d.format==HdRaw) ++rawOwned;else {++nckOwned;if(shadow) ++shadowOwned;}
             }
         }
         if (!owned) {owners.clear();return false;}
@@ -181,9 +261,10 @@ public:
     std::vector<unsigned char> pixels,owners,backdrop;
     unsigned attempts=0,normal=0,mirror=0,rawAttempts=0,raw=0,rawKeyed=0,rawBytes=0,nckBytes=0,
         owned=0,nckOwned=0,rawOwned=0,conflicts=0,overlaps=0;
-    unsigned nckFused=0,nckFallback=0,shadowDraws=0,shadowOwned=0,layerActors=0,layerShadows=0;
+    unsigned nckFused=0,nckFallback=0,shadowDraws=0,shadowOwned=0,layerActors=0,layerShadows=0,hdEffects=0,hdOccluded=0;
     unsigned long long decodeUs=0,rawCopyUs=0,prepareUs=0,fusedUs=0,fallbackUs=0;
 private:
+    static unsigned Read16(const unsigned char* p) {return p[0]|(static_cast<unsigned>(p[1])<<8);}
     bool CanCapture() const {
         return !sealed_ && width_ && height_ && width_<=MaxSide && height_<=MaxSide &&
             draws.size()<MaxDraws && pixels.size()<MaxBytes;

@@ -15,6 +15,7 @@ pub(crate) const LIGHT_PARAM_BYTES:usize=CROP_AT+16;
 pub const MAX_SPRITE_BYTES:usize=5*1024*1024;
 pub const NCK:u32=0;
 pub const RAW:u32=1;
+pub const HD_RAW:u32=2;
 const CPU_CONFLICT:u8=255;
 const CLEAN_LAYER:u8=64;
 const DRAW_MASK:u8=63;
@@ -48,11 +49,11 @@ impl SpriteInput<'_> {
             self.owned as usize>self.owners.len() {return None;}
         if self.draws.iter().any(|d| {
             let count=u64::from(d.width)*u64::from(d.height);
-            let words=if d.format==RAW {(count+1)/2} else {count};
+            let words=if d.format==RAW {(count+1)/2} else if d.format==HD_RAW {count*2} else {count};
             d.width==0 || d.height==0 || d.width>512 || d.height>512 ||
             d.x>dims[0] || d.width>dims[0]-d.x || d.y>dims[1] || d.height>dims[1]-d.y ||
-            d.format>RAW || d.keyed>1 ||
-            (d.format==NCK && (d.keyed!=0 || d.low!=0 || d.high!=0)) ||
+            d.format>HD_RAW || d.keyed>1 ||
+            (d.format!=RAW && (d.keyed!=0 || d.low!=0 || d.high!=0)) ||
             (d.keyed==0 && (d.low!=0 || d.high!=0)) || (d.keyed!=0 && d.low>d.high) ||
             (u64::from(d.offset_words)+words)*4>self.pixels.len() as u64
         }) {return None;}
@@ -73,7 +74,7 @@ impl SpriteInput<'_> {
         for (i,d) in self.draws.iter().enumerate() {
             let count=counts[i+1];
             if count==0 {continue;}
-            if d.format==RAW {stats.raw_draws+=1;stats.raw_pixels+=count;}
+            if d.format==RAW || d.format==HD_RAW {stats.raw_draws+=1;stats.raw_pixels+=count;}
             else {stats.nck_draws+=1;stats.nck_pixels+=count;}
         }
         if stats.raw_pixels+stats.nck_pixels==self.owned {Some(stats)} else {None}
@@ -456,6 +457,46 @@ mod tests {
         let out=render_output(&device,&queue,&r,[4,4],format);
         assert_eq!(&out[0..4],&rgb(0xffff));assert_eq!(&out[4..8],&rgb(0xffff));
         eprintln!("GPU world HD native RGBA8 subpixels, mirroring, cache and legacy reset PASS ({:?})",adapter.get_info().backend);
+    }
+
+    #[test]
+    fn headless_hd_outline_opacity_and_backdrop() {
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("HD effects test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("HD effects test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let format=wgpu::TextureFormat::Rgba8Unorm;
+        let mut r=ResidentWorld::new(&device,format).unwrap();
+        let desc=LightDesc {width:4,height:2,mode:1,mask:65535,step:0};
+        let source=words(&[0,0,0,0,0,0,0,0]);
+        let reference=words(&[0xf800,0xffff,0xf800,0xf800,0,0,0,0]);
+        let final_texture=texture(&device,"HD effects final",[4,2],native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
+        native_frame::upload(&queue,&final_texture,&reference,4,2,8).unwrap();
+        let draws=[SpriteDraw {width:4,height:1,format:HD_RAW,..Default::default()}];
+        // final legacy 565, before-draw 565, coverage/status, opacity
+        let mut records=Vec::new();
+        for (result,background,coverage,opacity) in [(0xf800u32,31u32,1u32,140u32),(65535,31,2,255),
+            (0xf800,31,1,255),(0xf800,31,1,255)] {
+            records.extend_from_slice(&(result|(background<<16)).to_le_bytes());
+            records.extend_from_slice(&(coverage|(opacity<<16)).to_le_bytes());
+        }
+        let sprites=SpriteInput {owners:&[1,1,1,1,0,0,0,0],draws:&draws,pixels:&records,owned:4};
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        let hd=[255,0,0,255,255,0,0,255,0,255,0,255,255,0,0,128];
+        r.stage_hd(&queue,0,&hd,4,1,1,0,0,0).unwrap();
+        let out=render_output(&device,&queue,&r,[4,2],format);
+        assert!((i16::from(out[0])-140).abs()<=1 && (i16::from(out[2])-115).abs()<=1);
+        assert_eq!(&out[4..8],&rgb(0xffff)); // CPU selection contour
+        assert_eq!(&out[8..12],&[0,255,0,255]); // opaque HD
+        assert!((i16::from(out[12])-128).abs()<=1 && (i16::from(out[14])-127).abs()<=1);
+        // Missing HD artwork leaves the full exact legacy render including contour.
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        let out=render_output(&device,&queue,&r,[4,2],format);
+        assert_eq!(&out[..4],&rgb(0xf800));assert_eq!(&out[4..8],&rgb(0xffff));
+        eprintln!("GPU HD focus, actor reveal, PNG alpha and exact legacy fallback PASS ({:?})",adapter.get_info().backend);
     }
 
     #[test]

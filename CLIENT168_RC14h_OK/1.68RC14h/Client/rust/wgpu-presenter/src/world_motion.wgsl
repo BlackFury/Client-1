@@ -136,6 +136,12 @@ fn geometry_color(now:vec2<i32>,tag:u32) -> Candidate {
         if at>=arrayLength(&geo_pixels) {return miss;}
         packed=(geo_pixels[at]>>((i&1u)*16u))&65535u;
         if d.keyed!=0u && packed>=d.low && packed<=d.high {return miss;}
+    } else if d.format==2u {
+        let at=d.offset_words+i*2u;
+        if at+1u>=arrayLength(&geo_pixels) {return miss;}
+        let flags=geo_pixels[at+1u];
+        if (flags&3u)!=1u || ((flags>>16u)&255u)!=255u {return miss;}
+        packed=geo_pixels[at]&65535u;
     } else if d.format==0u {
         let at=d.offset_words+i;
         if at>=arrayLength(&geo_pixels) {return miss;}

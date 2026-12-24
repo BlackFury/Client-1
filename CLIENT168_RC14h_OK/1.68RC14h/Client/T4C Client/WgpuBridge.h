@@ -412,10 +412,19 @@ public:
                                 char msg[128]={};sprintf_s(msg,sizeof(msg),"world-hd: %u native RGBA8 draw replacements staged",accepted);Log(msg);
                             }
                         }
+                        if(nck.hdEffects || nck.hdOccluded) {
+                            static thread_local t5c::reference_log::WindowBudget<4> hdSamples;
+                            auto key=t5c::reference_log::Mix(2166136261u,nck.hdEffects);
+                            key=t5c::reference_log::Mix(key,nck.hdOccluded?1u:0u);
+                            if(hdSamples.Accept(GetTickCount64(),key)) {
+                                char msg[128]={};sprintf_s(msg,sizeof(msg),"world-hd-effects: outline_or_alpha=%u actor_reveal_pixels=%u",
+                                    nck.hdEffects,nck.hdOccluded);Log(msg);
+                            }
+                        }
                         const auto& motion=t5c::render::WorldMotion();
                         // Stage only complete, unzoomed resident world updates
                         // eligible for retained-cursor high-frequency presents.
-                        if (retainCursor && !world.Zoomed() && motion_ && motion.ready) {
+                        if (retainCursor && !world.Zoomed() && !nck.hdEffects && !nck.hdOccluded && motion_ && motion.ready) {
                             static const bool actorIds=!t5c::render::EnvEquals("T5C_WORLD_GPU_ACTOR_IDS","0");
                             const bool tagged=actorIds && motionTagged_ && nck.owned &&
                                 motionTagged_(presenter_,motion.sequence,motion.world,motion.cameraX,motion.cameraY,

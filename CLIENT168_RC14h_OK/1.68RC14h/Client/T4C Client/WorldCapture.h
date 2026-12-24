@@ -12,6 +12,7 @@
 #include "RustNckDraw.h"
 #include "WorldLivePatch.h"
 #include "SpriteReferenceDiagnostic.h"
+#include "RustAssetPacks.h"
 
 namespace t5c { namespace world_capture {
 
@@ -176,7 +177,7 @@ public:
     }
     static t5c::render::SpriteActorKey CurrentActor() {
         const auto* current=Active();
-        if (!current || !current->motion_) return {};
+        if (!current || (!current->motion_ && !current->resident_)) return {};
         const auto& a=t5c::render::ActiveActorAnchor();
         return {a.id,a.type};
     }
@@ -209,6 +210,50 @@ public:
         } else if(eligible) layer.Occlude(destination.left,destination.top,w,h);
         return result;
     }
+    static bool HasHdRaw(LPDIRECTDRAWSURFACE target,const std::string& name,unsigned w,unsigned h) {
+        const auto* current=Active();
+        static const bool enabled=t5c::render::EnvEquals("T5C_WORLD_HD","1");
+        if(!enabled || !current || !current->resident_ || target!=current->preLight_ ||
+            !t5c::render::ResidentRawEnabled() || name.empty()) return false;
+        T5CWorldRgbaView v={};
+        return t5c_world_sprite_rgba(reinterpret_cast<const unsigned char*>(name.data()),name.size(),w,h,&v)!=0;
+    }
+    template<class Draw>
+    static HRESULT HdRawDraw(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
+        const RECT& dest,const RECT& src,bool keyed,unsigned low,unsigned high,
+        const std::string& name,unsigned logicalW,unsigned logicalH,bool mirrored,
+        bool outlined,unsigned opacity,Draw draw) {
+        auto* current=Active();
+        auto& batch=t5c::render::ResidentFrame().sprites;
+        const auto w=static_cast<long long>(dest.right)-dest.left,h=static_cast<long long>(dest.bottom)-dest.top;
+        if(!current || !source || source==target || w<=0 || h<=0 ||
+            w>BatchCapture::MaxSprite || h>BatchCapture::MaxSprite || dest.left<0 || dest.top<0 ||
+            dest.right>static_cast<LONG>(current->probeWidth_) || dest.bottom>static_cast<LONG>(current->probeHeight_) ||
+            src.left<0 || src.top<0 || src.right-src.left!=w || src.bottom-src.top!=h || !batch.BeginRawAttempt())
+            return draw();
+        static thread_local std::vector<unsigned char> ink,before,after;
+        const bool got=CopyRegion(source,src,ink,BatchCapture::MaxSprite) &&
+            CopyRegion(target,dest,before,BatchCapture::MaxSprite) && ink.size()==before.size();
+        const HRESULT result=draw();
+        if(got && result==DD_OK && CopyRegion(target,dest,after,BatchCapture::MaxSprite) &&
+            after.size()==ink.size() && batch.AppendHdRaw(ink.data(),before.data(),after.data(),after.size(),
+            dest.left,dest.top,static_cast<unsigned>(w),static_cast<unsigned>(h),keyed,low,high,outlined,opacity,CurrentActor())) {
+            batch.SetLastAsset(name,logicalW,logicalH,src.left,src.top,mirrored);
+            auto& layer=batch.commonShadows;
+            // Do not let an earlier shadow overwrite an explicitly captured
+            // outline or blended pixel. Unchanged transparent holes remain.
+            if(layer.Intersects(dest.left,dest.top,w,h)) {
+                for(unsigned yy=0;yy<static_cast<unsigned>(h);++yy) for(unsigned xx=0;xx<static_cast<unsigned>(w);++xx) {
+                    const auto i=2*(static_cast<size_t>(yy)*w+xx);
+                    const auto v=layer.Read(ink.data()+i);
+                    if(!keyed || v<low || v>high || layer.Read(before.data()+i)!=layer.Read(after.data()+i))
+                        layer.Occlude(dest.left+xx,dest.top+yy,1,1);
+                }
+            }
+        }
+        return result;
+    }
+
     // Called at the exact legacy RAW BltFast branch after all legacy geometry
     // corrections/clipping. Never suppress the CPU draw; keep its HRESULT.
     static HRESULT RawBlt(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
@@ -229,6 +274,12 @@ public:
                 got?occluder.data():nullptr,got?occluder.size():0,keyed,k.dwColorSpaceLowValue,k.dwColorSpaceHighValue);
             return result;
         };
+        if(simple && source && HasHdRaw(target,name,logicalW,logicalH)) {
+            DDCOLORKEY k={};
+            if(!keyed || source->GetColorKey(DDCKEY_SRCBLT,&k)==DD_OK)
+                return HdRawDraw(target,source,destination,sourceRect,keyed,k.dwColorSpaceLowValue,k.dwColorSpaceHighValue,
+                    name,logicalW,logicalH,mirrored,false,255,rawDraw);
+        }
         if (simple && current && current->resident_ && t5c::render::ResidentRawEnabled() &&
             target && target==current->preLight_ && source && source!=target) {
             auto& batch=t5c::render::ResidentFrame().sprites;
