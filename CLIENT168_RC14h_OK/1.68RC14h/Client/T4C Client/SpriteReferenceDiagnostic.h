@@ -3,6 +3,7 @@
 #include "V2Sprite.h"
 #include "RenderLaunch.h"
 #include "V2PalManager.h"
+#include "ReferenceLogBudget.h"
 #include <cstdio>
 #include <cstring>
 
@@ -101,18 +102,41 @@ inline void Loaded(const char* requested,const CV2Sprite& s) {
 }
 inline void Placement(const char* name,const char* surface,const char* pass,const RECT& dest,const RECT& src,bool mirror,
     unsigned world,int cx,int cy,unsigned w,unsigned h,unsigned flags) {
+    if(!Enabled()) return;
+    // At most eight distinct placement samples per five seconds. The
+    // old per-hash slot was displaced by successive door positions.
+    static thread_local t5c::reference_log::WindowBudget<8> samples;
+    auto hash=t5c::reference_log::Text(2166136261u,surface);
+    hash=t5c::reference_log::Text(hash,pass);
+    for(const auto v:{static_cast<unsigned>(world),static_cast<unsigned>(cx),static_cast<unsigned>(cy),w,h,flags,mirror?1u:0u,
+        static_cast<unsigned>(dest.left),static_cast<unsigned>(dest.top),static_cast<unsigned>(dest.right),static_cast<unsigned>(dest.bottom),
+        static_cast<unsigned>(src.left),static_cast<unsigned>(src.top),static_cast<unsigned>(src.right),static_cast<unsigned>(src.bottom)})
+        hash=t5c::reference_log::Mix(hash,v);
+    if(!samples.Accept(GetTickCount64(),hash)) return;
     char msg[480]={};sprintf_s(msg,sizeof(msg),
         "placement name=%s target=%s pass=%s world=%u camera=(%d,%d) logical_view=%ux%u dest=[%ld,%ld,%ld,%ld] crop=[%ld,%ld,%ld,%ld] mirror=%u flags=%08x",
         name,surface,pass,world,cx,cy,w,h,dest.left,dest.top,dest.right,dest.bottom,src.left,src.top,src.right,src.bottom,mirror?1u:0u,flags);
-    Trace(msg);
+    t5c::render::TraceRenderLaunch("sprite-reference",msg);
 }
 inline void BenchTile(const CV2Sprite& s,const char* target,int x,int y,bool mirror,bool wrap) {
     if(!Enabled()) return;
+    // The eligibility result does not change just because the camera or
+    // map-assembly origin moves. Log the first actual combination only.
+    static thread_local t5c::reference_log::UniqueBudget<32> samples;
+    auto hash=t5c::reference_log::Text(2166136261u,target);
+    hash=t5c::reference_log::Text(hash,s.m_strName.c_str());
+    hash=t5c::reference_log::Mix(hash,mirror?1u:0u);
+    hash=t5c::reference_log::Mix(hash,wrap?1u:0u);
+    if(s.m_lpV2SpriteInfo) {
+        hash=t5c::reference_log::Mix(hash,s.m_lpV2SpriteInfo->Header.dwWidth);
+        hash=t5c::reference_log::Mix(hash,s.m_lpV2SpriteInfo->Header.dwHeight);
+    }
+    if(!samples.Accept(hash)) return;
     char msg[360]={};sprintf_s(msg,sizeof(msg),
         "terrain-inventory requested=Chairs 1 actual=%s dimensions=%ux%u surface=%s pass=map-assembly anchor=(%d,%d) mirror=%u wrap=%u hd_eligible=%s",
         s.m_strName.c_str(),s.m_lpV2SpriteInfo?s.m_lpV2SpriteInfo->Header.dwWidth:0,s.m_lpV2SpriteInfo?s.m_lpV2SpriteInfo->Header.dwHeight:0,
         target,x,y,mirror?1u:0u,wrap?1u:0u,strcmp(target,"lpPreLightSurface")==0?"not-proven":"no:target-not-prelight");
-    Trace(msg);
+    t5c::render::TraceRenderLaunch("sprite-reference",msg);
 }
 }}
 #endif

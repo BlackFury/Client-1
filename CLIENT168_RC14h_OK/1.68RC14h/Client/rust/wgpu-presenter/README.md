@@ -1051,3 +1051,15 @@ failed the original eligibility or capacity filters. Do not alter those filters
 for this diagnostic. Disable the experiment and restart by closing CMD or setting
 `T5C_REFERENCE_ROCKDOOR1=0`, `T5C_WORLD_HD=0` and
 `T5C_WORLD_HD_INVENTORY=0`.
+
+
+### Compact pilot logging
+
+Reference tracing is now sampled independently of gameplay: up to eight
+distinct door placements per five-second window and up to four HD staging
+samples per five-second window. Ownership is counted only for sampled HD
+draws. Bench map-assembly eligibility is logged once per distinct
+surface/name/dimensions/mirror/wrap combination per thread (bounded to 32).
+Startup source export and runtime coverage results remain unchanged.
+The historical T5C-render.log still appends across launches; rename the old
+file before starting a fresh diagnostic session to keep its history.

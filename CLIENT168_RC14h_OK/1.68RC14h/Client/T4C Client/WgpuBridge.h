@@ -12,6 +12,7 @@
 #include "ResidentWorldFrame.h"
 #include "RustAssetPacks.h"
 #include "DebugOverlay.h"
+#include "ReferenceLogBudget.h"
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -367,17 +368,21 @@ public:
                                 const bool uploaded=found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror)!=0;
                                 if(uploaded) ++accepted;
                                 if(a.name=="RockDoor1" && a.width==40 && a.height==99 && t5c::render::EnvEquals("T5C_REFERENCE_ROCKDOOR1","1")) {
-                                    // Ownership in this staged frame, not proof of actual presentation.
+                                    // Sample before scanning ownership. The normal renderer and HD
+                                    // staging still run every frame; only diagnostics are budgeted.
                                     const auto& d=nck.draws[i];
-                                    unsigned owners=0;
-                                    for(unsigned yy=0;yy<d.height;++yy) for(unsigned xx=0;xx<d.width;++xx) {
-                                        const auto o=nck.owners[static_cast<size_t>(d.y+yy)*world.width+d.x+xx];
-                                        if(o!=t5c::render::ResidentSpriteBatch::Conflict && (o&t5c::render::ResidentSpriteBatch::DrawMask)==i+1) ++owners;
-                                    }
-                                    static ULONGLONG next=0;
-                                    const auto now=GetTickCount64();
-                                    if(now>=next) {
-                                        next=now+1000;
+                                    static thread_local t5c::reference_log::WindowBudget<4> samples;
+                                    auto hash=t5c::reference_log::Mix(2166136261u,found?1u:0u);
+                                    hash=t5c::reference_log::Mix(hash,uploaded?1u:0u);
+                                    for(const auto v:{d.x,d.y,d.width,d.height,a.cropX,a.cropY,a.mirror})
+                                        hash=t5c::reference_log::Mix(hash,v);
+                                    if(samples.Accept(GetTickCount64(),hash)) {
+                                        // Ownership is not proof of actual presentation.
+                                        unsigned owners=0;
+                                        for(unsigned yy=0;yy<d.height;++yy) for(unsigned xx=0;xx<d.width;++xx) {
+                                            const auto o=nck.owners[static_cast<size_t>(d.y+yy)*world.width+d.x+xx];
+                                            if(o!=t5c::render::ResidentSpriteBatch::Conflict && (o&t5c::render::ResidentSpriteBatch::DrawMask)==i+1) ++owners;
+                                        }
                                         char msg[256]={};sprintf_s(msg,sizeof(msg),"sprite-reference: RockDoor1 stem=s-526f636b446f6f7231-40x99 found=%u gpu_staged=%u owned_pixels=%u dest=(%u,%u,%u,%u) crop=(%u,%u) mirror=%u presented=unverified",
                                             found?1u:0u,uploaded?1u:0u,owners,d.x,d.y,d.width,d.height,a.cropX,a.cropY,a.mirror);Log(msg);
                                     }
