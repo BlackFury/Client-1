@@ -889,6 +889,21 @@ mod windows_presenter {
 
     // Additive 36-byte mixed format ABI. Never reinterpret legacy draw records.
     #[no_mangle]
+    pub extern "C" fn t5c_wgpu_world_hd_sprite(handle:*mut c_void,index:u32,pixels:*const u8,len:usize,
+        w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32)->i32 {
+        // Missing/bad artwork is normal, does not invalidate the presenter.
+        if handle.is_null() || pixels.is_null() || w==0 || h==0 || w>2048 || h>2048 ||
+            len!=w as usize*h as usize*4 {return 0;}
+        let result=catch_unwind(AssertUnwindSafe(|| {
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            if !p.resident_ready {return false;}
+            p.resident.as_mut().map_or(false,|r|r.stage_hd(&p.queue,index as usize,
+                unsafe {std::slice::from_raw_parts(pixels,len)},w,h,scale,crop_x,crop_y,mirror).is_ok())
+        }));
+        i32::from(result.unwrap_or(false))
+    }
+
+    #[no_mangle]
     pub unsafe extern "C" fn t5c_wgpu_resident_world_mixed(
         handle:*mut c_void,source:*const u8,source_len:usize,light:*const u8,light_len:usize,
         reference:*const u8,reference_len:usize,w:u32,h:u32,mode:u32,mask:u32,step:u32,
@@ -986,7 +1001,7 @@ mod windows_presenter {
 mod shader_tests {
     #[test]
     fn presentation_shader_is_valid_wgsl() {
-        for shader in [include_str!("frame.wgsl"),include_str!("sprite.wgsl"),include_str!("packed_frame.wgsl"),include_str!("packed_sprite.wgsl"),include_str!("world_light.wgsl"),include_str!("world_composite.wgsl"),include_str!("world_motion.wgsl")] {
+        for shader in [include_str!("frame.wgsl"),include_str!("sprite.wgsl"),include_str!("packed_frame.wgsl"),include_str!("packed_sprite.wgsl"),include_str!("world_light.wgsl"),concat!(include_str!("world_composite.wgsl"),include_str!("world_hd.wgsl")),concat!(include_str!("world_motion.wgsl"),include_str!("world_hd.wgsl"))] {
             let module = naga::front::wgsl::parse_str(shader).expect("parse WGSL");
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module).expect("validate WGSL");

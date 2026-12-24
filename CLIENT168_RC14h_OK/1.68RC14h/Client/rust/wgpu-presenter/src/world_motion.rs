@@ -148,7 +148,7 @@ impl MotionRenderer {
                 ty:wgpu::BindingType::Texture {sample_type:wgpu::TextureSampleType::Uint,
                     view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None});
         }
-        for binding in [7,8] {
+        for binding in [7,8,12] {
             entries.push(wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
                 ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Storage {read_only:true},
                     has_dynamic_offset:false,min_binding_size:None},count:None});
@@ -157,7 +157,7 @@ impl MotionRenderer {
             ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,
                 min_binding_size:wgpu::BufferSize::new(LIGHT_PARAM_BYTES as u64)},count:None});
         let layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {label:Some("motion inputs"),entries:&entries});
-        let pipeline=super::world_resident::pipeline(device,"T5C motion composition",&layout,include_str!("world_motion.wgsl"),output,
+        let pipeline=super::world_resident::pipeline(device,"T5C motion composition",&layout,concat!(include_str!("world_motion.wgsl"),include_str!("world_hd.wgsl")),output,
             if output.is_srgb() {"fs_srgb"} else {"fs_linear"});
         let params=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C motion parameters"),size:PARAM_BYTES as u64,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
@@ -188,8 +188,7 @@ impl MotionRenderer {
         let dims=snapshot.dims;
         self.last=Some((snapshot,epoch));
         let Some(mut p)=next else {return (false,tags);};
-        let geometry=geometry.filter(|_|self.geometry_enabled && self.tagged_draws>0);
-        p.geometry=geometry.is_some();
+        p.geometry=geometry.is_some() && self.geometry_enabled && self.tagged_draws>0;
         if self.history.as_ref().map(|t|t.2)!=Some(dims) {
             self.history=Some((tex(device,dims,wgpu::TextureFormat::Rgba8Unorm),
                 tex(device,p.grid_dims,wgpu::TextureFormat::Rgba8Uint),dims));
@@ -204,7 +203,7 @@ impl MotionRenderer {
             binding:i as u32,resource:wgpu::BindingResource::TextureView(v)}).collect();
         entries.push(wgpu::BindGroupEntry {binding:5,resource:self.params.as_entire_binding()});
         let g=geometry.unwrap_or(ActorGeometry {owners:&self.empty_geometry_tex,light:&self.empty_geometry_tex,source:&self.empty_geometry_tex,
-            draws:&self.empty_geometry_storage,pixels:&self.empty_geometry_storage,params:&self.empty_geometry_params});
+            draws:&self.empty_geometry_storage,pixels:&self.empty_geometry_storage,params:&self.empty_geometry_params,hd:&self.empty_geometry_storage});
         let owner_view=g.owners.create_view(&Default::default());
         let light_view=g.light.create_view(&Default::default());
         let source_view=g.source.create_view(&Default::default());
@@ -214,7 +213,8 @@ impl MotionRenderer {
             wgpu::BindGroupEntry {binding:8,resource:g.pixels.as_entire_binding()},
             wgpu::BindGroupEntry {binding:9,resource:g.params.as_entire_binding()},
             wgpu::BindGroupEntry {binding:10,resource:wgpu::BindingResource::TextureView(&light_view)},
-            wgpu::BindGroupEntry {binding:11,resource:wgpu::BindingResource::TextureView(&source_view)}
+            wgpu::BindGroupEntry {binding:11,resource:wgpu::BindingResource::TextureView(&source_view)},
+            wgpu::BindGroupEntry {binding:12,resource:g.hd.as_entire_binding()}
         ]);
         self.bind=Some(device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("motion composition"),layout:&self.layout,entries:&entries}));
         let mut vector_bytes=[0u8;MAX_ACTORS*16];

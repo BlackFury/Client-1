@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 #include <array>
+#include <string>
 
 // Portable ordered mixed sprite records. RAW data remains RGB565 (two pixels
 // per u32, last word padded when odd); NCK uses original-run RGBA8 masks.
@@ -16,6 +17,7 @@ static_assert(sizeof(ResidentSpriteDraw)==36,"resident mixed sprite ABI");
 struct SpriteActorKey {std::uint32_t id=0,kind=0;};
 static_assert(sizeof(SpriteActorKey)==8,"resident draw actor ABI");
 
+struct WorldAssetMeta {std::string name; unsigned width=0,height=0,cropX=0,cropY=0,mirror=0;};
 class ResidentSpriteBatch {
 public:
     enum : unsigned { Nck=0, Raw=1, MaxPerKind=16, MaxDraws=32, MaxAttempts=24,
@@ -23,6 +25,7 @@ public:
                       MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255, CleanLayer=64, DrawMask=63, ShadowGap=128, ShadowPainted=129 };
     void Reset(unsigned w=0,unsigned h=0) {
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();
+        for(auto& a:drawAssets) a.name.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
         backdrop.clear();backdropStart_=0;for(auto& u:underlays_) u.clear();
         layerActors=layerShadows=0;
@@ -161,6 +164,15 @@ public:
         }
         return true;
     }
+    // Geometry is immutable legacy geometry; replacement only changes its artwork.
+    void SetLastAsset(const std::string& name,unsigned w,unsigned h,long long cropX,long long cropY,bool mirror) {
+        if(draws.empty() || name.empty() || name.size()>96 || !w || !h || w>MaxSprite || h>MaxSprite ||
+            cropX<0 || cropY<0 || cropX+draws.back().width>w || cropY+draws.back().height>h) return;
+        try { auto& a=drawAssets[draws.size()-1];a.name=name;a.width=w;a.height=h;
+            a.cropX=static_cast<unsigned>(cropX);a.cropY=static_cast<unsigned>(cropY);a.mirror=mirror?1u:0u;
+        } catch(...) {}
+    }
+    std::array<WorldAssetMeta,MaxDraws> drawAssets={};
     std::vector<ResidentSpriteDraw> draws;
     std::array<SpriteActorKey,MaxDraws> drawActors={};
     std::vector<unsigned char> pixels,owners,backdrop;

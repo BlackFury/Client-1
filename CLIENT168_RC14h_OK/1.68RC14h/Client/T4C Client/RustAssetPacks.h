@@ -27,6 +27,12 @@ struct T5CCursorRgbaView {
 };
 extern "C" int T5C_ASSET_CALL t5c_cursor_rgba(T5CCursorRgbaView* view);
 
+struct T5CWorldRgbaView {
+    const unsigned char* pixels; std::size_t len; unsigned width,height,scale;
+};
+extern "C" int T5C_ASSET_CALL t5c_world_sprite_rgba(const unsigned char* name,std::size_t len,
+    unsigned width,unsigned height,T5CWorldRgbaView* view);
+
 namespace t5c { namespace assets {
 enum class Kind : unsigned int { Screen = 0, Audio = 1, Sprite = 2 };
 inline bool Candidate(Kind kind, const char* name, std::size_t ordinal, char* path, std::size_t capacity)

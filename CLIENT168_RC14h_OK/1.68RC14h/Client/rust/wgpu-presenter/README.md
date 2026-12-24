@@ -944,3 +944,29 @@ object or shadow type. Set `T5C_WORLD_GPU_LAYERS=0` for A/B comparison with
 the previous geometry implementation. `scene-layers:` reports certified
 actor/shadow pixels and cumulative successful staged totals, not the actual
 number of pixels selected by the intermediate shader.
+
+
+### Experimental native world artwork (opt-in)
+
+The retained GPU world can use original, separately authored PNG replacements
+without changing logical sprite dimensions, anchors, collision, draw order or
+simulation cadence. Enable with `set T5C_WORLD_HD=1` before launching.
+To collect observed resource IDs, also set `T5C_WORLD_HD_INVENTORY=1`.
+The client writes `T5C-world-assets.tsv` (stem, logical width, logical height,
+display name; append-only, duplicates possible across sessions). The stem is
+`s-<lowercase hex of exact legacy name bytes>-<logical W>x<logical H>`.
+For a synthetic ID "A /" with logical 32 x 16: `s-41202f-32x16-4x.png`
+is 128 x 64. Use RGBA8 PNG, straight alpha, sRGB, no built-in ground
+shadow, same full logical canvas/anchor. Prefer 4x master, then 2x or 1x.
+Paths: `mods/<enabled-pack>/world/<stem>-4x.png` or `assets/world/<stem>-4x.png`.
+Each enabled pack is checked in manifest order, 4x then 2x then 1x, then
+the base assets. Invalid sizes/PNG fall through. Restart to reload.
+The bounded immutable decoded cache is 32 MiB, GPU cache 16 MiB, no
+eviction; capacity exhaustion leaves the original art. Only captured
+eligible RAW/NCK legacy coverage is replaced; no expansion into old
+transparent pixels, no new geometry, no replacement of historical shadow
+runs or CPU overlays. Partial alpha uses certified backdrop only; otherwise
+the historical pixel remains. Palette variants with the same name and
+logical canvas share a replacement in this initial version. Floor tile
+and effect coverage is not comprehensive. Inventory is observed draws,
+not a complete offline catalog.

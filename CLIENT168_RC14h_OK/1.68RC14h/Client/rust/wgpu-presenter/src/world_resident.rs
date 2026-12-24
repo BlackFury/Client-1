@@ -7,6 +7,8 @@ const MAX_SIDE:u32=2048;
 pub const MAX_LEGACY_SPRITES:usize=16;
 pub const MAX_LEGACY_BYTES:usize=4*1024*1024;
 pub const MAX_SPRITES:usize=32;
+const HD_HEADER:usize=MAX_SPRITES*32;
+const HD_BYTES:usize=16*1024*1024+HD_HEADER;
 pub(crate) const LIGHT_PARAM_BYTES:usize=16+MAX_SPRITES*4;
 pub const MAX_SPRITE_BYTES:usize=5*1024*1024;
 pub const NCK:u32=0;
@@ -93,7 +95,7 @@ impl LightDesc {
 #[derive(Clone,Copy)]
 pub(crate) struct ActorGeometry<'a> {
     pub owners:&'a wgpu::Texture,pub light:&'a wgpu::Texture,pub source:&'a wgpu::Texture,
-    pub draws:&'a wgpu::Buffer,pub pixels:&'a wgpu::Buffer,pub params:&'a wgpu::Buffer,
+    pub draws:&'a wgpu::Buffer,pub pixels:&'a wgpu::Buffer,pub params:&'a wgpu::Buffer,pub hd:&'a wgpu::Buffer,
 }
 struct Targets {
     dims:[u32;2], light_dims:[u32;2],
@@ -104,13 +106,15 @@ pub struct ResidentWorld {
     light_pipeline:wgpu::RenderPipeline, light_layout:wgpu::BindGroupLayout,
     compose_pipeline:wgpu::RenderPipeline, compose_layout:wgpu::BindGroupLayout,
     params:wgpu::Buffer, sprite_draws:wgpu::Buffer, sprite_pixels:wgpu::Buffer,
+    hd:wgpu::Buffer,hd_next:usize,hd_cache:std::collections::HashMap<(usize,u32,u32),u32>,
+    current_draws:Vec<SpriteDraw>,
     targets:Option<Targets>, compose_bind:Option<wgpu::BindGroup>, target_epoch:u64, draw_count:usize,
 }
 fn texture_entry(binding:u32,sample_type:wgpu::TextureSampleType)->wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
         ty:wgpu::BindingType::Texture {sample_type,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None}
 }
-fn storage_entry(binding:u32)->wgpu::BindGroupLayoutEntry {
+pub(crate) fn storage_entry(binding:u32)->wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {binding,visibility:wgpu::ShaderStages::FRAGMENT,
         ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Storage {read_only:true},
             has_dynamic_offset:false,min_binding_size:None},count:None}
@@ -141,9 +145,15 @@ impl ResidentWorld {
             texture_entry(3,wgpu::TextureSampleType::Uint),storage_entry(4),storage_entry(5)]});
         let compose_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {label:Some("T5C world compose layout"),
             entries:&[texture_entry(0,wgpu::TextureSampleType::Float {filterable:false}),texture_entry(1,wgpu::TextureSampleType::Uint),
-                texture_entry(2,wgpu::TextureSampleType::Uint)]});
+                texture_entry(2,wgpu::TextureSampleType::Uint),texture_entry(3,wgpu::TextureSampleType::Uint),
+                storage_entry(4),storage_entry(5),
+                wgpu::BindGroupLayoutEntry {binding:6,visibility:wgpu::ShaderStages::FRAGMENT,
+                    ty:wgpu::BindingType::Buffer {ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,
+                        min_binding_size:wgpu::BufferSize::new(LIGHT_PARAM_BYTES as u64)},count:None},
+                texture_entry(7,wgpu::TextureSampleType::Uint),texture_entry(8,wgpu::TextureSampleType::Uint),
+                storage_entry(9)]});
         let light_pipeline=pipeline(device,"T5C resident lighting",&light_layout,include_str!("world_light.wgsl"),LIT_FORMAT,"fs_light");
-        let compose_pipeline=pipeline(device,"T5C resident composition",&compose_layout,include_str!("world_composite.wgsl"),output,
+        let compose_pipeline=pipeline(device,"T5C resident composition",&compose_layout,concat!(include_str!("world_composite.wgsl"),include_str!("world_hd.wgsl")),output,
             if output.is_srgb() {"fs_srgb"} else {"fs_linear"});
         let params=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident light params"),size:LIGHT_PARAM_BYTES as u64,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
@@ -151,12 +161,16 @@ impl ResidentWorld {
             size:(MAX_SPRITES*36) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let sprite_pixels=device.create_buffer(&wgpu::BufferDescriptor {label:Some("resident RAW RGB565 and NCK RGBA masks"),
             size:MAX_SPRITE_BYTES as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let hd_size=if cfg!(test) || std::env::var("T5C_WORLD_HD").ok().as_deref()==Some("1") {HD_BYTES} else {HD_HEADER};
+        let hd=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C native RGBA8 artwork cache"),
+            size:hd_size as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("resident world pipeline validation: {e}"));}
-        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,targets:None,compose_bind:None,target_epoch:0,draw_count:0})
+        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_next:HD_HEADER,hd_cache:Default::default(),current_draws:Vec::new(),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
     }
     pub fn stage_with_sprites(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
         light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<SpriteStats,String> {
-        self.compose_bind=None;self.draw_count=0;
+        self.compose_bind=None;self.draw_count=0;self.current_draws.clear();
+        queue.write_buffer(&self.hd,0,&[0u8;HD_HEADER]);
         let (n,l)=desc.lengths().ok_or("invalid resident world dimensions/mode")?;
         let dims=[desc.width,desc.height]; let ld=desc.light_size();
         if source.len()!=n || reference.len()!=n || light.len()!=l || final_texture.width()!=dims[0] ||
@@ -193,6 +207,7 @@ impl ResidentWorld {
         native_frame::upload(queue,&t.light,light,ld[0],ld[1],ld[0] as usize*2)?;
         native_frame::upload(queue,&t.reference,reference,dims[0],dims[1],dims[0] as usize*2)?;
         let sprite_count=if let Some(s)=sprites {
+            self.current_draws.extend_from_slice(s.draws);
             let mut draw_bytes=[0u8;MAX_SPRITES*36];
             for (record,d) in draw_bytes.chunks_exact_mut(36).zip(s.draws) {
                 for (field,v) in record.chunks_exact_mut(4).zip([d.offset_words,d.x,d.y,d.width,d.height,d.format,d.keyed,d.low,d.high]) {
@@ -211,11 +226,40 @@ impl ResidentWorld {
             bytes[i*4..i*4+4].copy_from_slice(&v.to_le_bytes());}
         queue.write_buffer(&self.params,0,&bytes);
         let rv=t.reference.create_view(&Default::default());let fv=final_texture.create_view(&Default::default());
+        let ov=t.owners.create_view(&Default::default());let lv=t.light.create_view(&Default::default());
+        let sv=t.source.create_view(&Default::default());
         self.compose_bind=Some(device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("resident final composition binding"),layout:&self.compose_layout,
             entries:&[wgpu::BindGroupEntry {binding:0,resource:wgpu::BindingResource::TextureView(&t.lit_view)},
                 wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&rv)},
-                wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(&fv)}]}));
+                wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(&fv)},
+                wgpu::BindGroupEntry {binding:3,resource:wgpu::BindingResource::TextureView(&ov)},
+                wgpu::BindGroupEntry {binding:4,resource:self.sprite_draws.as_entire_binding()},
+                wgpu::BindGroupEntry {binding:5,resource:self.sprite_pixels.as_entire_binding()},
+                wgpu::BindGroupEntry {binding:6,resource:self.params.as_entire_binding()},
+                wgpu::BindGroupEntry {binding:7,resource:wgpu::BindingResource::TextureView(&lv)},
+                wgpu::BindGroupEntry {binding:8,resource:wgpu::BindingResource::TextureView(&sv)},
+                wgpu::BindGroupEntry {binding:9,resource:self.hd.as_entire_binding()}]}));
         Ok(stats)
+    }
+    // Pixels belong to the immutable decoder cache, so the pointer is a
+    // process-lifetime cache token. Capacity failure preserves the old art.
+    pub fn stage_hd(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32)->Result<(),String> {
+        let d=self.current_draws.get(index).ok_or("HD draw index")?;
+        if !matches!(scale,1|2|4) || w==0 || h==0 || w>2048 || h>2048 ||
+            w%scale!=0 || h%scale!=0 || w/scale>512 || h/scale>512 || mirror>1 ||
+            crop_x>w/scale || d.width>w/scale-crop_x || crop_y>h/scale || d.height>h/scale-crop_y ||
+            pixels.len()!=w as usize*h as usize*4 {return Err("HD dimensions".into());}
+        let key=(pixels.as_ptr() as usize,w,h);
+        let offset=if let Some(&offset)=self.hd_cache.get(&key) {offset} else {
+            if pixels.len()>self.hd.size() as usize-self.hd_next {return Err("HD GPU cache full".into());}
+            let offset=(self.hd_next/4) as u32;
+            queue.write_buffer(&self.hd,self.hd_next as u64,pixels);
+            self.hd_next+=pixels.len();self.hd_cache.insert(key,offset);offset
+        };
+        let mut bytes=[0u8;32];
+        for (f,v) in bytes.chunks_exact_mut(4).zip([offset,w,h,scale,crop_x,crop_y,mirror,0]) {f.copy_from_slice(&v.to_le_bytes());}
+        queue.write_buffer(&self.hd,(index*32) as u64,&bytes);
+        Ok(())
     }
     pub fn draw_count(&self)->usize {self.draw_count}
     // Tags are frame-local payload, mapped to persistent inter-frame slots by
@@ -232,7 +276,7 @@ impl ResidentWorld {
         self.compose_bind.as_ref()?;
         if self.draw_count==0 {return None;}
         Some(ActorGeometry {owners:&t.owners,light:&t.light,source:&t.source,
-            draws:&self.sprite_draws,pixels:&self.sprite_pixels,params:&self.params})
+            draws:&self.sprite_draws,pixels:&self.sprite_pixels,params:&self.params,hd:&self.hd})
     }
     pub fn motion_input(&self)->Option<(&wgpu::Texture,&wgpu::Texture,u64)> {
         let t=self.targets.as_ref()?;
@@ -288,6 +332,9 @@ mod tests {
         let final_texture=texture(device,"resident test final",dims,native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
         native_frame::upload(queue,&final_texture,final_pixels,dims[0],dims[1],dims[0] as usize*2).unwrap();
         r.stage_with_sprites(device,queue,desc,source,light,reference,&final_texture,sprites).unwrap();
+        render_output(device,queue,r,dims,format)
+    }
+    fn render_output(device:&wgpu::Device,queue:&wgpu::Queue,r:&ResidentWorld,dims:[u32;2],format:wgpu::TextureFormat)->Vec<u8> {
         let target=texture(device,"resident test output",dims,format,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC);
         let view=target.create_view(&Default::default());
         let row=(dims[0]*4+255)&!255;
@@ -315,6 +362,40 @@ mod tests {
         let out=(0..dims[1] as usize).flat_map(|y|data[y*row as usize..y*row as usize+dims[0] as usize*4].to_vec()).collect();
         drop(data);buffer.unmap();out
     }
+    #[test]
+    fn headless_world_hd_native_subpixels_mirror_and_reset() {
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,
+            dx12_shader_compiler:wgpu::Dx12Compiler::Fxc,..Default::default()});
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("world HD GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("world HD test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let format=wgpu::TextureFormat::Rgba8Unorm;
+        let mut r=ResidentWorld::new(&device,format).unwrap();
+        let desc=LightDesc {width:2,height:2,mode:1,mask:65535,step:0};
+        let source=words(&[0,0x001f,0,0]);let reference=words(&[0xffff,0x001f,0,0]);
+        let final_texture=texture(&device,"HD final",[2,2],native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
+        native_frame::upload(&queue,&final_texture,&reference,2,2,4).unwrap();
+        let draws=[SpriteDraw {width:1,height:1,format:RAW,..Default::default()}];
+        let sprites=SpriteInput {owners:&[1,0,0,0],draws:&draws,pixels:&[255,255,0,0],owned:1};
+        let hd=[255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,0,255];
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        r.stage_hd(&queue,0,&hd,2,2,2,0,0,0).unwrap();
+        let out=render_output(&device,&queue,&r,[4,4],format);
+        assert_eq!(&out[0..8],&hd[0..8]);assert_eq!(&out[16..24],&hd[8..16]);
+        assert_eq!(&out[8..12],&rgb(0x001f));
+        let offset=r.hd_next;
+        r.stage_hd(&queue,0,&hd,2,2,2,0,0,1).unwrap();
+        assert_eq!(r.hd_next,offset);
+        let out=render_output(&device,&queue,&r,[4,4],format);
+        assert_eq!(&out[0..4],&hd[4..8]);assert_eq!(&out[4..8],&hd[0..4]);
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        let out=render_output(&device,&queue,&r,[4,4],format);
+        assert_eq!(&out[0..4],&rgb(0xffff));assert_eq!(&out[4..8],&rgb(0xffff));
+        eprintln!("GPU world HD native RGBA8 subpixels, mirroring, cache and legacy reset PASS ({:?})",adapter.get_info().backend);
+    }
+
     #[test]
     fn headless_resident_light_composition_and_overlay_parity() {
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor {backends:wgpu::Backends::DX12|wgpu::Backends::VULKAN,

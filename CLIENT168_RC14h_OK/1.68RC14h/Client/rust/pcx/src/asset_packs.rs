@@ -162,9 +162,101 @@ pub unsafe extern "C" fn t5c_asset_candidate(
     1
 }
 
+// World artwork names are losslessly escaped, never used as filesystem paths.
+const MAX_WORLD_BYTES:usize=32*1024*1024;
+type WorldKey=(Vec<u8>,u32,u32);
+struct WorldAsset { image:RgbaImage, scale:u32 }
+#[derive(Default)]
+struct WorldCache {
+    entries:std::collections::HashMap<WorldKey,Option<Box<WorldAsset>>>,
+    bytes:usize,
+}
+static WORLD:OnceLock<std::sync::Mutex<WorldCache>>=OnceLock::new();
+fn world_stem(name:&[u8],w:u32,h:u32)->Option<String> {
+    if name.is_empty() || name.len()>96 || w==0 || h==0 || w>512 || h>512 {return None;}
+    let escaped:String=name.iter().map(|b|format!("{b:02x}")).collect();
+    Some(format!("s-{escaped}-{w}x{h}"))
+}
+fn load_world(resolver:&Resolver,root:&Path,stem:&str,w:u32,h:u32)->Option<WorldAsset> {
+    for ordinal in 0..=resolver.packs.len() {
+        let provider=resolver.packs.get(ordinal).map(|p|format!("mods/{p}")).unwrap_or_else(||"assets".into());
+        for scale in [4,2,1] {
+            let path=root.join(format!("{provider}/world/{stem}-{scale}x.png"));
+            let Ok(file)=File::open(path) else {continue};
+            let mut bytes=Vec::new();
+            if file.take((MAX_WORLD_BYTES+1) as u64).read_to_end(&mut bytes).is_err() || bytes.len()>MAX_WORLD_BYTES {continue;}
+            let Some(image)=png_image::decode_rgba_bounded(&bytes,2048) else {continue};
+            if image.width!=(w*scale) as usize || image.height!=(h*scale) as usize ||
+                !image.pixels.chunks_exact(4).any(|p|p[3]!=0) {continue;}
+            return Some(WorldAsset {image,scale});
+        }
+    }
+    None
+}
+#[repr(C)]
+pub struct WorldRgbaView {pixels:*const u8,len:usize,width:u32,height:u32,scale:u32}
+#[no_mangle]
+pub unsafe extern "C" fn t5c_world_sprite_rgba(name:*const u8,len:usize,w:u32,h:u32,out:*mut WorldRgbaView)->i32 {
+    if out.is_null() || out as usize%std::mem::align_of::<WorldRgbaView>()!=0 {return 0;}
+    unsafe {out.write(WorldRgbaView {pixels:ptr::null(),len:0,width:0,height:0,scale:0});}
+    if name.is_null() || len==0 || len>96 {return 0;}
+    let name=unsafe {slice::from_raw_parts(name,len)};
+    static FLAGS:OnceLock<(bool,bool)>=OnceLock::new();
+    let (enabled,inventory)=*FLAGS.get_or_init(||(
+        std::env::var("T5C_WORLD_HD").ok().as_deref()==Some("1"),
+        std::env::var("T5C_WORLD_HD_INVENTORY").ok().as_deref()==Some("1")));
+    if !enabled && !inventory {return 0;}
+    if w==0 || h==0 || w>512 || h>512 {return 0;}
+    let Ok(mut cache)=WORLD.get_or_init(Default::default).lock() else {return 0};
+    let key=(name.to_vec(),w,h);
+    if !cache.entries.contains_key(&key) {
+        if cache.entries.len()>=8192 {return 0;}
+        let Some(stem)=world_stem(name,w,h) else {return 0};
+        if inventory {
+            use std::io::Write;
+            if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open("T5C-world-assets.tsv") {
+                let display=String::from_utf8_lossy(name).replace(['\t','\r','\n']," ");
+                let _=writeln!(f,"{stem}\t{w}\t{h}\t{display}");
+            }
+        }
+        let resolver=RESOLVER.get_or_init(||Resolver::load(Path::new("mods/enabled.txt")));
+        let found=if enabled {load_world(resolver,Path::new("."),&stem,w,h)} else {None};
+        let found=found.filter(|a|a.image.pixels.len()<=MAX_WORLD_BYTES-cache.bytes);
+        if let Some(a)=&found {cache.bytes+=a.image.pixels.len();}
+        cache.entries.insert(key.clone(),found.map(Box::new));
+    }
+    let Some(asset)=cache.entries.get(&key).and_then(|a|a.as_ref()) else {return 0;};
+    unsafe {out.write(WorldRgbaView {pixels:asset.image.pixels.as_ptr(),len:asset.image.pixels.len(),
+        width:asset.image.width as u32,height:asset.image.height as u32,scale:asset.scale});}
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn world_key_and_dimensions() {
+        assert_eq!(world_stem(b"A /",32,16).as_deref(),Some("s-41202f-32x16"));
+        assert!(world_stem(b"x",0,16).is_none());
+        assert!(world_stem(&[0;97],32,16).is_none());
+        let root=std::env::temp_dir().join(format!("t5c-world-pack-{}",std::process::id()));
+        for dir in ["mods/high/world","mods/low/world","assets/world"] {std::fs::create_dir_all(root.join(dir)).unwrap();}
+        let png=|w:u32,h:u32| {
+            let mut out=Vec::new();
+            {let mut e=png::Encoder::new(&mut out,w,h);e.set_color(png::ColorType::Rgba);e.set_depth(png::BitDepth::Eight);
+             e.write_header().unwrap().write_image_data(&vec![255;(w*h*4) as usize]).unwrap();}
+            out
+        };
+        let stem=world_stem(b"A /",2,3).unwrap();
+        std::fs::write(root.join(format!("mods/high/world/{stem}-4x.png")),png(7,12)).unwrap();
+        std::fs::write(root.join(format!("mods/high/world/{stem}-2x.png")),b"bad").unwrap();
+        std::fs::write(root.join(format!("mods/low/world/{stem}-2x.png")),png(4,6)).unwrap();
+        let r=Resolver::parse(b"high\nlow");
+        assert_eq!(load_world(&r,&root,&stem,2,3).unwrap().scale,2);
+        std::fs::write(root.join(format!("mods/high/world/{stem}-1x.png")),png(2,3)).unwrap();
+        assert_eq!(load_world(&r,&root,&stem,2,3).unwrap().scale,1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn priority_explicit_only_and_no_traversal() {
         let r = Resolver::parse(b" # comment\r\n First\r\n../escape\nC:\\bad\nfirst # duplicate\nSecond\nNUL\n");

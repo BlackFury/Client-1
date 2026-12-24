@@ -1344,7 +1344,8 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                      t5c::world_capture::FrameScope::RawBlt(ToBlit,lpSpriteSurface,destRect,sourceRect,
                         m_lpV2SpriteInfo->Header.ushTransparency!=0,
                         !bSemiTrans && chAlphaLevel==255 && wTransOption<=3 &&
-                        (FX->dwFX & ~FX_NOCORRECTION)==0 && Clip && !Wrap);
+                        (FX->dwFX & ~FX_NOCORRECTION)==0 && Clip && !Wrap,m_strName,
+                        m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight);
                }
             } 
          }
@@ -1666,7 +1667,7 @@ HRESULT CV2Sprite::DrawNCKNormalSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
    };
    return t5c::world_capture::FrameScope::NckDraw(lpDirectDrawSurface,
       m_lpV2SpriteInfo->Data.lpbChunck, m_lpV2SpriteInfo->Header.dwDataUnpack,
-      m_pRefDataPal, params);
+      m_pRefDataPal, params,m_strName,m_lpV2SpriteInfo->Header.dwWidth);
 }
 
 /**********************************************************************************
@@ -1974,7 +1975,7 @@ HRESULT CV2Sprite::DrawNCKMirrorSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
    };
    return t5c::world_capture::FrameScope::NckDraw(lpDirectDrawSurface,
       m_lpV2SpriteInfo->Data.lpbChunck, m_lpV2SpriteInfo->Header.dwDataUnpack,
-      m_pRefDataPal, params);
+      m_pRefDataPal, params,m_strName,m_lpV2SpriteInfo->Header.dwWidth);
 }
 
 

@@ -92,6 +92,8 @@ int main() {
     // attempts, and resets with new draw indices after a frame reset.
     batch.Reset(4,2);
     assert(batch.Append(blue,sizeof(blue),0,0,1,1,false,{123,4}));
+    batch.SetLastAsset("example",4,3,2,1,true);
+    assert(batch.drawAssets[0].name=="example" && batch.drawAssets[0].cropX==2 && batch.drawAssets[0].mirror==1);
     assert(!batch.Append(blue,sizeof(blue),4,0,1,1,false,{999,9}));
     assert(batch.AppendRaw(black,2,1,0,1,1,false,0,0,{456,7}));
     assert(batch.drawActors[0].id==123 && batch.drawActors[0].kind==4);
@@ -99,6 +101,8 @@ int main() {
     batch.Reset(2,2);
     assert(batch.Append(blue,sizeof(blue),0,0,1,1,false));
     assert(batch.drawActors[0].id==0 && batch.drawActors[0].kind==0);
+    assert(batch.drawAssets[0].name.empty());
+    batch.SetLastAsset("bad",2,2,2,0,false);assert(batch.drawAssets[0].name.empty());
     std::puts("Resident parallel actor keys: RAW/NCK order, rejected draw, reset PASS");
     // Actual before-draw samples must agree with the captured backdrop.
     // Earlier opaque overlap invalidates the independent layer without

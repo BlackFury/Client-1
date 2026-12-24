@@ -14,7 +14,7 @@ fn decode_rgba(bytes: &[u8]) -> Option<RgbaImage> {
 
 pub(crate) fn decode_rgba_bounded(bytes: &[u8], max_side:usize) -> Option<RgbaImage> {
     if bytes.len() > MAX_FILE || max_side==0 || max_side>MAX_SIDE { return None; }
-    let decoder_limit=if max_side==MAX_SIDE {96*1024*1024} else {8*1024*1024};
+    let decoder_limit=if max_side==MAX_SIDE {96*1024*1024} else if max_side>512 {32*1024*1024} else {8*1024*1024};
     let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: decoder_limit });
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;

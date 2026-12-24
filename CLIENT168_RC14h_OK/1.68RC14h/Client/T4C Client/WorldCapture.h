@@ -164,7 +164,7 @@ public:
     // Called at the exact legacy RAW BltFast branch after all legacy geometry
     // corrections/clipping. Never suppress the CPU draw; keep its HRESULT.
     static HRESULT RawBlt(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
-                          RECT& destination,RECT& sourceRect,bool keyed,bool simple) {
+                          RECT& destination,RECT& sourceRect,bool keyed,bool simple,const std::string& name,unsigned logicalW,unsigned logicalH) {
         const DWORD flags=DDBLTFAST_WAIT | (keyed ? DDBLTFAST_SRCCOLORKEY : 0);
         auto* current=Active();
         if (simple && current && current->resident_ && t5c::render::ResidentRawEnabled() &&
@@ -190,11 +190,12 @@ public:
                 const auto capturedAt=std::chrono::steady_clock::now();
                 const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
                 const auto appendAt=std::chrono::steady_clock::now();
-                if (captured && result==DD_OK)
+                if (captured && result==DD_OK &&
                     batch.AppendRaw(packed.data(),packed.size(),static_cast<unsigned>(destination.left),
                         static_cast<unsigned>(destination.top),static_cast<unsigned>(w),static_cast<unsigned>(h),
                         keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,actor,
-                        underlay?before.data():nullptr,underlay?before.size():0);
+                        underlay?before.data():nullptr,underlay?before.size():0))
+                    batch.SetLastAsset(name,logicalW,logicalH,sourceRect.left,sourceRect.top,false);
                 batch.rawCopyUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                     (capturedAt-start)+(std::chrono::steady_clock::now()-appendAt)).count());
                 return result; // exactly one CPU reference draw, even on capture failure
@@ -240,7 +241,14 @@ public:
     // Live mode replaces the CPU renderer only after committing verified GPU bytes.
     // The diagnostic executes the original CPU draw independently.
     static HRESULT NckDraw(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,
-                          const BYTE* palette,const NckDrawParams& params) {
+                          const BYTE* palette,const NckDrawParams& params,const std::string& name,unsigned logicalW) {
+        const bool mirror=(params.flags&NckMirror)!=0;
+        const long long originX=mirror?static_cast<long long>(params.anchorX)+params.clipStart-logicalW:
+            static_cast<long long>(params.anchorX)-params.clipStart;
+        auto asset=[&](t5c::render::ResidentSpriteBatch& b,const NckGpuSprite& m) {
+            if (!(params.flags&~NckMirror)) b.SetLastAsset(name,logicalW,params.spriteHeight,
+                static_cast<long long>(m.x)-originX,static_cast<long long>(m.y)-params.anchorY,mirror);
+        };
         auto* current=Active();
         if (current && current->resident_ && t5c::render::ResidentNckEnabled() && target && target==current->preLight_ &&
             data && dataLen && dataLen<=1024*1024 && palette &&
@@ -283,12 +291,15 @@ public:
                             if (batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
                                 meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0,actor,
                                 capture.underlay?mask.data()+static_cast<size_t>(meta.width)*meta.height*4:nullptr,
-                                capture.underlay?static_cast<size_t>(meta.width)*meta.height*2:0) && meta.shadowWrites) {
+                                capture.underlay?static_cast<size_t>(meta.width)*meta.height*2:0)) {
+                                asset(batch,meta);
+                                if(meta.shadowWrites) {
                                 ++batch.shadowDraws;
                                 static thread_local bool reportedAlpha=false;
                                 if (!reportedAlpha) {
                                     reportedAlpha=true;
                                     t5c::render::TraceRenderLaunch("sprite","resident NCK alpha shadow coverage captured; GPU 50% blend, CPU checker retained");
+                                }
                                 }
                             }
                         }
@@ -303,9 +314,9 @@ public:
                         NckGpuSprite meta={};
                         const int decoded=t5c_nck_mask_rgba(data,dataLen,palette,256*3,&layout,&params,
                             mask.data(),mask.size(),&meta);
-                        if (decoded==2 && !meta.shadowWrites)
+                        if (decoded==2 && !meta.shadowWrites &&
                             batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
-                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0,CurrentActor());
+                                meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0,CurrentActor())) asset(batch,meta);
                     } catch (...) {} // CPU result already exists
                     batch.decodeUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now()-decodedAt).count());

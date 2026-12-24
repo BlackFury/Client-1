@@ -10,6 +10,7 @@
 #include "StaticSpriteOverlay.h"
 #include "WorldProbeAbi.h"
 #include "ResidentWorldFrame.h"
+#include "RustAssetPacks.h"
 #include "DebugOverlay.h"
 #include <cstdio>
 #include <cwchar>
@@ -49,6 +50,7 @@ class WgpuBridge {
     typedef int (__cdecl *ResidentSpritesFn)(void*,const unsigned char*,size_t,const unsigned char*,size_t,
         const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,const unsigned char*,size_t,
         const t5c::render::ResidentSpriteDraw*,unsigned,const unsigned char*,size_t,unsigned);
+    typedef int (__cdecl *WorldHdFn)(void*,unsigned,const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -87,6 +89,7 @@ class WgpuBridge {
     bool worldNckPatchFailed_=false;
     ResidentWorldFn residentWorld_=nullptr;
     ResidentSpritesFn residentSprites_=nullptr;
+    WorldHdFn worldHd_=nullptr;
     bool residentWorldFailed_=false;
     unsigned long long residentStaged_=0,residentSpritesStaged_=0,layerActorTotal_=0,layerShadowTotal_=0;
     bool residentSpritesMissingLogged_=false;
@@ -129,6 +132,7 @@ class WgpuBridge {
         worldMixedProbe_ = reinterpret_cast<WorldMixedProbeFn>(GetProcAddress(dll_, "t5c_wgpu_world_mixed_probe"));
         worldNckPatch_ = reinterpret_cast<WorldNckPatchFn>(GetProcAddress(dll_, "t5c_wgpu_world_nck_patch_async"));
         residentWorld_ = reinterpret_cast<ResidentWorldFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world"));
+        worldHd_ = reinterpret_cast<WorldHdFn>(GetProcAddress(dll_, "t5c_wgpu_world_hd_sprite"));
         residentSprites_ = reinterpret_cast<ResidentSpritesFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world_mixed"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
@@ -340,6 +344,19 @@ public:
                         residentWorld_(presenter_,world.source.data(),world.source.size(),world.light.data(),world.light.size(),
                             world.reference.data(),world.reference.size(),world.width,world.height,world.mode,world.mask,world.shift)!=0;
                     if (staged) {
+                        if (nck.owned && worldHd_ && (t5c::render::EnvEquals("T5C_WORLD_HD","1") ||
+                            t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1"))) {
+                            unsigned accepted=0;
+                            for(unsigned i=0;i<nck.draws.size();++i) {
+                                const auto& a=nck.drawAssets[i]; if(a.name.empty()) continue;
+                                T5CWorldRgbaView v={};
+                                if(t5c_world_sprite_rgba(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height,&v) &&
+                                    worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror)) ++accepted;
+                            }
+                            if(accepted && (residentStaged_==0 || residentStaged_%150==0)) {
+                                char msg[128]={};sprintf_s(msg,sizeof(msg),"world-hd: %u native RGBA8 draw replacements staged",accepted);Log(msg);
+                            }
+                        }
                         const auto& motion=t5c::render::WorldMotion();
                         // Stage only complete, unzoomed resident world updates
                         // eligible for retained-cursor high-frequency presents.

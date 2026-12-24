@@ -19,6 +19,22 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> VertexOut {
 @group(0) @binding(1) var cpu_reference: texture_2d<u32>;
 @group(0) @binding(2) var cpu_final: texture_2d<u32>;
 
+struct GeoDraw {
+    offset_words:u32, x:u32, y:u32, width:u32, height:u32,
+    format:u32, keyed:u32, low:u32, high:u32,
+}
+struct GeoLight {
+    mode:u32, mask:u32, step:u32, sprite_count:u32,
+    actor_tags:array<vec4<u32>,8>,
+}
+@group(0) @binding(3) var geo_owners:texture_2d<u32>;
+@group(0) @binding(4) var<storage,read> geo_draws:array<GeoDraw>;
+@group(0) @binding(5) var<storage,read> geo_pixels:array<u32>;
+@group(0) @binding(6) var<uniform> geo_light:GeoLight;
+@group(0) @binding(7) var geo_lightmap:texture_2d<u32>;
+@group(0) @binding(8) var geo_source:texture_2d<u32>;
+@group(0) @binding(9) var<storage,read> hd_data:array<u32>;
+
 fn unpack565(p: u32) -> vec3<f32> {
     let r = (p >> 11u) & 31u;
     let g = (p >> 5u) & 63u;
@@ -33,7 +49,7 @@ fn compose(in: VertexOut) -> vec3<f32> {
     if final_pixel != before_overlay {
         return unpack565(final_pixel);
     }
-    return textureLoad(lit_world, coord, 0).rgb;
+    return hd_color(coord,fract(in.uv*vec2<f32>(size)),textureLoad(lit_world, coord, 0).rgb);
 }
 fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
     return select(pow((v + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)), v / vec3<f32>(12.92), v <= vec3<f32>(0.04045));
