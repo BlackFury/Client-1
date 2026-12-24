@@ -18,6 +18,7 @@
 #include "RustSpriteResource.h"
 #include "RenderLaunch.h"
 #include "SpriteReferenceDiagnostic.h"
+#include "ArmorSignReference.h"
 #include <new>
 #include <limits.h>
 
@@ -393,6 +394,13 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
     if (!m_bIndexLoaded) LoadIndex();
 
     const size_t ordinal = FindEntry(lpszID);
+    char armorActual[65]={};
+    if(t5c::armor_reference::Enabled() && t5c::armor_reference::Index(lpszID)>=0 &&
+        ordinal!=static_cast<size_t>(-1)) {
+        T5cSpriteIndexEntry armorEntry={};
+        if(m_resourceIndex.Get(ordinal,armorEntry)) memcpy(armorActual,armorEntry.name,sizeof(armorEntry.name));
+    }
+    t5c::armor_reference::ResolutionScope armorResolution(lpszID,armorActual[0]?armorActual:nullptr);
     void* current = NULL;
     if (ordinal == static_cast<size_t>(-1) || !m_nativeCache.Acquire(ordinal, current))
     {
@@ -477,9 +485,10 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
             sprite.Header.ushTransColor <= 255)) &&
         ReadOuterSprite(m_pDataBuffer[ii->dwDataFileIndex], sprite, dwDataCompIndex);
 
-    if (ok && t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) {
+    if (ok && ((t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) || t5c::armor_reference::WantsSource(lpszID))) {
         const BYTE* actualPal=lpPal?lpPal:CV2PalManager::GetInstance()->GetPal(lpszID,1);
         t5c::sprite_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,actualPal,COMP_NCK,0);
+        t5c::armor_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,actualPal,COMP_NCK,0);
     }
 	if (ok && expand)
 	{
@@ -554,9 +563,10 @@ bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 
 		// on dois construire la surface directX et changer le type
 		// pour dire que maintenant il est non compresser...
-        if(t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) {
+        if((t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) || t5c::armor_reference::WantsSource(lpszID)) {
             const BYTE* actualPal=lpPal?lpPal:CV2PalManager::GetInstance()->GetPal(lpszID,1);
             t5c::sprite_reference::Source(lpszID,sprite,pchUnpack,dwTailleUnc,actualPal,COMP_ZIP,static_cast<unsigned>(stride));
+            t5c::armor_reference::Source(lpszID,sprite,pchUnpack,dwTailleUnc,actualPal,COMP_ZIP,static_cast<unsigned>(stride));
         }
 		LoadSpriteUnpack_DD(lplpSpriteInfo, ii, pchUnpack, dwTailleUnc, lpszID, lpPal);
 
@@ -572,6 +582,17 @@ bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 			(*lplpSpriteInfo)->Data.lpbChunck = NULL;
 		}
 	}
+    else if(t5c::armor_reference::WantsSource(lpszID)) {
+        const size_t stride=(static_cast<size_t>(sprite.Header.dwWidth)+3)&~static_cast<size_t>(3);
+        const size_t capacity=t5c_sprite_zip_capacity(sprite.Data.lpbChunck,sprite.Header.dwDataUnpack);
+        BYTE* pixels=(capacity && capacity<=1024*1024 && stride<=512)?new(std::nothrow) BYTE[capacity]:nullptr;
+        size_t written=0;
+        const bool ok=pixels && t5c_sprite_unpack_zip(sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,pixels,capacity,
+            sprite.Header.dwWidth,sprite.Header.dwHeight,&written);
+        const BYTE* pal=lpPal?lpPal:CV2PalManager::GetInstance()->GetPal(lpszID,1);
+        t5c::armor_reference::Source(lpszID,sprite,ok?pixels:nullptr,ok?written:0,pal,COMP_ZIP,static_cast<unsigned>(stride));
+        delete[] pixels;
+    }
 
 	return true;
 }
@@ -617,6 +638,8 @@ bool CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii,
 	LPBYTE lpPal = CV2PalManager::GetInstance()->GetPal("", 1);
     if(t5c::sprite_reference::Enabled())
         t5c::sprite_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,lpPal,COMP_DD,wWidth);
+    if(t5c::armor_reference::WantsSource(lpszID))
+        t5c::armor_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,lpPal,COMP_DD,wWidth);
 	BlitIndexedSprite((*lplpSpriteInfo)->Data.lpDDSurface,
 		(*lplpSpriteInfo)->Data.lpbChunck, (*lplpSpriteInfo)->Header.dwDataUnpack,
 		lpPal, wWidth, wHeight);

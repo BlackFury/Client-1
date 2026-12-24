@@ -12,6 +12,7 @@
 #include "RustNckDraw.h"
 #include "WorldLivePatch.h"
 #include "SpriteReferenceDiagnostic.h"
+#include "ArmorSignReference.h"
 #include "RustAssetPacks.h"
 
 namespace t5c { namespace world_capture {
@@ -61,7 +62,7 @@ public:
         motion_=t5c::render::ResidentWorldEnabled() && t5c::render::MotionEnabled() &&
             preLight && width && height && width<=BatchCapture::MaxSide && height<=BatchCapture::MaxSide;
         if (resident_) t5c::render::ResidentFrame().sprites.Reset(width,height);
-        if (live_ || resident_ || motion_) {
+        if (live_ || resident_ || motion_ || t5c::armor_reference::Enabled()) {
             preLight_=preLight;probeWidth_=width;probeHeight_=height;
             Active()=this;
         }
@@ -146,6 +147,13 @@ public:
     static void Observe(const CV2Sprite& sprite,LONG x,LONG y,const V2SPRITEFX* fx,bool semi,unsigned char alpha) {
         TerrainInventoryScope::Observe(sprite,fx);
         auto* current=Active();
+        if(t5c::armor_reference::Enabled() && t5c::armor_reference::Index(sprite.m_strName.c_str())>=0) {
+            static const char* phases[]={"terrain","water","animated","selection","shadow","objects","overlap","weather","lighting","postlight"};
+            t5c::armor_reference::Observe(sprite,x,y,fx,semi,current && fx && fx->lpDirectDrawSurface==current->preLight_,
+                current && current->referencePhase_<PhaseCount?phases[current->referencePhase_]:"outside-world",
+                current?current->referenceWorld_:0,current?current->referenceX_:0,current?current->referenceY_:0,
+                current?current->probeWidth_:0,current?current->probeHeight_:0);
+        }
         if (!current || !sprite.m_lpV2SpriteInfo || !fx) return;
         const auto& h=sprite.m_lpV2SpriteInfo->Header;
         if (current->motion_ && fx->lpDirectDrawSurface==current->preLight_ &&
@@ -200,6 +208,17 @@ public:
         const auto phase=c && c->referencePhase_<PhaseCount?phases[c->referencePhase_]:"outside-world";
         t5c::sprite_reference::Placement("RockDoor1",pre?"lpPreLightSurface":"other",phase,dest,src,mirror,
             c?c->referenceWorld_:0,c?c->referenceX_:0,c?c->referenceY_:0,c?c->probeWidth_:0,c?c->probeHeight_:0,flags);
+    }
+    static void ArmorPlacement(LPDIRECTDRAWSURFACE target,const std::string& name,unsigned w,unsigned h,
+        const RECT& dest,const RECT& src,bool mirror,const char* mode,bool basic) {
+        const auto* c=Active();
+        const bool pre=c && target && target==c->preLight_;
+        const bool raw=strcmp(mode,"RAW")==0;
+        const char* reason=!pre?"excluded:non-prelight":!basic?"excluded:flags-or-geometry":
+            !c->resident_ || (raw?!t5c::render::ResidentRawEnabled():!t5c::render::ResidentNckEnabled())?"excluded:resident-disabled":
+            (dest.left<0 || dest.top<0 || dest.right>static_cast<LONG>(c->probeWidth_) || dest.bottom>static_cast<LONG>(c->probeHeight_))?"excluded:bounds":
+            "candidate:budget-and-ownership-unverified";
+        t5c::armor_reference::Placement(name,w,h,dest,src,mirror,mode,reason);
     }
     static t5c::render::SpriteActorKey CurrentActor() {
         const auto* current=Active();
@@ -334,7 +353,11 @@ public:
                         static_cast<unsigned>(destination.top),static_cast<unsigned>(w),static_cast<unsigned>(h),
                         keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,actor,
                         underlay?before.data():nullptr,underlay?before.size():0))
+                {
                     batch.SetLastAsset(name,logicalW,logicalH,sourceRect.left,sourceRect.top,mirrored);
+                    if(t5c::armor_reference::Enabled() && batch.drawAssets[batch.draws.size()-1].name==name)
+                        t5c::armor_reference::Captured(name,logicalW,logicalH,"RAW",mirrored);
+                }
                 batch.rawCopyUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
                     (capturedAt-start)+(std::chrono::steady_clock::now()-appendAt)).count());
                 return result; // exactly one CPU reference draw, even on capture failure
@@ -382,20 +405,28 @@ public:
     static HRESULT NckDraw(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,
                           const BYTE* palette,const NckDrawParams& params,const std::string& name,unsigned logicalW) {
         const bool mirror=(params.flags&NckMirror)!=0;
-        if(t5c::sprite_reference::Enabled() && t5c::sprite_reference::Door(name,logicalW,params.spriteHeight)) {
+        const bool doorReference=t5c::sprite_reference::Enabled() && t5c::sprite_reference::Door(name,logicalW,params.spriteHeight);
+        const bool armorReference=t5c::armor_reference::Enabled() && t5c::armor_reference::Index(name.c_str())>=0;
+        if(doorReference || armorReference) {
             const LONG height=static_cast<LONG>(params.spriteHeight);
             const LONG top=params.clipTop>params.anchorY?params.clipTop:params.anchorY;
             const LONG bottom=params.clipBottom<params.anchorY+height?params.clipBottom:params.anchorY+height;
             const LONG span=params.clipEnd-params.clipStart;
             const RECT dest={mirror?params.anchorX-span:params.anchorX,top,mirror?params.anchorX:params.anchorX+span,bottom};
             const RECT src={params.clipStart,top-params.anchorY,params.clipEnd,bottom-params.anchorY};
-            ReferencePlacement(target,dest,src,mirror,params.flags);
+            if(doorReference) ReferencePlacement(target,dest,src,mirror,params.flags);
+            if(armorReference) ArmorPlacement(target,name,logicalW,params.spriteHeight,dest,src,mirror,"NCK",
+                (params.flags&~NckMirror)==0 && !t5c::armor_reference::Draw().wrap);
         }
         const long long originX=mirror?static_cast<long long>(params.anchorX)+params.clipStart-logicalW:
             static_cast<long long>(params.anchorX)-params.clipStart;
         auto asset=[&](t5c::render::ResidentSpriteBatch& b,const NckGpuSprite& m) {
-            if (!(params.flags&~NckMirror)) b.SetLastAsset(name,logicalW,params.spriteHeight,
-                static_cast<long long>(m.x)-originX,static_cast<long long>(m.y)-params.anchorY,mirror);
+            if (!(params.flags&~NckMirror)) {
+                b.SetLastAsset(name,logicalW,params.spriteHeight,
+                    static_cast<long long>(m.x)-originX,static_cast<long long>(m.y)-params.anchorY,mirror);
+                if(t5c::armor_reference::Enabled() && b.drawAssets[b.draws.size()-1].name==name)
+                    t5c::armor_reference::Captured(name,logicalW,params.spriteHeight,"NCK",mirror);
+            }
         };
         auto* current=Active();
         auto layer=t5c::render::ShadowLayerView{};

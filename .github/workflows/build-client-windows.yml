@@ -100,6 +100,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --locked --release --target i686-pc-windows-msvc --manifest-path 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/pcx/Cargo.toml'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test armor sign collection and partial-session archive
+        shell: powershell
+        run: |
+          $client = 'CLIENT168_RC14h_OK/1.68RC14h/Client'
+          & (Join-Path $client 'tests/armor_reference_collect_test.ps1') -Collector (Join-Path $client 'T5C-Releve-Armurerie.ps1')
+          if (!$?) { exit 1 }
       - name: Test ordered world sprite capture through actual Rust C ABI
         shell: cmd
         run: |
@@ -468,7 +474,7 @@ jobs:
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing Rust sprite resource symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms Rust DDA sprite resource decoder integration.'
-          foreach ($symbol in @('t5c_asset_candidate','t5c_png_fit_rgb16','t5c_cursor_rgba','t5c_world_sprite_acquire','t5c_world_sprite_release','t5c_terrain_asset_observed')) {
+          foreach ($symbol in @('t5c_asset_candidate','t5c_png_fit_rgb16','t5c_cursor_rgba','t5c_world_sprite_acquire','t5c_world_sprite_release','t5c_terrain_asset_observed','t5c_armor_reference_source','t5c_armor_reference_runtime')) {
             if ($map -notmatch [regex]::Escape($symbol)) { throw "Missing native asset pack symbol: $symbol" }
           }
           Write-Host 'T4C.exe linker map confirms native resource pack and PNG integration.'
@@ -592,6 +598,8 @@ jobs:
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-diagnostic-monde.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-GPU-monde.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-debug.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/T5C-Releve-Armurerie.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/T5C-Releve-Armurerie.ps1' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-audio-T5C.py' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-musiques-T5C.cmd' package/

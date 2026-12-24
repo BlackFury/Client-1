@@ -1149,3 +1149,61 @@ relevé, rename old TSV files, restart and explore the desired area.
 The terrain list is submitted-draw evidence, not proof of final visible
 pixels. Compare bench, ground, wall and vegetation names against the
 in-game location and the existing world TSV before producing new art.
+
+### Armory sign: seventeen frame reference collection
+
+Run `T5C-Releve-Armurerie.cmd` from the installed Windows client directory
+(the companion PS1 must be alongside it). The launcher activates
+`T5C_REFERENCE_ARMORSHOPSIGN=1` and disables HD replacement for this
+child process only, leaving pack activation and existing inventories intact.
+The independent RockDoor1 diagnostic is off for that session. New files go
+into `T5C-reference-armurerie/session-<unique-id>/`, not the original
+RockDoor1 folder. Keep all client binaries from the same package.
+
+Connect, walk to the armory, keep the target sign fully on-screen at
+zoom 0, and stand still with a fixed camera until you see it move.
+The historical code divides Faces by 2 * GetFPSFRAMING(), draws with
+a horizontal -10 adjustment and optionally mirrors the sprite. It
+can stay on frame a after reaching its animation limit, with a random
+restart. The collector does not change the rate, random state, positions
+or the number of frames. A short session may not observe all frames.
+Use the normal in-game screenshot at zoom 0; then exit normally. The
+launcher includes the newest in-game BMP created during that session
+if available, and writes `T5C-ArmorShopSign-reference.zip` inside the
+session directory with a 17-row `manifest.tsv`, `bilan.txt`, original
+decoded source files and distinct logs. If a Windows capture is used
+instead, attach it separately.
+
+The source export filters the requested ID, exact index-resolved
+archive ID and logical canvas (60 by the per-frame 47–53 px height).
+A mismatch is never exported as the expected ID. Source is straight
+RGBA8 sRGB, at original orientation and logical size; NCK shadow runs
+have separate coverage. RAW/ZIP baked shadows cannot be identified.
+Each primary source and actual RAW RGB565 color-key mask is saved at
+most once per session; palette changes are reported without overwriting
+the primary. The runtime palette pointer hash is not proof of the
+actual RAW palette (see the source palette field). Original archive
+data and missing frames are not reconstructed.
+
+`resolution.tsv`, `source.tsv` and `runtime.tsv` distinguish exact
+lookup, actual decodes and runtime formats/coverage. `submissions.tsv`
+records bounded distinct renderer submissions; `placements.tsv` records
+nonempty clipped geometry, camera, original submitted anchor, mirror,
+pass and HD path prerequisites. NCK mirror crop is in draw order.
+`capture.tsv` only marks a successful retained sprite/asset record,
+not actual on-screen HD replacement, which is deliberately off.
+The compact `animation.tsv` tracks one sign per continuous fixed-camera
+segment, writes transitions and two-second hold samples, and starts a
+new segment after camera changes or an observation gap. Durations are
+observed elapsed milliseconds, not a reconstruction of missed frames.
+Placement samples are limited to 512 and timing events to 2048 per
+session/thread. If the motion cannot be observed, the source files remain
+usable and the missing observations are indicated in the manifest.
+
+If collection is interrupted before the ZIP is created, run from
+PowerShell:
+```powershell
+.\T5C-Releve-Armurerie.ps1 -CollectOnly -SessionId "<session-id>"
+```
+Use the suffix after `session-` in the folder name. No previous archive
+is overwritten. No diagnostic is enabled in a normal launch.
