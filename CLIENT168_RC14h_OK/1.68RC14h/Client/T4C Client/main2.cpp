@@ -29,6 +29,7 @@
 #include "SdlWindowBridge.h"
 #include "ShutdownLifecycle.h"
 #include "RenderBackend.h"
+#include "DynamicViewGate.h"
 #include "IDirectXFont.h"
 #include "IDirectXImage.h"
 #include "LocalString.h"
@@ -2734,10 +2735,10 @@ void InitializeTFCData(void)
      // Set World Information.
      World.SetTileDimension   (32,   16  );
      World.SetViewDimension   (g_Global.GetNbrTileX(),   g_Global.GetNbrTileY());
-     Grid.SetBitmap           (g_Global.GetNbrTileX()+1, g_Global.GetNbrTileY()+1  );
-     GridID.SetBitmap         (g_Global.GetNbrTileX()+1, g_Global.GetNbrTileY()+1  );
-     GridPriority.SetBitmap	 (g_Global.GetNbrTileX()+1, g_Global.GetNbrTileY()+1  );
-     GridBlocking.SetBitmap   (g_Global.GetNbrTileX()+1, g_Global.GetNbrTileY()+1  );
+     Grid.SetBitmap           (g_Global.GetNbrTileX()+1, g_Global.GetNbrTileY()+1, t5c::render::NativeGridCapacity);
+     GridID.SetBitmap         (g_Global.GetNbrTileX()+1, g_Global.GetNbrTileY()+1, t5c::render::NativeGridCapacity);
+     GridPriority.SetBitmap	 (g_Global.GetNbrTileX()+1, g_Global.GetNbrTileY()+1, t5c::render::NativeGridCapacity);
+     GridBlocking.SetBitmap   (g_Global.GetNbrTileX()+1, g_Global.GetNbrTileY()+1, t5c::render::NativeGridCapacity);
      World.SetVirtualDimension(256,  256);
      World.SetWorldDimension  (3072, 3072);
      World.SetNumberofWorld   (4);	//Was set to 4 // steph 4 au lieu de 8

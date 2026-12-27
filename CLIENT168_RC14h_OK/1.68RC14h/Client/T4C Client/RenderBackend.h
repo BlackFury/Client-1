@@ -164,6 +164,41 @@ inline FrameSize NativeViewFrameSize(FrameSize requested, int availableWidth, in
     return native;
 }
 
+// Live logical frame budget. The legacy HUD needs at least 1280x720;
+// smaller windows continue to scale that minimum. Stay below the validated
+// resident GPU/terrain limits, and quantize to full isometric tiles.
+constexpr int NativeViewMaxW = 1920;
+constexpr int NativeViewMaxH = 1200;
+constexpr int NativeGridCapacity = (NativeViewMaxW/32+1)*(NativeViewMaxH/16+1);
+inline FrameSize DynamicViewFrameSize(int width,int height) {
+    if (width <= 0 || height <= 0) return {0,0};
+    const int maxW=width<NativeViewMaxW?width:NativeViewMaxW;
+    const int maxH=height<NativeViewMaxH?height:NativeViewMaxH;
+    const auto fit=FitOutputViewport(width,height,maxW,maxH);
+    const int w=fit.width/32*32, h=fit.height/16*16;
+    return {w<1280?1280:w,h<720?720:h};
+}
+inline bool SameFrameSize(FrameSize a,FrameSize b) {
+    return a.width==b.width && a.height==b.height;
+}
+// Observe the *quantized* client size and commit only after the user stops
+// changing it. The unsigned clock delta also tolerates tick-count wrap.
+class DynamicViewDebounce {
+    FrameSize pending_={0,0};
+    std::uint32_t changed_=0;
+public:
+    bool Ready(FrameSize candidate,FrameSize current,std::uint32_t now) {
+        if (!candidate.width || !candidate.height || SameFrameSize(candidate,current)) {
+            pending_={0,0}; return false;
+        }
+        if (!SameFrameSize(candidate,pending_)) {
+            pending_=candidate; changed_=now; return false;
+        }
+        return now-changed_>=220;
+    }
+    void Reset() { pending_={0,0}; }
+};
+
 // The cached map consists of four 128x128 blocks; the loader rounds its
 // origin to a block boundary. The outer look-ahead padding may extend
 // beyond it, particularly with a large viewport. Never index a foreign row.

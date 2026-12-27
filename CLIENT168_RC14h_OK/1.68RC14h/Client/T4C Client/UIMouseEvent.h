@@ -18,6 +18,7 @@ public:
     void QueueDrag( MousePos mousePos );
 
     bool ResolveQueuedEvent( void );
+    bool HasPendingEvents();
 
     static UIMouseEvent *GetInstance();
 

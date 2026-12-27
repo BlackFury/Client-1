@@ -24,6 +24,7 @@ public:
     virtual bool LeftMouseUp( MousePos mousePos );
     virtual bool DragCycle( MousePos mousePos );
     virtual void SetPos( FramePos framePos );
+    void TranslateTree(int dx,int dy) override;
 
     void AddText( std::string str, DWORD textColor, bool allowNewLine );
     void ClearList();

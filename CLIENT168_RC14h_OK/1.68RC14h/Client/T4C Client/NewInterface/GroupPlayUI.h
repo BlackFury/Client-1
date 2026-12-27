@@ -24,6 +24,7 @@ public:
 
     static unsigned int Display( void *nil );    
     static GroupPlayUI *GetInstance();
+    void RelayoutViewport(int dx,int dy);
 
     void Join( DWORD sourceID, std::string sourceName );
 

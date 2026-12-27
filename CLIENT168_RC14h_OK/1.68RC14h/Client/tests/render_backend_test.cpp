@@ -228,7 +228,31 @@ int main(int argc, char** argv) {
     assert(VirtualMapTile(nullptr,3,2,0,0,20)==20);
     assert(VirtualMapReloadMargin(256,41,36)==58);
     assert(VirtualMapReloadMargin(256,68,36)==63);
-    std::puts("Modern launch, native view, virtual map bounds and borderless resolution contracts passed.");
+    // Dynamic resizing preserves full tiles, caps GPU geometry, and keeps
+    // a usable HUD on small windows. Different dimensions change logical
+    // geometry rather than just the output viewport.
+    auto live=DynamicViewFrameSize(1600,900);
+    assert(live.width==1600 && live.height==896);
+    live=DynamicViewFrameSize(2560,1440);
+    assert(live.width==1920 && live.height==1072);
+    live=DynamicViewFrameSize(1280,800);
+    assert(live.width==1280 && live.height==800);
+    live=DynamicViewFrameSize(640,400);
+    assert(live.width==1280 && live.height==720);
+    assert(DynamicViewFrameSize(0,0).width==0);
+    assert(NativeGridCapacity==61*76);
+    DynamicViewDebounce resize;
+    const FrameSize oldView={1280,800}, nextView={1600,896}, finalView={1920,1072};
+    assert(!resize.Ready(nextView,oldView,1000));
+    assert(!resize.Ready(nextView,oldView,1219));
+    assert(resize.Ready(nextView,oldView,1220));
+    assert(!resize.Ready(finalView,oldView,1221));
+    assert(!resize.Ready(finalView,oldView,1440));
+    assert(resize.Ready(finalView,oldView,1441));
+    assert(!resize.Ready(finalView,finalView,1442));
+    assert(!resize.Ready(nextView,finalView,0xfffffff0u));
+    assert(resize.Ready(nextView,finalView,0xd0u));
+    std::puts("Modern launch, dynamic native view, virtual map bounds and borderless resolution contracts passed.");
     int trials = 0;
     assert(LoadBackgroundVariant(720, [&](int h) { ++trials; return h == 800; }) == 800);
     assert(trials == 2);

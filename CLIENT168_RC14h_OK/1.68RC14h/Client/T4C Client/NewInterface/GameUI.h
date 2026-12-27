@@ -131,6 +131,9 @@ public:
 
     // Accessors.
     virtual void SetPos( FramePos framePos );
+    // All historical UI positions are absolute pixels. Translate the control
+    // and its children together; overrides handle private scroll rectangles.
+    virtual void TranslateTree(int dx,int dy);
     virtual CV2Sprite *GetVSF( void ){
         return &vsfSprite;
     }

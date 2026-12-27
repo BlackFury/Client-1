@@ -56,6 +56,7 @@ public:
 
 
     static ChatterUI *GetInstance();
+    void RelayoutViewport(int dx,int dy);
     static unsigned int Display( void *null );
 
     std::string GetSelectedChannel(){

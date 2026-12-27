@@ -8,6 +8,8 @@
 #include "TileSet.h"
 #include "WorldCapture.h"
 #include "RenderBackend.h"
+#include "Bitmap.h"
+#include <utility>
 
 #include "IDirectXImage.h"
 
@@ -4879,9 +4881,6 @@ void TileSet::Unlock(int i) {
 
 void TileSet::SetPosition(int NewX, int NewY, int NewWorld, BOOL F,BOOL ForceName) {
 // Set the new x,y position.
-	int i, j;
-	int xScreen, yScreen;
-	RECT Clip;
 
    SepX = SepX2  = 0;
    SepY = SepY2  = 0;
@@ -4899,8 +4898,13 @@ void TileSet::SetPosition(int NewX, int NewY, int NewWorld, BOOL F,BOOL ForceNam
       g_Global.ForceDisplayZone(NewX,NewY);
    }
 
-	LoadVirtualMap(NewX - xPos, NewY - yPos, NewWorld); 
+	LoadVirtualMap(NewX - xPos, NewY - yPos, NewWorld);
+    RebuildCurrentTerrain(F);
+}
 
+void TileSet::RebuildCurrentTerrain(BOOL F) {
+    int i,j,xScreen,yScreen;
+    RECT Clip;
 	// Initialise 
 	for (i = 0; i < ViewWidth+Square+Square; i++) {
 		for (j = 0; j < ViewHeight+Square+Square; j++) {
@@ -5052,7 +5056,10 @@ void TileSet::CreateView(void) {
 		delete VirtualView;
 
 //		CompiledView = new unsigned short [(ViewWidth+Square+Square) * (ViewHeight+Square+Square)];
-      CompiledView.Alloc((ViewWidth+Square+Square) * (ViewHeight+Square+Square));
+      const int reserveW=t5c::render::NativeViewMaxW/32+1+Square*2;
+      const int reserveH=t5c::render::NativeViewMaxH/16+1+Square*2;
+      const int current=(ViewWidth+Square+Square)*(ViewHeight+Square+Square);
+      CompiledView.Alloc(current>reserveW*reserveH?current:reserveW*reserveH);
 		VirtualView  = new unsigned short [VirtualWidth  * VirtualHeight];
 	
 		DDSURFACEDESC LandType;
@@ -12610,11 +12617,62 @@ void TileSet::CompileView(int Direction) {
 
 bool TileSet::Block(signed char x, signed char y) {
 // Chk if something block the way
-	if (CompiledView[Square+11+x+(Square+16+y)*(ViewWidth+Square+Square)] > SPECIAL_S && CompiledView[Square+11+x+(Square+16+y)*(ViewWidth+Square+Square)] <= SPECIAL_E) 
+	if (CompiledView[Square+(ViewWidth>>1)+1+x+(Square+(ViewHeight>>1)+1+y)*(ViewWidth+Square+Square)] > SPECIAL_S && CompiledView[Square+(ViewWidth>>1)+1+x+(Square+(ViewHeight>>1)+1+y)*(ViewWidth+Square+Square)] <= SPECIAL_E) 
    {
 		return true;
 	} 
 	return false;
+}
+
+// Render-thread only, while world, objects, UI and input are quiescent.
+bool TileSet::ResizeNativeView(int width,int height) {
+    using namespace t5c::render;
+    if (width<1280 || height<720 || width>NativeViewMaxW || height>NativeViewMaxH ||
+        width%32 || height%16 || Done || Done2 || !VirtualView || !Objects.GetMainObject())
+        return false;
+    const int tx=width/32, ty=height/16;
+    extern Bitmap Grid,GridID,GridPriority,GridBlocking;
+    if (!Grid.CanResize(tx+1,ty+1) || !GridID.CanResize(tx+1,ty+1) ||
+        !GridPriority.CanResize(tx+1,ty+1) || !GridBlocking.CanResize(tx+1,ty+1))
+        return false;
+    // Allocate all four RGB565 surfaces before publishing any dimensions.
+    struct Staged {
+        LPDIRECTDRAWSURFACE frame=nullptr,terrain=nullptr,smooth=nullptr,light=nullptr;
+        ~Staged() {
+            if(frame) frame->Release(); if(terrain) terrain->Release();
+            if(smooth) smooth->Release(); if(light) light->Release();
+        }
+    } stage;
+    auto create=[&](int w,int h,LPDIRECTDRAWSURFACE& target) {
+        DDSURFACEDESC d={};
+        d.dwSize=sizeof(d);
+        d.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT;
+        d.ddsCaps.dwCaps=DDSCAPS_OFFSCREENPLAIN|DDSCAPS_SYSTEMMEMORY;
+        d.dwWidth=w; d.dwHeight=h;
+        return SUCCEEDED(lpDXDirectDraw->CreateGameSurface(&d,&target,NULL));
+    };
+    if (!create(width,height,stage.frame) || !create((tx+3)*32,(ty+3)*16,stage.terrain) ||
+        !create((tx+3)*32,(ty+3)*16,stage.smooth) || !create(width,height,stage.light))
+        return false;
+    if (!lpDXDirectDraw->InstallNativeFrame(stage.frame)) return false;
+    stage.frame=nullptr; // ownership transferred to frame facade
+    std::swap(lpFractalSurface,stage.terrain);
+    std::swap(lpSmoothSurface2,stage.smooth);
+    std::swap(lpPreLightSurface,stage.light);
+    g_Global.SetDisplaySize(width,height);
+    SetViewDimension(tx,ty);
+    Grid.ResizeReserved(tx+1,ty+1);
+    GridID.ResizeReserved(tx+1,ty+1);
+    GridPriority.ResizeReserved(tx+1,ty+1);
+    GridBlocking.ResizeReserved(tx+1,ty+1);
+    // Keep the loaded virtual map and current player tile. Rebuild only the
+    // terrain cache, camera rectangles and picking grids, not game resources.
+    SepX=SepY=SepX2=SepY2=OldSepX=OldSepY=Middle=0;
+    MovX=MovY=MovX2=MovY2=Done=Done2=0;
+    RebuildCurrentTerrain(FALSE);
+    SmoothSource2=SmoothSource;
+    Objects.SetTotalGrid();
+    return true;
 }
 
 void TileSet::Resize(int x, int y) {

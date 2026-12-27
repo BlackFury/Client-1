@@ -2548,6 +2548,43 @@ void ChatterUI::Minimize(bool newMinimizedState)
     }
 }
 
+// Retain chat content, input text, macro assignments and scroll state.
+void ChatterUI::RelayoutViewport(int dx,int dy) {
+    const int oldRight=m_chatRight;
+    m_chatRight=HudMath::ChatRight(g_Global.GetScreenW(),
+        HudMath::ChatWidth(minimizedGraph.GetVSF()->GetWidth()));
+    const int dr=m_chatRight-oldRight;
+    GameUI* bottom[]={&macroBtn0,&macroBtn1,&macroBtn2,&macroBtn3,&macroBtn4,&macroBtn5,
+        &textBackscroll,&ingameToggleButton,&channelToggleButton,&pageNameGraphPatch,
+        &textInput,&pageNameEdit,&pageToggleButton,&MinHButton,&charSheetButton,
+        &invButton,&spellsButton,&groupPlayButton,&chatterButton,&macroButton,&optionsButton};
+    // Center the full channel-management panel, but not its HUD children.
+    for(auto* child:*GetChildList()) {
+        bool anchored=false;
+        for(auto* b:bottom) if(child==b) {anchored=true;break;}
+        if(!anchored && child) child->TranslateTree(dx/2,dy/2);
+    }
+    GameUI* rightAnchored[]={&macroBtn0,&macroBtn1,&macroBtn2,&macroBtn3,&macroBtn4,&macroBtn5,
+        &MinHButton,&charSheetButton,&invButton,&spellsButton,&groupPlayButton,
+        &chatterButton,&macroButton,&optionsButton,&minimizedGraph,&minimizedGraphHR,
+        &minimizedGraphHL,&minimizedGraphHHHB,&minimizedGraphHHHT};
+    for(auto* child:rightAnchored) child->TranslateTree(dr,dy);
+    GameUI* leftAnchored[]={&ingameToggleButton,&channelToggleButton,&pageNameGraphPatch,
+        &pageNameEdit,&pageToggleButton,&sideFill,&sideFillH,&sideFillHHH};
+    for(auto* child:leftAnchored) child->TranslateTree(0,dy);
+    // The edit's left edge depends on the currently selected chat channel.
+    FramePos p=textInput.GetPos();
+    p.y+=dy; p.maxy+=dy; p.maxx+=dr;
+    textInput.SetPos(p);
+    const DWORD scroll=textBackscroll.GetScrollPos();
+    SetMinimizedHight(m_bMinH);
+    textBackscroll.SetScrollPos(scroll);
+    if(!IsMinimized()) {
+        int y=(g_Global.GetScreenH()-150-368)/2; if(y<0)y=0;
+        SetPos(FramePos(0,y,g_Global.GetScreenW(),g_Global.GetScreenH()));
+    }
+}
+
 void ChatterUI::SetMinimizedHight(bool bMax)
 {
     // Text input always has a cursor.

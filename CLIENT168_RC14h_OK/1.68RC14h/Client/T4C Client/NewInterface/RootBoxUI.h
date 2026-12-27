@@ -62,6 +62,7 @@ public:
 	void SetSideMenuState( void );
 
     MousePos GetRootScreenOffset();
+    void RelayoutViewport(int oldW,int oldH);
 
 private:
     BoxUI::GetHitChild;

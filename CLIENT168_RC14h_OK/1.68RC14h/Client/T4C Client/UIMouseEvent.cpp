@@ -179,6 +179,11 @@ UIMouseEvent *UIMouseEvent::GetInstance( void )
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
+bool UIMouseEvent::HasPendingEvents() {
+    CAutoLock lock(&cLock);
+    return !mouseEvents.empty();
+}
+
 bool UIMouseEvent::ResolveQueuedEvent( void )
 //////////////////////////////////////////////////////////////////////////////////////////
 // Resolves the next queued mouse event.

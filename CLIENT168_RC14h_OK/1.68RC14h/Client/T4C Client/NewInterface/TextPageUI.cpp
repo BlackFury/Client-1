@@ -233,6 +233,13 @@ void TextPageUI::SetPos
     GameUI::SetPos( framePos );
 }
 
+void TextPageUI::TranslateTree(int dx,int dy) {
+    GameUI::TranslateTree(dx,dy);
+    TranslateScrollRegions(dx,dy);
+    textFrame.x+=dx; textFrame.maxx+=dx;
+    textFrame.y+=dy; textFrame.maxy+=dy;
+}
+
 //////////////////////////////////////////////////////////////////////////////////////////
 void TextPageUI::SetTextArea
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -243,7 +250,7 @@ void TextPageUI::SetTextArea
 )
 //////////////////////////////////////////////////////////////////////////////////////////
 {
-    //int prevSize = maxLines;//BLBLBL 29 mars 2009 suppression des choses inutilisées
+    //int prevSize = maxLines;//BLBLBL 29 mars 2009 suppression des choses inutilisÃ©es
     
     textFrame = itextFrame;
     

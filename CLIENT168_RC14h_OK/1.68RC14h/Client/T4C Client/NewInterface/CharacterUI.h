@@ -19,6 +19,7 @@ public:
     int  TxtOff(Font *pFont, HDC hdc, char *pStr,int dwBoxZise);
 
     static CharacterUI *GetInstance();
+    void RelayoutStatus(int dx);
     static unsigned int Display( void *null );
 
     void UpdateCharacterSheet( void );

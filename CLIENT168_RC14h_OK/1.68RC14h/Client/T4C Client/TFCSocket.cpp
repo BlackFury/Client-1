@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "RenderBackend.h"
+#include "DynamicViewGate.h"
+#include "UIMouseEvent.h"
 #include "WorldLoadingVisibility.h"
 #include "StaticSpriteOverlay.h"
 #include "FrameRefreshClock.h"
@@ -367,6 +369,11 @@ UINT WINAPI DrawThread(LPVOID pParam)
    MouseDevice Mouse2;
    DWORD tLastFrame = 0;
    t5c::render::FrameRefreshClock refreshClock;
+   t5c::render::DynamicViewDebounce nativeResize;
+   bool nativeResizeFailed=false;
+   const bool dynamicView=t5c::render::DynamicViewEnabled();
+   if(dynamicView) t5c::render::TraceRenderLaunch("native-resize",
+       "live logical viewport enabled; min=1280x720 max=1920x1200; commits after 220ms; no device restart");
    const bool highRefresh = !t5c::render::EnvEquals("T5C_HIGH_REFRESH", "0");
    t5c::render::TraceRenderLaunch("frame-clock", highRefresh ?
        "independent GPU refresh enabled; legacy movement/animation cadence unchanged" :
@@ -414,6 +421,73 @@ UINT WINAPI DrawThread(LPVOID pParam)
    while (!g_boQuitApp) 
    {
       g_App.LockDrawThread();
+
+      // Commit only between two complete world frames, after the window size
+      // stabilizes. Do not interrupt a tile movement, loading, drag or click.
+      if (dynamicView && !nativeResizeFailed && tLastFrame && !NoDRAW && !WantPreGame &&
+          g_Var.inGame && !g_Var.minimizeState && !QuitFirstLoop &&
+          !Custom.TakeScreenShot) {
+          RECT client={};
+          if (!IsIconic(siGethWnd()) && GetClientRect(siGethWnd(),&client)) {
+              const auto target=t5c::render::DynamicViewFrameSize(client.right-client.left,client.bottom-client.top);
+              const t5c::render::FrameSize current={g_Global.GetDisplayW(),g_Global.GetDisplayH()};
+              if (nativeResize.Ready(target,current,timeGetTime()) && !NeedRedraw && !DrawLastMoving &&
+                  !World.Done && !World.Done2 && !(GetAsyncKeyState(VK_LBUTTON)&0x8000) &&
+                  !(GetAsyncKeyState(VK_RBUTTON)&0x8000) && !(GetAsyncKeyState(VK_MBUTTON)&0x8000)) {
+                  // Try, never wait for the maintenance/mouse worker to finish.
+                  std::unique_lock<std::mutex> input(t5c::render::DynamicViewGate(),std::try_to_lock);
+                  if(input.owns_lock() && !UIMouseEvent::GetInstance()->HasPendingEvents()) {
+                      auto* root=RootBoxUI::GetInstance();
+                      CAutoLock ui(root->GetLock());
+                      if (!GameUI::GetDragItem() && !GameUI::IsLeftMouseDown()) {
+                          World.Lock(119);
+                          Objects.Lock(1010);
+                          if (!NoDRAW && !WantPreGame && !NeedRedraw && !World.Done && !World.Done2) {
+                              const bool resized=World.ResizeNativeView(target.width,target.height);
+                              if (resized) {
+                                  root->RelayoutViewport(current.width,current.height);
+                                  t5c::render::ClearResidentFrame();
+                                  // Rebase cursor from physical coordinates, without moving
+                                  // the user pointer or replaying an old click after resize.
+                                  POINT point={}; int mx=0,my=0;
+                                  if(GetCursorPos(&point) && ScreenToClient(siGethWnd(),&point)) {
+                                      const auto viewport=t5c::render::FitOutputViewport(target.width,target.height,
+                                          client.right-client.left,client.bottom-client.top);
+                                      if(t5c::render::MapOutputPoint(viewport,target.width,target.height,
+                                          point.x,point.y,mx,my)) {
+                                          MouseDevice::xPos=mx; MouseDevice::yPos=my;
+                                      }
+                                  }
+                                  if(MouseDevice::xPos>=target.width) MouseDevice::xPos=target.width-1;
+                                  if(MouseDevice::yPos>=target.height) MouseDevice::yPos=target.height-1;
+                                  for(int i=0;i<4;i++) {
+                                      MouseDevice::ButtonsState[i]=DM_NONE;
+                                      MouseDevice::Buttons[i]=DM_UP;
+                                      MouseDevice::ButtonDown[i]=0; MouseDevice::Click[i]=0;
+                                  }
+                                  char msg[152]={};
+                                  sprintf_s(msg,sizeof(msg),"committed %dx%d -> %dx%d; terrain, lighting, picking and HUD updated",
+                                      current.width,current.height,target.width,target.height);
+                                  t5c::render::TraceRenderLaunch("native-resize",msg);
+                                  // Force a full scene upload; never reuse an old-size
+                                  // retained GPU frame after the surface swap.
+                                  tLastFrame=timeGetTime()-g_Var.tWaitFPSTime-1;
+                                  Draw=true;
+                              } else {
+                                  nativeResizeFailed=true;
+                                  t5c::render::TraceRenderLaunch("native-resize","allocation refused; retaining existing logical frame for this session");
+                              }
+                              nativeResize.Reset();
+                          }
+                          Objects.Unlock(1010);
+                          World.Unlock(119);
+                      }
+                  }
+              }
+          }
+      } else {
+          nativeResize.Reset();
+      }
 
       
       //if ((timeGetTime() - tLastFrame) > (g_Var.tWaitFPSTime)) 
@@ -1036,6 +1110,10 @@ void TFCSocket::MainThread(void) {
         
         
         Sleep(20);
+        // Keep legacy keyboard movement and UI operations out of the brief
+        // dynamic-view commit. The draw worker only takes this gate by try_lock.
+        std::unique_lock<std::mutex> viewInput(t5c::render::DynamicViewGate(),std::defer_lock);
+        if(t5c::render::DynamicViewEnabled()) viewInput.lock();
         // While Main Thread
         if (!COMM.isAlive()) {
             LOG << "Ask Close 14\r\n";
@@ -1350,7 +1428,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(139);
-						if (!GridBlocking(9, 16)) {
+						if (!GridBlocking(Objects.ViewWidth-1-1, Objects.ViewHeight-1+1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1376,7 +1454,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(140);
-						if (!GridBlocking(11, 16)) {
+						if (!GridBlocking(Objects.ViewWidth-1+1, Objects.ViewHeight-1+1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1401,7 +1479,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(141);
-						if (!GridBlocking(9, 14)) {
+						if (!GridBlocking(Objects.ViewWidth-1-1, Objects.ViewHeight-1-1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1428,7 +1506,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(142);
-						if (!GridBlocking(11, 14)) {
+						if (!GridBlocking(Objects.ViewWidth-1+1, Objects.ViewHeight-1-1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1455,7 +1533,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(143);
-						if (!GridBlocking(10, 16)) {
+						if (!GridBlocking(Objects.ViewWidth-1, Objects.ViewHeight-1+1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1481,7 +1559,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(144);
-						if (!GridBlocking(10, 14)) {
+						if (!GridBlocking(Objects.ViewWidth-1, Objects.ViewHeight-1-1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1507,7 +1585,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(145);
-						if (!GridBlocking(9, 15)) {
+						if (!GridBlocking(Objects.ViewWidth-1-1, Objects.ViewHeight-1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1533,7 +1611,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(146);
-						if (!GridBlocking(11, 15)) {
+						if (!GridBlocking(Objects.ViewWidth-1+1, Objects.ViewHeight-1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1559,7 +1637,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(147);
-						if (!GridBlocking(9, 14)) {
+						if (!GridBlocking(Objects.ViewWidth-1-1, Objects.ViewHeight-1-1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1584,7 +1662,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(148);
-						if (!GridBlocking(9, 16)) {
+						if (!GridBlocking(Objects.ViewWidth-1-1, Objects.ViewHeight-1+1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1609,7 +1687,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(149);
-						if (!GridBlocking(11, 14)) {
+						if (!GridBlocking(Objects.ViewWidth-1+1, Objects.ViewHeight-1-1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1634,7 +1712,7 @@ void TFCSocket::MainThread(void) {
 						Get = false;
 						//Move = true;
 						Objects.Lock(150);
-						if (!GridBlocking(11, 16)) {
+						if (!GridBlocking(Objects.ViewWidth-1+1, Objects.ViewHeight-1+1)) {
 							if (Move) {
 								Try = timeGetTime();
 								Move = false;
@@ -1677,7 +1755,8 @@ void EntergamePart1(LPVOID pParam)
 UINT WINAPI MouseActionThread(LPVOID pParam){
     while( !g_boQuitApp ){
         if( !WantPreGame ){
-            MouseAction();
+            std::unique_lock<std::mutex> viewInput(t5c::render::DynamicViewGate(),std::defer_lock);
+            if(!t5c::render::DynamicViewEnabled() || viewInput.try_lock()) MouseAction();
         }
         Sleep( 25 ); // steph 25 au lieu de 50
     }

@@ -343,6 +343,14 @@ void GameUI::SetPos
     framePos = newFramePos;
 }
 
+void GameUI::TranslateTree(int dx,int dy) {
+    if (!dx && !dy) return;
+    FramePos p=GetPos();
+    p.x+=dx; p.maxx+=dx; p.y+=dy; p.maxy+=dy;
+    SetPos(p);
+    for (auto* child : childList) if (child) child->TranslateTree(dx,dy);
+}
+
 // General functionnalities function.
 //////////////////////////////////////////////////////////////////////////////////////////
 void GameUI::Minimize
@@ -354,7 +362,7 @@ void GameUI::Minimize
 )
 //////////////////////////////////////////////////////////////////////////////////////////
 {
-    if( newMinimizedState == false ){ // steph false au lieu de true (true semble empêcher l'affichage du premier menu si la ligne ChatterUI est activée)
+    if( newMinimizedState == false ){ // steph false au lieu de true (true semble empÃªcher l'affichage du premier menu si la ligne ChatterUI est activÃ©e)
         ChatterUI::GetInstance()->Hide();
         SideMenu::GetInstance()->Hide();
     }

@@ -37,6 +37,13 @@ public:
         }
     }
 
+    void TranslateScrollRegions(int dx,int dy) {
+        FramePos* regions[]={&scrollUpRegion,&scrollDownRegion,&freeScrollRegion};
+        for(auto* r:regions) {
+            r->x+=dx; r->maxx+=dx; r->y+=dy; r->maxy+=dy;
+        }
+    }
+
     void ScrollDown( unsigned long lines ){
         // Scroll down.
         

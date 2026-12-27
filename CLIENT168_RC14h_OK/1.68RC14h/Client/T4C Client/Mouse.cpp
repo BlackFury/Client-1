@@ -21,6 +21,7 @@
 #include "UIMouseEvent.h"
 #include "SdlMouseInput.h"
 #include "RenderBackend.h"
+#include "DynamicViewGate.h"
 #include <atomic>
 #include "RenderLaunch.h"
 #include "StaticSpriteOverlay.h"
@@ -199,6 +200,9 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
         	
       ThreadCTimeStamp = timeGetTime();
 	  if (g_boQuitApp) break;
+      // Coordinates and queued events must belong to one logical frame.
+      std::unique_lock<std::mutex> viewInput(t5c::render::DynamicViewGate(),std::defer_lock);
+      if (t5c::render::DynamicViewEnabled() && !viewInput.try_lock()) continue;
       t5c::platform::MouseSnapshot snapshot;
       if (!t5c::platform::MouseInput().Read(snapshot)) continue;
       if (!tracedSdlSample) {

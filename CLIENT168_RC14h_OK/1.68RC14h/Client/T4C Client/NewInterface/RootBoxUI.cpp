@@ -3,6 +3,10 @@
 #include <mmsystem.h>
 
 #include "ChatterUI.h"
+#include "CharacterUI.h"
+#include "GroupPlayUI.h"
+#include "../Global.h"
+extern Global g_Global;
 #include "SideMenu.h"
 #include "MacroUI.h"
 #include "RTMap.h"
@@ -778,6 +782,25 @@ bool RootBoxUI::IsMaximized( void )
         }
     }
     return false;
+}
+
+// Called while the caller owns the root lock and input is paused.
+void RootBoxUI::RelayoutViewport(int oldW,int oldH) {
+    const int dx=g_Global.GetScreenW()-oldW, dy=g_Global.GetScreenH()-oldH;
+    auto* chat=ChatterUI::GetInstance();
+    auto* side=SideMenu::GetInstance();
+    auto* macro=MacroUI::GetInstance();
+    auto* group=GroupPlayUI::GetInstance();
+    auto* character=CharacterUI::GetInstance();
+    for(auto* child:*GetChildList()) {
+        if(!child || child==chat || child==group) continue;
+        if(child==side) child->TranslateTree(0,dy);
+        else child->TranslateTree(dx/2,dy/2);
+    }
+    chat->RelayoutViewport(dx,dy);
+    group->RelayoutViewport(dx,dy);
+    character->RelayoutStatus(dx);
+    if(macro->IsMinimized()) macro->Minimize(true);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////

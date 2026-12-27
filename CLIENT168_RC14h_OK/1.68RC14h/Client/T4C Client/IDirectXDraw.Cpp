@@ -280,6 +280,24 @@ void IDirectXDraw::RestoreDisplayMode(void) {}
 void DXDSetView(void) {}
 void DXDSetView2(void) {}
 
+bool IDirectXDraw::InstallNativeFrame(LPDIRECTDRAWSURFACE surface) {
+    DDSURFACEDESC desc={};
+    desc.dwSize=sizeof(desc);
+    if (!surface || FAILED(surface->GetSurfaceDesc(&desc)) ||
+        !t5c::render::IsGameRgb565(desc.ddpfPixelFormat)) return false;
+    surface->AddRef();
+    auto oldBack=lpBackBuffer, oldFront=lpFrontBuffer;
+    lpBackBuffer=lpFrontBuffer=surface;
+    lpDXPrimarySurface=lpDXComplexSurface=surface;
+    ddsd=desc;
+    // The logical source texture is resized by the next frame upload; no
+    // HWND, SDL input or GPU device is recreated.
+    t5c::platform::WindowHost().SetLogicalFrameSize(desc.dwWidth,desc.dwHeight);
+    if (oldBack) oldBack->Release();
+    if (oldFront) oldFront->Release();
+    return true;
+}
+
 void IDirectXDraw::Release(void) {
     nativeFrames.Unbind(*this);
     wgpuPresentation.Stop();

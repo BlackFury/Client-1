@@ -910,6 +910,19 @@ void GroupPlayUI::DrawMinimized( V2SPRITEFX *vsfFX )
 }
 
 
+void GroupPlayUI::RelayoutViewport(int dx,int dy) {
+    const bool minimized=IsMinimized();
+    TranslateTree(dx/2,dy/2);
+    for(int i=0;i<7;++i) {
+        m_MinimizedInfo[i].grfBack.TranslateTree(dx,0);
+        m_MinimizedInfo[i].grfHP.TranslateTree(dx,0);
+    }
+    if(minimized) {
+        const int right=g_Global.GetScreenW();
+        SetPos(FramePos(right-148,94,right,94));
+    }
+}
+
 //////////////////////////////////////////////////////////////////////////////////////////
 //  Minimizes the group play UI.
 // 
@@ -922,7 +935,7 @@ void GroupPlayUI::Minimize(bool newMinimizedState)
    
    GameUI::Minimize( newMinimizedState );
    
-   //std::vector< std::vector< ListUI::GridItem > > &grid = *memberList.GetGrid();//BLBLBL 29 mars 2009 suppression des choses inutilisées
+   //std::vector< std::vector< ListUI::GridItem > > &grid = *memberList.GetGrid();//BLBLBL 29 mars 2009 suppression des choses inutilisÃ©es
    
    if( newMinimizedState == false )
    {

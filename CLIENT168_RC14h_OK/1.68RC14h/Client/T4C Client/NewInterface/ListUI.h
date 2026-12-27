@@ -22,6 +22,10 @@ public:
     virtual bool LeftMouseUp( MousePos mousePos );
     virtual bool DragCycle( MousePos mousePos );
     virtual void DrawHelp( V2SPRITEFX *vsfFX );
+    void TranslateTree(int dx,int dy) override {
+        GameUI::TranslateTree(dx,dy);
+        TranslateScrollRegions(dx,dy);
+    }
 
     typedef GameUI *GridItem;
 

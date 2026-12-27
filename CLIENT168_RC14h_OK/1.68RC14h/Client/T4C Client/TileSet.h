@@ -22,7 +22,7 @@
 //#define DONE 8
 //#define MOVX 4
 //#define MOVY 2
-//#define FPS  32 */ // steph désactivation
+//#define FPS  32 */ // steph dÃ©sactivation
 
 
 #define SKILLS 0
@@ -46,11 +46,13 @@ class TestArray {
 
       ~TestArray(void) {
          if (Array)
-            delete Array;
+            delete [] Array;
       }
       
       void Alloc(DWORD alloc) {
-         Array = new type [alloc];
+         type* data = new type [alloc];
+         delete [] Array;
+         Array = data;
          MaxAddr = alloc;
       }
       
@@ -342,6 +344,7 @@ class TileSet {
 		void LoadVirtualMap(int, int, int);
 		void ReloadMap(void);
 		void CompileView(int);
+        void RebuildCurrentTerrain(BOOL fade);
    protected :
       void ValidFogMoving();
 
@@ -366,6 +369,7 @@ class TileSet {
 
 
 		void Resize(int x, int y);
+        bool ResizeNativeView(int width,int height);
 
 		void DrawOverlap(int x, int y, int XC, int YC, int xPos, int yPos, Sprite *Over, int ID, INFO *Sp,UINT uiID);
       void DecorDrawOverlap(int x, int y, int XC, int YC, int xPos, int yPos, LPDIRECTDRAWSURFACE lpBlitSurface, int ID, INFO *Sp,UINT uiID,RECT *pRc);

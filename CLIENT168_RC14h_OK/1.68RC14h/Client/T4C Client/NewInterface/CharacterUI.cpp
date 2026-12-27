@@ -1548,6 +1548,13 @@ void CharacterUI::DrawSingleStatusItem
 }
 
 
+void CharacterUI::RelayoutStatus(int dx) {
+    GameUI* bars[]={&m_MainStatBack,&m_MainStatHP,&m_MainStatMP,&m_MainStatXP,
+        &m_MainStatEmptyHP2,&m_MainStatEmptyMP2,&m_MainStatEmptyXP2,
+        &m_MainStatHP2,&m_MainStatMP2,&m_MainStatXP2};
+    for(auto* bar:bars) bar->TranslateTree(dx,0);
+}
+
 //////////////////////////////////////////////////////////////////////////////////////////
 void CharacterUI::DrawStatus( void )
 //////////////////////////////////////////////////////////////////////////////////////////

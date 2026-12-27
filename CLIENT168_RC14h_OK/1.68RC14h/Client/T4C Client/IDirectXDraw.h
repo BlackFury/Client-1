@@ -82,6 +82,8 @@ class IDirectXDraw {
 
         //LPDIRECTDRAWSURFACE PicklockFrontBuffer( LPRECT lpRect, LPDDSURFACEDESC sur, DWORD flags, HANDLE hEvent );
         LPDIRECTDRAWSURFACE PicklockBackBuffer( LPRECT lpRect, LPDDSURFACEDESC sur, DWORD flags, HANDLE hEvent );
+        // Render-thread transaction: takes ownership on success.
+        bool InstallNativeFrame(LPDIRECTDRAWSURFACE surface);
         LPDIRECTDRAWSURFACE GetBackBufferDirect();
         LPDIRECTDRAWSURFACE GetFrontBufferDirect();
 		LPDIRECTDRAWSURFACE	lpDDSSurface_Effects;

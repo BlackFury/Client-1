@@ -7,6 +7,7 @@
 #include "Global.h"
 #include "SaveGame.h"
 #include "ResidentWorldFrame.h"
+#include "RenderBackend.h"
 extern CSaveGame g_SaveGame;
 
 
@@ -39,8 +40,13 @@ void LightMap::Release(void) {
 
 void LightMap::Create(LPTSTR lpszID, int w, int h) 
 {
-   if(lpwLightMap == NULL)
-      lpwLightMap = new WORD[g_Global.GetScreenWDiv2() * g_Global.GetScreenHDiv2()];
+   if(lpwLightMap == NULL) {
+      // The dynamic viewport uses only the active prefix of this reserved
+      // storage. Its dimensions can change without invalidating light maps.
+      const size_t current=static_cast<size_t>(g_Global.GetScreenWDiv2())*g_Global.GetScreenHDiv2();
+      const size_t reserve=(t5c::render::NativeViewMaxW/2)*(t5c::render::NativeViewMaxH/2);
+      lpwLightMap = new WORD[current>reserve?current:reserve];
+   }
    memset(lpwLightMap,0x00,g_Global.GetScreenWDiv2() * g_Global.GetScreenHDiv2()*2);
 
    WORD wRed;

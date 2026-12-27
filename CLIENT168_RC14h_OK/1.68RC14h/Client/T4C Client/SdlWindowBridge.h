@@ -7,6 +7,7 @@
 #include <SDL3/SDL_main.h>
 #include <cstdio>
 #include <cwchar>
+#include <atomic>
 #include "RenderLaunch.h"
 #include "RenderBackend.h"
 #include "SdlMouseInput.h"
@@ -150,8 +151,10 @@ public:
     }
 
     void SetLogicalFrameSize(int width, int height) {
-        if (!window_ || !OnOwnerThread()) return;
-        logicalW_ = width; logicalH_ = height;
+        // Pure geometry publication: callable by the game rendering thread.
+        // SDL/window operations still belong exclusively to the HWND owner.
+        logicalSize_.store((static_cast<std::uint32_t>(width)<<16) |
+            static_cast<std::uint32_t>(height),std::memory_order_release);
     }
 
     bool Borderless() const { return borderless_; }
@@ -321,7 +324,7 @@ public:
         if (window_) destroyWindow_(window_);
         window_ = nullptr;
         cursorEnabled_ = false;
-        logicalW_ = logicalH_ = 0;
+        logicalSize_.store(0,std::memory_order_release);
         borderless_ = false;
         cursorState_ = SoftwareCursorState();
         cursorHideFailed_ = cursorShowFailed_ = false;
@@ -356,8 +359,10 @@ private:
         if (!hwnd_ || !GetCursorPos(&screen) || !GetClientRect(hwnd_, &client)) return false;
         clientPoint = screen;
         if (!ScreenToClient(hwnd_, &clientPoint)) return false;
-        if (logicalW_ > 0 && logicalH_ > 0) {
-            const auto v = t5c::render::FitOutputViewport(logicalW_, logicalH_, client.right, client.bottom);
+        const auto logical=logicalSize_.load(std::memory_order_acquire);
+        const int logicalW=logical>>16, logicalH=logical&0xffff;
+        if (logicalW > 0 && logicalH > 0) {
+            const auto v = t5c::render::FitOutputViewport(logicalW, logicalH, client.right, client.bottom);
             if (!v.Contains(clientPoint.x, clientPoint.y)) return false;
         }
         return OwnsSoftwareCursor(hwnd_, GetForegroundWindow(), WindowFromPoint(screen),
@@ -504,7 +509,7 @@ private:
     SDL_WindowID id_ = 0;
     bool initialized_ = false;
     int lastW_ = 0, lastH_ = 0;
-    int logicalW_ = 0, logicalH_ = 0;
+    std::atomic<std::uint32_t> logicalSize_{0};
     bool borderless_ = false;
     LONG_PTR oldStyle_ = 0;
     WINDOWPLACEMENT oldPlacement_ = {};
