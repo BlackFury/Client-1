@@ -222,7 +222,6 @@ impl SpriteLayer {
         true
     }
 
-    #[cfg(test)]
     pub fn draw<'a>(&'a self, pass:&mut wgpu::RenderPass<'a>, count:usize, output:[u32;2]) -> (usize,usize,usize,usize) {
         self.draw_in_viewport(pass,count,[0,0,output[0],output[1]])
     }
