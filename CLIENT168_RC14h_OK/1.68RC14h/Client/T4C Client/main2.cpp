@@ -575,148 +575,37 @@ static long FAR PASCAL WindowMessageInput(
 	switch ( message ) 
 	{
 		
-	case WM_SIZE :
-		{
-			if(Windowed)
-			{
-			/*
-			if(g_SaveGame.GetOptionsParam()->bLockResize)
-			{
-			
-			  LPRECT pRect  = (LPRECT)lParam;
-			  return TRUE;
-              
-				break;
-				}
-				*/
-			}
-		}
-		break;
-		// NightMare Add 2005-02-17
-		// When resizing in Windowed Mode Keep Aspect ratio
-		// Valide All king of resizing...
-		// 1.2756 == ratio factor Width / Height  648 / 508
-		// 648 == 480 + 8pixels of border
-		// 508 == 480 + 8pixels of border +20 pixels tilebars
-	case WM_SIZING :
-		{
-            if(Windowed)
-            {
-				if(g_SaveGame.GetOptionsParam()->bLockResize)
-				{
-					RECT rc;
-					GetWindowRect(siGethWnd(),&rc);
-					LPRECT pRect  = (LPRECT)lParam;
-					
-					pRect->left   = rc.left;
-					pRect->right  = rc.right;
-					pRect->top    = rc.top;
-					pRect->bottom = rc.bottom;
-					break;
-				}
-				
-				UINT   fwSide = wParam;
-				LPRECT pRect  = (LPRECT)lParam;
-				long lScrWidth  = GetSystemMetrics(SM_CXSCREEN);
-				long lScrHeight = GetSystemMetrics(SM_CYSCREEN);
-				switch(fwSide)
-				{
-				case WMSZ_BOTTOM :
-					pRect->right = (int)(pRect->left +((pRect->bottom-pRect->top)*1.2756));
-					if(pRect->right > lScrWidth)
-					{
-                        pRect->right  = lScrWidth;
-                        pRect->bottom = (int)(pRect->top+((pRect->right-pRect->left)/1.2756));
-					}
-					break;
-				case WMSZ_RIGHT :
-					pRect->bottom = (int)(pRect->top+((pRect->right-pRect->left)/1.2756));
-					if(pRect->bottom > lScrHeight)
-					{
-                        pRect->bottom  = lScrHeight;
-                        pRect->right = (int)(pRect->left +((pRect->bottom-pRect->top) *1.2756));
-					}
-					break;
-				case WMSZ_BOTTOMRIGHT :
-					pRect->right = (int)(pRect->left +((pRect->bottom-pRect->top) *1.2756));
-					if(pRect->right > lScrWidth)
-					{
-                        pRect->right  = lScrWidth;
-                        pRect->bottom = (int)(pRect->top +((pRect->right-pRect->left)/1.2756));
-					}
-					pRect->bottom = (int)(pRect->top +((pRect->right-pRect->left)/1.2756));
-					if(pRect->bottom > lScrHeight)
-					{
-                        pRect->bottom  = lScrHeight;
-                        pRect->right = (int)(pRect->left +((pRect->bottom-pRect->top) *1.2756));
-					}
-					break;
-				case WMSZ_TOP :
-					pRect->left = (int)(pRect->right -((pRect->bottom-pRect->top) *1.2756));
-					if(pRect->left < 0)
-					{
-                        pRect->left   = 0;
-                        pRect->top = (int)(pRect->bottom -((pRect->right-pRect->left)/1.2756));
-					}
-					break;
-				case WMSZ_LEFT :
-					pRect->top = (int)(pRect->bottom -((pRect->right-pRect->left)/1.2756));
-					if(pRect->top < 0)
-					{
-                        pRect->top  = 0;
-                        pRect->left = (int)(pRect->right -((pRect->bottom-pRect->top) *1.2756));
-					}
-					break;
-				case WMSZ_TOPLEFT :
-					pRect->left = (int)(pRect->right -((pRect->bottom-pRect->top)*1.2756));
-					if(pRect->left < 0)
-					{
-                        pRect->left   = 0;
-                        pRect->top = (int)(pRect->bottom -((pRect->right-pRect->left)/1.2756));
-					}
-					pRect->top = (int)(pRect->bottom -((pRect->right-pRect->left)/1.2756));
-					if(pRect->top < 0)
-					{
-                        pRect->top  = 0;
-                        pRect->left = (int)(pRect->right -((pRect->bottom-pRect->top) *1.2756));
-					}
-					break;
-				case WMSZ_BOTTOMLEFT :
-					pRect->left = (int)(pRect->right -((pRect->bottom-pRect->top) *1.2756));
-					if(pRect->left < 0)
-					{
-                        pRect->left   = 0;
-                        pRect->bottom = (int)(pRect->top +((pRect->right-pRect->left)/1.2756));
-					}
-					pRect->bottom = (int)(pRect->top +((pRect->right-pRect->left)/1.2756));
-					if(pRect->bottom > lScrHeight)
-					{
-                        pRect->bottom  = lScrHeight;
-                        pRect->left = (int)(pRect->right -((pRect->bottom-pRect->top) *1.2756));
-					}  
-					break;
-				case WMSZ_TOPRIGHT :
-					pRect->right = (int)(pRect->left +((pRect->bottom-pRect->top)*1.2756));
-					if(pRect->right > lScrWidth)
-					{
-                        pRect->right  = lScrWidth;
-                        pRect->top = (int)(pRect->bottom -((pRect->right-pRect->left)/1.2756));
-					}
-					pRect->top = (int)(pRect->bottom 
-                        -((pRect->right-pRect->left)/1.2756));
-					if(pRect->top < 0)
-					{
-                        pRect->top  = 0;
-                        pRect->right = (int)(pRect->left +((pRect->bottom-pRect->top) *1.2756));
-					}
-					break;
-				}
-            }
-         }
-         break;
-		 // END NightMare
-		 //////////////////////////////
-		 
+    case WM_GETMINMAXINFO:
+        if (Windowed && !t5c::platform::WindowHost().Borderless()) {
+            auto* limits = reinterpret_cast<MINMAXINFO*>(lParam);
+            RECT minimum = {0,0,640,400};
+            AdjustWindowRectEx(&minimum, static_cast<DWORD>(GetWindowLongPtr(hWnd,GWL_STYLE)),
+                GetMenu(hWnd)!=nullptr, static_cast<DWORD>(GetWindowLongPtr(hWnd,GWL_EXSTYLE)));
+            limits->ptMinTrackSize.x = minimum.right-minimum.left;
+            limits->ptMinTrackSize.y = minimum.bottom-minimum.top;
+            return 0;
+        }
+        break;
+
+    case WM_ENTERSIZEMOVE:
+        Custom.gWindowedSizing = true;
+        t5c::platform::WindowHost().ReleaseSoftwareCursor();
+        t5c::platform::MouseInput().Focus(false,0,0,0);
+        return 0;
+
+    case WM_EXITSIZEMOVE:
+        Custom.gWindowedSizing = false;
+        t5c::platform::MouseInput().Focus(false,0,0,0);
+        return 0;
+
+    case WM_SIZING:
+        // Respect the user's existing manual resize lock. Otherwise let
+        // Windows resize freely; the presenter and cursor share a fitted
+        // viewport, with no hard-coded aspect or primary-monitor bounds.
+        if (Windowed && g_SaveGame.GetOptionsParam()->bLockResize)
+            GetWindowRect(hWnd,reinterpret_cast<RECT*>(lParam));
+        return TRUE;
+
       case WM_SETCURSOR:
       {
           const int hit = LOWORD(lParam);
@@ -1347,6 +1236,16 @@ int WINAPI WinMain
 			
 			//if(msg.hwnd)//XPSTAT :
 			//{
+            // Consume only Alt+Enter on the initialized game HWND before
+            // translation into text/macros; ignore autorepeat, keep Alt+F4.
+            if (msg.hwnd == siGethWnd() && msg.message == WM_SYSKEYDOWN &&
+                msg.wParam == VK_RETURN && (msg.lParam & (1L<<29)) && Windowed && !g_boQuitApp) {
+                if (!(msg.lParam & (1L<<30))) {
+                    t5c::platform::WindowHost().ToggleBorderless();
+                    Custom.gWindowedSizing = false;
+                }
+                continue;
+            }
             if (!TranslateAccelerator(msg.hwnd, NULL, &msg)) 
             {
 				if(msg.message == WM_SYSKEYDOWN && msg.wParam == VK_F10)
@@ -2506,7 +2405,7 @@ void InitializeTFCData(void)
      if (Windowed)
      {
 		 Custom.gWindowed = true;
-		 SetWindowLong( siGethWnd(), GWL_STYLE, WS_CAPTION | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU); // Set titlebar, min/max/restore buttons and sysmenu // steph  WS_CAPTION | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU au lieu de WS_OVERLAPPEDWINDOW
+		 SetWindowLong( siGethWnd(), GWL_STYLE, WS_OVERLAPPEDWINDOW); // Resizable native game window
      
 	 
 

@@ -72,8 +72,7 @@ inline bool HasCompleteRows(const ImageView& image) {
     return image.height - 1 <= (image.byteCount - rowBytes) / image.pitch;
 }
 
-// The first borderless adapter scales the legacy frame but cannot change the
-// input coordinate model yet. Do not select borderless for a mismatched ratio.
+// Exact aspect ratio helper used by initial logical resolution selection.
 inline bool SameAspect(int sourceWidth, int sourceHeight, int targetWidth, int targetHeight) {
     return sourceWidth > 0 && sourceHeight > 0 && targetWidth > 0 && targetHeight > 0 &&
         static_cast<std::int64_t>(targetWidth) * sourceHeight ==
@@ -91,6 +90,39 @@ struct FrameSize {
     int height;
 };
 
+// Keep the logical game frame unchanged when the window changes size.
+struct OutputViewport {
+    int x, y, width, height;
+    bool Contains(int px, int py) const {
+        return px >= x && py >= y && px < x + width && py < y + height;
+    }
+};
+
+// Integer fit/centering. Match Rust's fit_viewport exactly, including odd
+// pixels: the spare pixel goes on the right/bottom. No projection distortion.
+inline OutputViewport FitOutputViewport(int sw, int sh, int dw, int dh) {
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return {0,0,0,0};
+    int w = dw, h = dh;
+    if (static_cast<std::int64_t>(dw) * sh > static_cast<std::int64_t>(dh) * sw) {
+        w = static_cast<int>(static_cast<std::int64_t>(dh) * sw / sh);
+        if (w < 1) w = 1;
+    } else {
+        h = static_cast<int>(static_cast<std::int64_t>(dw) * sh / sw);
+        if (h < 1) h = 1;
+    }
+    return {(dw-w)/2, (dh-h)/2, w, h};
+}
+
+// Match the GPU's pixel-center UV sampling rather than stretching input
+// across the black bars. Reject outside positions instead of clamping clicks.
+inline bool MapOutputPoint(const OutputViewport& v, int sw, int sh,
+                           int px, int py, int& x, int& y) {
+    if (sw <= 0 || sh <= 0 || !v.Contains(px,py)) return false;
+    x = static_cast<int>(((static_cast<std::int64_t>(px-v.x)*2+1)*sw)/(static_cast<std::int64_t>(v.width)*2));
+    y = static_cast<int>(((static_cast<std::int64_t>(py-v.y)*2+1)*sh)/(static_cast<std::int64_t>(v.height)*2));
+    return true;
+}
+
 // Select only resolutions the legacy launcher already supports. The windowed
 // path and non-wgpu modes retain the selected resolution unchanged.
 inline FrameSize BorderlessFrameSize(FrameSize requested, int monitorWidth, int monitorHeight) {
@@ -101,7 +133,7 @@ inline FrameSize BorderlessFrameSize(FrameSize requested, int monitorWidth, int 
         if (SameAspect(candidate.width, candidate.height, monitorWidth, monitorHeight))
             return candidate;
     }
-    return requested; // bridge skips borderless rather than distorting unsupported ratios
+    return requested; // the output viewport preserves proportions on other ratios
 }
 
 // Try the exact logical-height asset first, then the common legacy variants.

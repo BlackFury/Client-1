@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cwchar>
 #include "RenderLaunch.h"
+#include "RenderBackend.h"
 #include "SdlMouseInput.h"
 #include "SdlKeyboardInput.h"
 #include "../T5CBranding.h"
@@ -148,6 +149,58 @@ public:
             pixelSize_(window_, &w, &h) && w > 0 && h > 0;
     }
 
+    void SetLogicalFrameSize(int width, int height) {
+        if (!window_ || !OnOwnerThread()) return;
+        logicalW_ = width; logicalH_ = height;
+    }
+
+    bool Borderless() const { return borderless_; }
+
+    // Only the owner thread changes the external HWND. No SDL fullscreen
+    // mode, swap-chain recreation or display-mode change is required.
+    bool ToggleBorderless() {
+        if (!window_ || !OnOwnerThread() || !IsWindow(hwnd_) || IsIconic(hwnd_)) return false;
+        ReleaseSoftwareCursor();
+        MouseInput().Focus(false, 0, 0, 0);
+        if (borderless_) {
+            if (!RestoreWindowed()) return false;
+            borderless_ = false;
+            Log("window mode restored; previous placement and maximize state preserved");
+            return true;
+        }
+        HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO info = {};
+        info.cbSize = sizeof(info);
+        if (!monitor || !GetMonitorInfoW(monitor, &info)) return false;
+        oldPlacement_ = {};
+        oldPlacement_.length = sizeof(oldPlacement_);
+        if (!GetWindowPlacement(hwnd_, &oldPlacement_)) return false;
+        oldStyle_ = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+        // Keep the fullscreen monitor chosen BEFORE restoring a maximized
+        // window (its previous normal rectangle may be on another monitor).
+        if (IsZoomed(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+        const LONG_PTR style = (oldStyle_ & ~(WS_CAPTION | WS_THICKFRAME |
+            WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU | WS_MAXIMIZE)) | WS_POPUP;
+        if (!SetStyle(style)) {
+            SetWindowPlacement(hwnd_, &oldPlacement_);
+            Log("fullscreen refused: window style change failed");
+            return false;
+        }
+        const RECT r = info.rcMonitor;
+        if (!SetWindowPos(hwnd_, HWND_TOP, r.left, r.top, r.right-r.left, r.bottom-r.top,
+                SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW)) {
+            RestoreWindowed();
+            Log("fullscreen refused: monitor coverage failed");
+            return false;
+        }
+        borderless_ = true;
+        char msg[128] = {};
+        sprintf_s(msg, sizeof(msg), "borderless fullscreen %ldx%ld at (%ld,%ld); logical frame unchanged",
+            r.right-r.left, r.bottom-r.top, r.left, r.top);
+        Log(msg);
+        return true;
+    }
+
     // Called after the game resources (including its software cursor) are
     // initialized, and disabled before the game HWND is hidden on shutdown.
     void SetSoftwareCursorEnabled(bool enabled) {
@@ -213,7 +266,11 @@ public:
                     lastW_ = w; lastH_ = h;
                     char msg[96] = {};
                     sprintf_s(msg, sizeof(msg), "SDL3 resize event: drawable %dx%d", w, h);
-                    Log(msg);
+                    const DWORD now = GetTickCount();
+                    if (!lastResizeLog_ || now-lastResizeLog_ >= 500) {
+                        Log(msg);
+                        lastResizeLog_ = now;
+                    }
                 }
                 break;
             }
@@ -264,6 +321,8 @@ public:
         if (window_) destroyWindow_(window_);
         window_ = nullptr;
         cursorEnabled_ = false;
+        logicalW_ = logicalH_ = 0;
+        borderless_ = false;
         cursorState_ = SoftwareCursorState();
         cursorHideFailed_ = cursorShowFailed_ = false;
         hwnd_ = nullptr;
@@ -281,12 +340,26 @@ public:
     }
 
 private:
+    bool SetStyle(LONG_PTR style) const {
+        SetLastError(0);
+        return SetWindowLongPtrW(hwnd_, GWL_STYLE, style) != 0 || GetLastError() == 0;
+    }
+    bool RestoreWindowed() const {
+        if (!SetStyle(oldStyle_ & ~WS_MAXIMIZE)) return false;
+        if (!SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) return false;
+        return SetWindowPlacement(hwnd_, &oldPlacement_) != FALSE;
+    }
     bool CursorOverGameClient() const {
         POINT screen = {}, clientPoint = {};
         RECT client = {};
         if (!hwnd_ || !GetCursorPos(&screen) || !GetClientRect(hwnd_, &client)) return false;
         clientPoint = screen;
         if (!ScreenToClient(hwnd_, &clientPoint)) return false;
+        if (logicalW_ > 0 && logicalH_ > 0) {
+            const auto v = t5c::render::FitOutputViewport(logicalW_, logicalH_, client.right, client.bottom);
+            if (!v.Contains(clientPoint.x, clientPoint.y)) return false;
+        }
         return OwnsSoftwareCursor(hwnd_, GetForegroundWindow(), WindowFromPoint(screen),
             cursorEnabled_, IsWindowVisible(hwnd_) != FALSE, IsIconic(hwnd_) != FALSE,
             client, clientPoint);
@@ -431,6 +504,11 @@ private:
     SDL_WindowID id_ = 0;
     bool initialized_ = false;
     int lastW_ = 0, lastH_ = 0;
+    int logicalW_ = 0, logicalH_ = 0;
+    bool borderless_ = false;
+    LONG_PTR oldStyle_ = 0;
+    WINDOWPLACEMENT oldPlacement_ = {};
+    DWORD lastResizeLog_ = 0;
     unsigned resizeEvents_ = 0, focusEvents_ = 0, closeEvents_ = 0;
 };
 

@@ -274,6 +274,34 @@ int main(int argc, char** argv) {
     assert(w == rect.right && h == rect.bottom);
     assert(host.ResizeEvents() > resizeBefore);
 
+    // The external HWND is not recreated, the monitor is covered without
+    // exclusive mode, and normal geometry and maximize state survive toggles.
+    host.SetLogicalFrameSize(1280,800);
+    RECT beforeToggle = {}, afterToggle = {};
+    assert(GetWindowRect(hwnd,&beforeToggle));
+    HMONITOR monitor=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi={};mi.cbSize=sizeof(mi);
+    assert(GetMonitorInfoW(monitor,&mi));
+    assert(host.ToggleBorderless() && host.Borderless());
+    host.DrainEvents();
+    assert(GetWindowRect(hwnd,&afterToggle) && EqualRect(&afterToggle,&mi.rcMonitor));
+    assert(!(GetWindowLongPtrW(hwnd,GWL_STYLE)&WS_CAPTION));
+    assert(host.ToggleBorderless() && !host.Borderless());
+    host.DrainEvents();
+    assert(GetWindowRect(hwnd,&afterToggle) && EqualRect(&afterToggle,&beforeToggle));
+    assert(GetWindowLongPtrW(hwnd,GWL_STYLE)&WS_THICKFRAME);
+    ShowWindow(hwnd,SW_MAXIMIZE);
+    host.DrainEvents();
+    assert(IsZoomed(hwnd));
+    assert(host.ToggleBorderless() && host.Borderless());
+    assert(!IsZoomed(hwnd));
+    assert(host.ToggleBorderless() && !host.Borderless());
+    assert(IsZoomed(hwnd));
+    ShowWindow(hwnd,SW_RESTORE);
+    host.DrainEvents();
+    assert(IsWindow(hwnd));
+    std::puts("SDL3 same-HWND borderless round trip and maximized restoration passed.");
+
     // Regression: repeated WM_CLOSE/SC_CLOSE cannot destroy the HWND
     // while the renderer/game cleanup worker is still running.
     assert(lifecycle.Begin() && !lifecycle.Begin());

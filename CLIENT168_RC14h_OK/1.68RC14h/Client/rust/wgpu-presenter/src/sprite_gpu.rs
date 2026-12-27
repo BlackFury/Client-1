@@ -222,20 +222,25 @@ impl SpriteLayer {
         true
     }
 
+    #[cfg(test)]
     pub fn draw<'a>(&'a self, pass:&mut wgpu::RenderPass<'a>, count:usize, output:[u32;2]) -> (usize,usize,usize,usize) {
+        self.draw_in_viewport(pass,count,[0,0,output[0],output[1]])
+    }
+    pub fn draw_in_viewport<'a>(&'a self, pass:&mut wgpu::RenderPass<'a>, count:usize, viewport:[u32;4]) -> (usize,usize,usize,usize) {
+        let [vx,vy,vw,vh]=viewport;
         let mut drawn=0;
         let mut ui=0;
         let mut native=0;
         let mut packed=0;
         for slot in self.slots.iter().take(count) {
-            let [x,y,w,h]=slot.placement.scissor(output);
+            let [x,y,w,h]=slot.placement.scissor([vw,vh]);
             if w==0 || h==0 { continue; }
             if slot.texture.packed {
                 pass.set_pipeline(&self.packed.as_ref().expect("packed slot has pipeline").pipeline);
                 packed+=1;
             } else { pass.set_pipeline(&self.pipeline); }
             pass.set_bind_group(0,&slot.texture.group,&[]);
-            pass.set_scissor_rect(x,y,w,h);
+            pass.set_scissor_rect(vx+x,vy+y,w,h);
             pass.draw(0..3,0..1);
             drawn+=1;
             if slot.interface_sprite { ui+=1; }
@@ -288,13 +293,13 @@ mod tests {
         assert_eq!(count,3);
         assert_eq!(layer.take(),0);
         let target=device.create_texture(&wgpu::TextureDescriptor {
-            label:Some("sprite parity target"),size:wgpu::Extent3d{width:6,height:3,depth_or_array_layers:1},
+            label:Some("sprite parity target"),size:wgpu::Extent3d{width:8,height:5,depth_or_array_layers:1},
             mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,
             format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,
             view_formats:&[],
         });
         let read=device.create_buffer(&wgpu::BufferDescriptor {
-            label:Some("sprite parity readback"),size:256*3,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false,
+            label:Some("sprite parity readback"),size:256*5,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false,
         });
         let view=target.create_view(&Default::default());
         let mut encoder=device.create_command_encoder(&Default::default());
@@ -305,12 +310,13 @@ mod tests {
                 label:Some("sprite parity pass"),color_attachments:&attachments,depth_stencil_attachment:None,
                 timestamp_writes:None,occlusion_query_set:None,
             });
-            assert_eq!(layer.draw(&mut pass,count,[6,3]),(3,1,1,2));
+            pass.set_viewport(1.0,1.0,6.0,3.0,0.0,1.0);
+            assert_eq!(layer.draw_in_viewport(&mut pass,count,[1,1,6,3]),(3,1,1,2));
         }
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture{texture:&target,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
-            wgpu::ImageCopyBuffer{buffer:&read,layout:wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(256),rows_per_image:Some(3)}},
-            wgpu::Extent3d{width:6,height:3,depth_or_array_layers:1});
+            wgpu::ImageCopyBuffer{buffer:&read,layout:wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(256),rows_per_image:Some(5)}},
+            wgpu::Extent3d{width:8,height:5,depth_or_array_layers:1});
         queue.submit(Some(encoder.finish()));
         let slice=read.slice(..);
         let (tx,rx)=std::sync::mpsc::channel();
@@ -321,11 +327,20 @@ mod tests {
         // At noninteger scale boundary ties are implementation-sensitive;
         // check interior pixels. Transparent green reveals RED from the earlier
         // sprite, WHITE overwrites the same red, native red blends over BLUE.
-        assert_eq!(&data[0..4],&[255,0,0,255]);
-        assert_eq!(&data[2*256..2*256+4],&[255,255,255,255]);
-        assert_eq!(&data[8..12],&[128,0,127,255]);
-        assert_eq!(&data[12..16],&[0,0,0,255]);
-        assert_eq!(&data[2*256+12..2*256+16],&[0,0,0,255]);
+        let pixel=|x:usize,y:usize| &data[y*256+x*4..y*256+x*4+4];
+        assert_eq!(pixel(1,1),&[255,0,0,255]);
+        assert_eq!(pixel(1,3),&[255,255,255,255]);
+        assert_eq!(pixel(3,1),&[128,0,127,255]);
+        assert_eq!(pixel(4,1),&[0,0,0,255]);
+        assert_eq!(pixel(4,3),&[0,0,0,255]);
+        for x in 0..8 {
+            assert_eq!(pixel(x,0),&[0,0,0,255]);
+            assert_eq!(pixel(x,4),&[0,0,0,255]);
+        }
+        for y in 0..5 {
+            assert_eq!(pixel(0,y),&[0,0,0,255]);
+            assert_eq!(pixel(7,y),&[0,0,0,255]);
+        }
         drop(data);
         read.unmap();
         // A slot can switch from R16Uint to RGBA and back even with identical

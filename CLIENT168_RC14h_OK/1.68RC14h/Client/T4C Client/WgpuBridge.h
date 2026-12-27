@@ -102,9 +102,6 @@ class WgpuBridge {
     unsigned long long residentStaged_=0,residentSpritesStaged_=0,layerActorTotal_=0,layerShadowTotal_=0;
     bool residentSpritesMissingLogged_=false;
     HWND hwnd_;
-    bool borderless_;
-    LONG_PTR oldStyle_;
-    RECT oldRect_;
 
     static void Log(const char* message) {
         t5c::render::TraceRenderLaunch("bridge", message);
@@ -167,53 +164,10 @@ class WgpuBridge {
         }
     }
 
-    void TryBorderless(HWND hwnd, int srcWidth, int srcHeight, bool requested) {
-        if (!requested) return;
-        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO info = {};
-        info.cbSize = sizeof(info);
-        if (!monitor || !GetMonitorInfoW(monitor, &info)) {
-            Log("borderless skipped: monitor unavailable");
-            return;
-        }
-        RECT r = info.rcMonitor;
-        int w = r.right - r.left, h = r.bottom - r.top;
-        // The current mouse mapping uses the whole client area. Only cover a
-        // monitor with a matching aspect ratio until native layout/input is ported.
-        if (!t5c::render::SameAspect(srcWidth, srcHeight, w, h)) {
-            char message[128] = {};
-            sprintf_s(message, sizeof(message), "borderless skipped: logical frame %dx%d and monitor %dx%d have different aspect ratios",
-                srcWidth, srcHeight, w, h);
-            Log(message);
-            return;
-        }
-        char message[128] = {};
-        sprintf_s(message, sizeof(message), "entering borderless %dx%d at (%ld,%ld), logical frame %dx%d",
-            w, h, r.left, r.top, srcWidth, srcHeight);
-        Log(message);
-        if (!GetWindowRect(hwnd, &oldRect_)) return;
-        oldStyle_ = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        LONG_PTR style = (oldStyle_ & ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX)) | WS_POPUP;
-        SetLastError(0);
-        if (!SetWindowLongPtrW(hwnd, GWL_STYLE, style) && GetLastError()) {
-            Log("borderless skipped: window style change failed");
-            return;
-        }
-        if (!SetWindowPos(hwnd, HWND_TOP, r.left, r.top, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW)) {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, oldStyle_);
-            SetWindowPos(hwnd, NULL, oldRect_.left, oldRect_.top,
-                oldRect_.right - oldRect_.left, oldRect_.bottom - oldRect_.top,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-            Log("borderless skipped: window resize failed");
-            return;
-        }
-        borderless_ = true;
-        Log("borderless monitor coverage enabled; legacy logical frame is scaled by GPU");
-    }
 
 public:
     WgpuBridge() : active_(0), dll_(NULL), presenter_(NULL), create_(NULL), upload_(NULL),
-        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), queueRgba_(NULL), nativeSpriteEnabled_(false), spriteEnabled_(true), destroy_(NULL), worldProbe_(NULL), worldBatchProbe_(NULL), worldProbeFailed_(false), hwnd_(NULL), borderless_(false), oldStyle_(0) {
+        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), queueRgba_(NULL), nativeSpriteEnabled_(false), spriteEnabled_(true), destroy_(NULL), worldProbe_(NULL), worldBatchProbe_(NULL), worldProbeFailed_(false), hwnd_(NULL) {
         InitializeCriticalSection(&lock_);
     }
 
@@ -279,7 +233,7 @@ public:
                 Log("debug overlay enabled; isolated persistent GPU texture, asynchronous 1 Hz telemetry");
             else Log("debug overlay unavailable; gameplay unchanged");
         }
-        TryBorderless(hwnd, srcWidth, srcHeight, options.borderless);
+        if (options.borderless && !host.Borderless()) host.ToggleBorderless();
         host.DrainEvents(); // observe any initial borderless resize before the game loop
         InterlockedExchange(&active_, 1);
         t5c::diagnostics::StartWatchdog(hwnd);
@@ -647,15 +601,8 @@ public:
             destroy_(presenter_);
             presenter_ = NULL;
         }
-        // Only change the Win32 window from its owner thread. Failure during
-        // rendering leaves the same playable, windowed GDI fallback.
-        if (borderless_ && IsWindow(hwnd_) && GetWindowThreadProcessId(hwnd_, NULL) == GetCurrentThreadId()) {
-            SetWindowLongPtrW(hwnd_, GWL_STYLE, oldStyle_);
-            SetWindowPos(hwnd_, NULL, oldRect_.left, oldRect_.top,
-                oldRect_.right - oldRect_.left, oldRect_.bottom - oldRect_.top,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        }
-        borderless_ = false;
+        // Window state belongs to the SDL owner thread, not the renderer
+        // worker (the main pump hides/destroys the HWND during shutdown).
         hwnd_ = NULL;
     }
 };

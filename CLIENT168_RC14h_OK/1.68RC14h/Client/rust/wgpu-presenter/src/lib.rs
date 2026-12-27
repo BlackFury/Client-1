@@ -13,6 +13,30 @@ mod world_resident;
 #[cfg(target_os = "windows")]
 mod world_motion;
 
+// Same integer aspect fit as RenderBackend.h; all GPU layers and the
+// screenshot use this viewport. Black bars are outside the scissor.
+#[cfg(any(target_os = "windows",test))]
+fn fit_viewport(sw:u32,sh:u32,dw:u32,dh:u32)->[u32;4] {
+    if sw==0 || sh==0 || dw==0 || dh==0 {return [0;4];}
+    let (w,h)=if u64::from(dw)*u64::from(sh)>u64::from(dh)*u64::from(sw) {
+        (((u64::from(dh)*u64::from(sw)/u64::from(sh)) as u32).max(1),dh)
+    } else {
+        (dw,((u64::from(dw)*u64::from(sh)/u64::from(sw)) as u32).max(1))
+    };
+    [(dw-w)/2,(dh-h)/2,w,h]
+}
+
+#[cfg(test)]
+#[test]
+fn output_viewport_preserves_aspect_and_odd_margins() {
+    assert_eq!(fit_viewport(1280,800,2560,1440),[128,0,2304,1440]);
+    assert_eq!(fit_viewport(1280,720,2560,1440),[0,0,2560,1440]);
+    assert_eq!(fit_viewport(1280,800,1281,800),[0,0,1280,800]);
+    assert_eq!(fit_viewport(1280,800,800,800),[0,150,800,500]);
+    assert_eq!(fit_viewport(1280,800,0,800),[0;4]);
+    assert_eq!(fit_viewport(1280,800,1,1),[0,0,1,1]);
+}
+
 #[cfg(target_os = "windows")]
 mod windows_presenter {
     use super::pixels::{self, PackedFormat, MAX_SIDE};
@@ -377,7 +401,12 @@ mod windows_presenter {
                 return Err("device failed or invalid output size".into());
             }
             let frame = self.frame.as_ref().ok_or("frame not uploaded")?;
+            let viewport=super::fit_viewport(frame.width,frame.height,width,height);
+            let [vx,vy,vw,vh]=viewport;
             if (self.config.width, self.config.height) != (width, height) {
+                // Outdated swap-chain images while the user is dragging are
+                // transient. Count repeated failures only at a stable size.
+                self.missed_frames=0;
                 self.config.width = width;
                 self.config.height = height;
                 self.surface.configure(&self.device, &self.config);
@@ -437,6 +466,8 @@ mod windows_presenter {
                     label: Some("T5C present"), color_attachments: &attachments,
                     depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
                 });
+                pass.set_viewport(vx as f32,vy as f32,vw as f32,vh as f32,0.0,1.0);
+                pass.set_scissor_rect(vx,vy,vw,vh);
                 let pipeline = if frame.packed {
                     &self.native_pipeline.as_ref().ok_or("native frame pipeline missing")?.pipeline
                 } else { &self.pipeline };
@@ -447,12 +478,12 @@ mod windows_presenter {
                 }
                 if self.debug_frame==[frame.width,frame.height] {
                     if let Some(layer)=&self.debug_layer {
-                        debug_drawn=layer.draw(&mut pass,1,[width,height]).0!=0;
+                        debug_drawn=layer.draw_in_viewport(&mut pass,1,viewport).0!=0;
                     }
                 }
                 // Cursor/interface tail still has priority over the HUD.
                 if let Some(layer) = &self.sprites {
-                    (sprite_drawn,ui_drawn,rgba_drawn,packed_drawn) = layer.draw(&mut pass,sprite_count,[width,height]);
+                    (sprite_drawn,ui_drawn,rgba_drawn,packed_drawn) = layer.draw_in_viewport(&mut pass,sprite_count,viewport);
                 }
             }
             if let Some(c)=&capture { c.encode(&mut encoder,&output.texture,width,height); }
@@ -558,6 +589,10 @@ mod windows_presenter {
                     ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
                 let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {label:Some("T5C cached world refresh"),
                     color_attachments:&attachments,depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+                let viewport=super::fit_viewport(frame.width,frame.height,width,height);
+                let [vx,vy,vw,vh]=viewport;
+                pass.set_viewport(vx as f32,vy as f32,vw as f32,vh as f32,0.0,1.0);
+                pass.set_scissor_rect(vx,vy,vw,vh);
                 let resident=if resident_ready {self.resident.as_ref()} else {None};
                 if !(motion_active && self.motion.as_ref().map_or(false,|m|m.draw(&mut pass))) && !resident.map_or(false,|r|r.draw(&mut pass)) {
                     let pipeline=if frame.packed {
@@ -566,9 +601,9 @@ mod windows_presenter {
                     pass.set_pipeline(pipeline);pass.set_bind_group(0,&frame.bind_group,&[]);pass.draw(0..3,0..1);
                 }
                 if self.debug_frame==[frame.width,frame.height] {
-                    if let Some(debug)=&self.debug_layer {debug.draw(&mut pass,1,[width,height]);}
+                    if let Some(debug)=&self.debug_layer {debug.draw_in_viewport(&mut pass,1,viewport);}
                 }
-                layer.draw(&mut pass,count,[width,height]);
+                layer.draw_in_viewport(&mut pass,count,viewport);
             }
             self.queue.submit(Some(encoder.finish()));
             output.present();

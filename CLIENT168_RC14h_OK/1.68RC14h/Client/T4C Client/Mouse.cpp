@@ -20,6 +20,8 @@
 #include "NewInterface/RootBoxUI.h"
 #include "UIMouseEvent.h"
 #include "SdlMouseInput.h"
+#include "RenderBackend.h"
+#include <atomic>
 #include "RenderLaunch.h"
 #include "StaticSpriteOverlay.h"
 
@@ -172,16 +174,18 @@ void MouseDevice::GetStatus
 	}
 }
 
-//extern int Tabbing;//BLBLB 26 mars 2009 désactivé ce truc outdated.
+//extern int Tabbing;//BLBLB 26 mars 2009 dÃ©sactivÃ© ce truc outdated.
 
 
 extern BOOL inAttack;
+static std::atomic<bool> cursorInViewport{true};
 
 UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
 	g_App.StartThread(APP_MOUSE_THREAD);
 	
    const bool inverseMouse = GetSystemMetrics(SM_SWAPBUTTON) != 0;
    BYTE buttonStatus[4] = {0,0,0,0};
+   unsigned suppressedOutside = 0;
    long lastZButton = 0;
    t5c::render::TraceRenderLaunch("mouse-input", "SDL3 mouse worker active; no DirectInput mouse device");
    bool tracedSdlSample = false;
@@ -195,66 +199,41 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
         	
       ThreadCTimeStamp = timeGetTime();
 	  if (g_boQuitApp) break;
-	  POINT pos = {};
-	  RECT poswin = {};
-	  if (!GetWindowRect(siGethWnd(), &poswin)) continue;
       t5c::platform::MouseSnapshot snapshot;
       if (!t5c::platform::MouseInput().Read(snapshot)) continue;
       if (!tracedSdlSample) {
           tracedSdlSample = true;
           t5c::render::TraceRenderLaunch("mouse-input", "SDL3 snapshot consumed by legacy movement/UI worker");
       }
-      pos.x = snapshot.x;
-      pos.y = snapshot.y;
-      bool InScreen = snapshot.focused;
+      const HWND hwnd = siGethWnd();
+      POINT point = {snapshot.x,snapshot.y};
+      RECT client = {};
+      int x=0,y=0;
+      const bool valid = !IsIconic(hwnd) && ScreenToClient(hwnd,&point) && GetClientRect(hwnd,&client);
+      const auto viewport = t5c::render::FitOutputViewport(g_Global.GetDisplayW(),g_Global.GetDisplayH(),client.right,client.bottom);
+      const bool inside = valid && t5c::render::MapOutputPoint(viewport,g_Global.GetDisplayW(),
+          g_Global.GetDisplayH(),point.x,point.y,x,y);
+      const bool InScreen = inside && snapshot.focused && !Custom.gWindowedSizing;
+      cursorInViewport.store(inside,std::memory_order_relaxed);
+      suppressedOutside &= snapshot.buttons;
+      if (!InScreen) {
+          // A press on a bar, title bar or during a move/resize must not
+          // become a game click when the cursor later enters the viewport.
+          unsigned alreadyDown=0;
+          for (int i=0;i<4;++i)
+              if (buttonStatus[i] || MouseDevice::Buttons[i]==DM_DOWN) alreadyDown|=1u<<i;
+          suppressedOutside |= snapshot.buttons & ~alreadyDown;
+          continue;
+      }
       BYTE buttons[4] = {};
       for (int i = 0; i < 4; ++i)
-          buttons[i] = (snapshot.buttons & (1u << i)) ? 0x80 : 0;
+          buttons[i] = ((snapshot.buttons & ~suppressedOutside) & (1u << i)) ? 0x80 : 0;
       const long wheelDelta = snapshot.wheel * 120;
-
-	  if (Custom.gWindowed)
-	  {
-		  // NightMare Add 2005-02-17
-		  // When resizing Block All Screen Event
-		  if (Custom.gWindowedSizing)
-		  {
-			  InScreen=false;
-		  }
-		  else
-		  {
-		     InScreen = InScreen && pos.x > poswin.left && pos.x < poswin.right &&
-			     pos.y > poswin.top && pos.y < poswin.bottom;
-		  }
-		  // END NightMare
-		  ///////////////////////////
-	  }
-	  /*else if (!g_App.isFocus())//BLBL Freeze test
-		  InScreen=false;*/
-	  
-
-		if (InScreen) {
+        if (InScreen) {
             int i;
-			POINT p={0,0};
-			if (!ClientToScreen(siGethWnd(), &p)) continue;
-			RECT clientRect = {};
-			if (!GetClientRect(siGethWnd(), &clientRect) ||
-			    clientRect.right <= 0 || clientRect.bottom <= 0) continue;
-			
+            MouseDevice::xPos = x < g_Global.GetScreenW() ? x : g_Global.GetScreenW()-1;
+            MouseDevice::yPos = y < g_Global.GetScreenH() ? y : g_Global.GetScreenH()-1;
 
-			MouseDevice::xPos=(int)((float)(pos.x-p.x) * (float)((float)g_Global.GetScreenW()/(float)clientRect.right));//att jreflechi sur le calcule a faire
-			MouseDevice::yPos=(int)((float)(pos.y-p.y) * (float)((float)g_Global.GetScreenH()/(float)clientRect.bottom));// test et dit moi si ca marche , sinon quels sont les changement
-
-            if (MouseDevice::xPos > g_Global.GetScreenW())
-			    MouseDevice::xPos = g_Global.GetScreenW();
-		    else if (MouseDevice::xPos < 0)
-			    MouseDevice::xPos = 0;
-
-		    if (MouseDevice::yPos > g_Global.GetScreenH())
-			    MouseDevice::yPos = g_Global.GetScreenH();
-		    else if (MouseDevice::yPos < 0)
-			    MouseDevice::yPos = 0;
-            
-          
             RootBoxUI *rootBox = RootBoxUI::GetInstance();
 
             UIMouseEvent *mouse = UIMouseEvent::GetInstance();
@@ -424,6 +403,7 @@ void CMouseCursor::SetCustomCursor(CV2Sprite *cc, int x, int y, bool corr ) {
 }
 
 void CMouseCursor::DrawCursor(int x, int y, t5c::render::StaticSpriteBatch* overlay) {
+    if (!cursorInViewport.load(std::memory_order_relaxed)) return;
     EnterCriticalSection(&csInternal);
     int xPos = x;
     int yPos = y;

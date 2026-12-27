@@ -71,6 +71,7 @@ void ConfigureGameWindow(HWND hwnd) {
 // using a top-down DIB, including surfaces whose source pitch differs.
 bool PresentRgb565WithGdi(HWND hwnd, LPDIRECTDRAWSURFACE surface) {
     if (!hwnd || !surface) return false;
+    if (IsIconic(hwnd)) return true;
     DDPIXELFORMAT format = {};
     format.dwSize = sizeof(format);
     if (FAILED(surface->GetPixelFormat(&format)) || !t5c::render::IsGameRgb565(format))
@@ -110,7 +111,10 @@ bool PresentRgb565WithGdi(HWND hwnd, LPDIRECTDRAWSURFACE surface) {
             info.masks[2] = format.dwBBitMask;
             HDC dc = ::GetDC(hwnd);
             if (dc) {
-                int rows = StretchDIBits(dc, 0, 0, rect.right, rect.bottom, 0, 0,
+                const auto v = t5c::render::FitOutputViewport(desc.dwWidth, desc.dwHeight, rect.right, rect.bottom);
+                if (v.width != rect.right || v.height != rect.bottom)
+                    FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+                int rows = StretchDIBits(dc, v.x, v.y, v.width, v.height, 0, 0,
                     desc.dwWidth, desc.dwHeight, packed.data(),
                     reinterpret_cast<const BITMAPINFO*>(&info), DIB_RGB_COLORS, SRCCOPY);
                 ::ReleaseDC(hwnd, dc);
@@ -205,6 +209,7 @@ HRESULT IDirectXDraw::CreateDirectX(HWND hwnd, int ScreenX, int ScreenY, int Scr
           t5c::render::TraceRenderLaunch("sdl3", "required SDL3 game input failed; refusing to enter game");
           return E_ABORT;
       }
+      t5c::platform::WindowHost().SetLogicalFrameSize(g_Global.GetDisplayW(), g_Global.GetDisplayH());
       OldScreenX = GetSystemMetrics(SM_CXSCREEN);
       OldScreenY = GetSystemMetrics(SM_CYSCREEN);
       HDC desktop = ::GetDC(NULL);

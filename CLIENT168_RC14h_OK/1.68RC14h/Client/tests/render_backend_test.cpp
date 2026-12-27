@@ -92,6 +92,22 @@ extern "C" int T5C_RUST_CALL t5c_png_fit_rgb16(
 
 int main(int argc, char** argv) {
     assert(argc == 2);
+    const auto viewport=FitOutputViewport(1280,800,2560,1440);
+    assert(viewport.x==128 && viewport.y==0 && viewport.width==2304 && viewport.height==1440);
+    int vx=0,vy=0;
+    assert(!MapOutputPoint(viewport,1280,800,127,720,vx,vy));
+    assert(!MapOutputPoint(viewport,1280,800,2432,720,vx,vy));
+    assert(MapOutputPoint(viewport,1280,800,128,0,vx,vy) && vx==0 && vy==0);
+    assert(MapOutputPoint(viewport,1280,800,2431,1439,vx,vy) && vx==1279 && vy==799);
+    const auto square=FitOutputViewport(1280,800,800,800);
+    assert(square.x==0 && square.y==150 && square.width==800 && square.height==500);
+    assert(!MapOutputPoint(square,1280,800,400,149,vx,vy));
+    assert(MapOutputPoint(square,1280,800,400,400,vx,vy) && vx==640 && vy==400);
+    const auto exact=FitOutputViewport(1280,720,2560,1440);
+    assert(exact.x==0 && exact.y==0 && exact.width==2560 && exact.height==1440);
+    assert(FitOutputViewport(1280,800,1281,800).x==0);
+    assert(FitOutputViewport(0,800,100,100).width==0);
+    assert(FitOutputViewport(1280,800,1,1).height==1);
     // Initial world loading: missing art has no delay, a redraw or second
     // phase does not restart the timer, and only the initial world frame ends it.
     WorldLoadingVisibility visibility;
