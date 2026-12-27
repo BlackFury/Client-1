@@ -2098,7 +2098,11 @@ void TFCSocket::MenuThread(void)
          break;
          case TFC_SPLASH://OKOKOK
             DXDClear();
-            Splash.DrawSpriteN(0, 0, &vsffx);
+            if (Splash.m_lpV2SpriteInfo) {
+                const int x = (g_Global.GetScreenW() - static_cast<int>(Splash.GetWidth())) / 2;
+                const int y = (g_Global.GetScreenH() - static_cast<int>(Splash.GetHeight())) / 2;
+                Splash.DrawSpriteN(x, y, &vsffx);
+            }
             Frame++;
             if (Frame > 50) //BLBLB on avance plus vite que 100
             {

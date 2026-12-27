@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include "TileSet.h"
 #include "WorldCapture.h"
+#include "RenderBackend.h"
 
 #include "IDirectXImage.h"
 
@@ -4903,7 +4904,9 @@ void TileSet::SetPosition(int NewX, int NewY, int NewWorld, BOOL F,BOOL ForceNam
 	// Initialise 
 	for (i = 0; i < ViewWidth+Square+Square; i++) {
 		for (j = 0; j < ViewHeight+Square+Square; j++) {
-			CompiledView[i+j*(ViewWidth+Square+Square)] = VirtualView[i-1-(ViewWidth>>1)-Square+xPos+(j-2-(ViewHeight>>1)-Square+yPos)*VirtualWidth];
+			CompiledView[i+j*(ViewWidth+Square+Square)] = t5c::render::VirtualMapTile(
+				VirtualView, VirtualWidth, VirtualHeight,
+				i-1-(ViewWidth>>1)-Square+xPos, j-2-(ViewHeight>>1)-Square+yPos, 20);
 		}
 	}
 
@@ -11606,8 +11609,10 @@ bool TileSet::DrawTileSet (int xScreen, int yScreen, int TileSet, RECT *Clip, RE
 
 void TileSet::ReloadMap(void) {
 // Does Virtual Map Need Reload ?
-	if (xPos > (VirtualWidth-ViewWidth-2) || yPos > (VirtualHeight-ViewHeight-2) || xPos < ViewWidth+1 || 
-		yPos < ViewHeight+1) {
+	const int marginX = t5c::render::VirtualMapReloadMargin(VirtualWidth, ViewWidth, Square);
+	const int marginY = t5c::render::VirtualMapReloadMargin(VirtualHeight, ViewHeight, Square);
+	if (xPos > VirtualWidth-1-marginX || yPos > VirtualHeight-1-marginY ||
+		xPos < marginX || yPos < marginY) {
 		// Need Relead ?
 		xPos = VirtualWidth  >> 1;
 		yPos = VirtualHeight >> 1;
@@ -12403,12 +12408,9 @@ void TileSet::CompileView(int Direction) {
    try {
    for (i = 0; i < ViewWidth+Square+Square; i++) {
 		for (j = 0; j < ViewHeight+Square+Square; j++) {
-			if (i-1-(ViewWidth>>1)-Square+xPos < 0 || i-1-(ViewWidth>>1)-Square+xPos > 3071 || 
-            j-2-(ViewHeight>>1)-Square+yPos < 0 || j-2-(ViewHeight>>1)-Square+yPos > 3071) {
-            CompiledView[i+j*(ViewWidth+Square+Square)] = 20;
-         } else {
-            CompiledView[i+j*(ViewWidth+Square+Square)] = VirtualView[i-1-(ViewWidth>>1)-Square+xPos+(j-2-(ViewHeight>>1)-Square+yPos)*VirtualWidth];
-         }
+         CompiledView[i+j*(ViewWidth+Square+Square)] = t5c::render::VirtualMapTile(
+             VirtualView, VirtualWidth, VirtualHeight,
+             i-1-(ViewWidth>>1)-Square+xPos, j-2-(ViewHeight>>1)-Square+yPos, 20);
       } 
 	} 
    } catch (...) {

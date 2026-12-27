@@ -148,6 +148,41 @@ int LoadBackgroundVariant(int preferred, TryLoad tryLoad) {
     return 0;
 }
 
+// Experimental native field-of-view budget. Keep terrain (logical+96),
+// legacy signed-char tile counts and the 2048-pixel GPU world limit safe.
+// Logical and display dimensions must be identical and whole tile multiples.
+inline FrameSize NativeViewFrameSize(FrameSize requested, int availableWidth, int availableHeight) {
+    if (availableWidth <= 0 || availableHeight <= 0) return requested;
+    const int maxWidth = 1920, maxHeight = 1200;
+    const int budgetWidth = availableWidth < maxWidth ? availableWidth : maxWidth;
+    const int budgetHeight = availableHeight < maxHeight ? availableHeight : maxHeight;
+    const auto fit = FitOutputViewport(availableWidth, availableHeight, budgetWidth, budgetHeight);
+    const FrameSize native = {fit.width / 32 * 32, fit.height / 16 * 16};
+    // This opt-in must not unexpectedly reduce the player's existing view.
+    if (native.width < requested.width || native.height < requested.height ||
+        native.width < 1024 || native.height < 640) return requested;
+    return native;
+}
+
+// The cached map consists of four 128x128 blocks; the loader rounds its
+// origin to a block boundary. The outer look-ahead padding may extend
+// beyond it, particularly with a large viewport. Never index a foreign row.
+inline unsigned short VirtualMapTile(const unsigned short* tiles, int width, int height,
+    int x, int y, unsigned short outside) {
+    return tiles && x >= 0 && y >= 0 && x < width && y < height ?
+        tiles[static_cast<std::size_t>(y) * width + x] : outside;
+}
+
+// Keep reload thresholds just inside the alignment range (center +/- 64
+// for the 256x256 cache), otherwise an aligned reload can repeat every step.
+inline int VirtualMapReloadMargin(int cacheSide, int viewTiles, int padding) {
+    const int legacy = viewTiles + 2;
+    const int lookAhead = viewTiles / 2 + padding + 2;
+    const int desired = legacy > lookAhead ? legacy : lookAhead;
+    const int maxMargin = cacheSide / 4 - 1;
+    return desired < maxMargin ? desired : maxMargin;
+}
+
 enum class LoadingScreenKind { Startup, World };
 
 // Historical installations name initial and world loading artwork ISP*.PCX

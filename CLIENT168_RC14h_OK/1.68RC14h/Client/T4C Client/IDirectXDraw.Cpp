@@ -56,6 +56,33 @@ NativeFrameBackend nativeFrames;
 WgpuBridge wgpuPresentation;
 
 void ConfigureGameWindow(HWND hwnd) {
+    if (t5c::render::ReadLaunchOptions().nativeView) {
+        POINT center = {GetSystemMetrics(SM_CXSCREEN)/2, GetSystemMetrics(SM_CYSCREEN)/2};
+        const HMONITOR monitor = MonitorFromPoint(center, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO info = {};
+        info.cbSize = sizeof(info);
+        RECT chrome = {0,0,0,0};
+        const DWORD style = static_cast<DWORD>(GetWindowLongPtr(hwnd,GWL_STYLE));
+        const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtr(hwnd,GWL_EXSTYLE));
+        if (monitor && GetMonitorInfoW(monitor,&info) &&
+            AdjustWindowRectEx(&chrome,style,FALSE,exStyle)) {
+            const int cw = chrome.right-chrome.left, ch = chrome.bottom-chrome.top;
+            const int workW = info.rcWork.right-info.rcWork.left;
+            const int workH = info.rcWork.bottom-info.rcWork.top;
+            const int logicalW = g_Global.GetDisplayW(), logicalH = g_Global.GetDisplayH();
+            const auto view = t5c::render::FitOutputViewport(logicalW,logicalH,
+                workW-cw < logicalW ? workW-cw : logicalW,
+                workH-ch < logicalH ? workH-ch : logicalH);
+            if (view.width && view.height) {
+                const int w=view.width+cw,h=view.height+ch;
+                if (SetWindowPos(hwnd,NULL,info.rcWork.left+(workW-w)/2,
+                    info.rcWork.top+(workH-h)/2,w,h,SWP_NOZORDER|SWP_FRAMECHANGED)) {
+                    ShowWindow(hwnd,SW_SHOW);
+                    return;
+                }
+            }
+        }
+    }
    //SetWindowPos(hwnd,NULL,0,0,g_Global.GetDisplayW(),g_Global.GetDisplayH(),SWP_DRAWFRAME); // steph désactivation
    SetWindowPos(hwnd, NULL, (GetSystemMetrics(SM_CXSCREEN) - g_Global.GetScreenW()) / 2, (GetSystemMetrics(SM_CYSCREEN) - g_Global.GetScreenH()) / 4, g_Global.GetDisplayW(), g_Global.GetDisplayH(), SWP_DRAWFRAME); // steph ajout
 

@@ -2075,7 +2075,7 @@ void InitializeTFCData(void)
 				const t5c::render::LaunchOptions renderOptions = t5c::render::ReadLaunchOptions();
 				t5c::render::FrameSize requested = {pLauncher->GetWidth(), pLauncher->GetHeight()};
 				t5c::render::FrameSize selected = requested;
-				if (renderOptions.wgpu && renderOptions.borderless) {
+				if (renderOptions.wgpu && (renderOptions.borderless || renderOptions.nativeView)) {
 					// The legacy CreateDirectX positions the game on the primary
 					// monitor. Use that monitor before creating logical surfaces.
 					POINT center = {GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2};
@@ -2085,9 +2085,24 @@ void InitializeTFCData(void)
 					if (monitor && GetMonitorInfoW(monitor, &info)) {
 						int monitorWidth = info.rcMonitor.right - info.rcMonitor.left;
 						int monitorHeight = info.rcMonitor.bottom - info.rcMonitor.top;
-						selected = t5c::render::BorderlessFrameSize(requested, monitorWidth, monitorHeight);
-						char message[160] = {};
-						sprintf_s(message, sizeof(message), "borderless logical frame %dx%d -> %dx%d for monitor %dx%d",
+						if (renderOptions.nativeView) {
+							int availableWidth = monitorWidth, availableHeight = monitorHeight;
+							if (!renderOptions.borderless) {
+								// Reserve the Win32 non-client area before allocating
+								// logical surfaces for an ordinary resizable window.
+								RECT chrome = {0,0,0,0};
+								if (AdjustWindowRectEx(&chrome, WS_OVERLAPPEDWINDOW, FALSE, 0)) {
+									availableWidth = info.rcWork.right - info.rcWork.left - (chrome.right - chrome.left);
+									availableHeight = info.rcWork.bottom - info.rcWork.top - (chrome.bottom - chrome.top);
+								}
+							}
+							selected = t5c::render::NativeViewFrameSize(requested, availableWidth, availableHeight);
+						} else {
+							selected = t5c::render::BorderlessFrameSize(requested, monitorWidth, monitorHeight);
+						}
+						char message[192] = {};
+						sprintf_s(message, sizeof(message), "%s logical frame %dx%d -> %dx%d for monitor %dx%d",
+							renderOptions.nativeView ? "native-view" : "borderless",
 							requested.width, requested.height, selected.width, selected.height, monitorWidth, monitorHeight);
 						t5c::render::TraceRenderLaunch("launcher", message);
 					}
@@ -2858,13 +2873,16 @@ void InitializeTFCData(void)
      Splash.LoadSprite("T4COption");
      */
 	 
-     char strNameTmp2[128];
-     //char strNameTmpP[128];
-     sprintf(strNameTmp2,"T4COption%d",g_Global.GetScreenW());
-     //sprintf(strNameTmpP,"T4COption%dP",g_Global.GetScreenW());
-     //SplashP.LoadPalette(strNameTmpP);
-     //Splash.m_pRefDataPal = SplashP.lpSpritePal;
-     Splash.LoadSprite(strNameTmp2);
+     // Larger logical frames do not have a dedicated legacy splash.
+     // Keep the original art at its native size, centered on the new frame.
+     char strNameTmp2[128] = {};
+     const int splashWidths[] = {g_Global.GetScreenW(), 1280, 1024, 800, 640};
+     for (int candidate : splashWidths) {
+         sprintf_s(strNameTmp2,sizeof(strNameTmp2),"T4COption%d",candidate);
+         if (!g_V2Database.HasSprite(strNameTmp2)) continue;
+         Splash.LoadSprite(strNameTmp2);
+         if (Splash.m_lpV2SpriteInfo) break;
+     }
 	 
 	 
      
