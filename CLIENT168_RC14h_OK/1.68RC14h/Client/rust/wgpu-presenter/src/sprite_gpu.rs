@@ -389,13 +389,14 @@ mod tests {
                     ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
                 let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("persistent debug overlay"),
                     color_attachments:&attachments,depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
-                assert_eq!(debug.draw(&mut pass,1,[6,3]).0,1);
-                assert_eq!(layer.draw(&mut pass,count,[6,3]).0,1);
+                pass.set_viewport(1.0,1.0,6.0,3.0,0.0,1.0);
+                assert_eq!(debug.draw_in_viewport(&mut pass,1,[1,1,6,3]).0,1);
+                assert_eq!(layer.draw_in_viewport(&mut pass,count,[1,1,6,3]).0,1);
             }
             encoder.copy_texture_to_buffer(
                 wgpu::ImageCopyTexture{texture:&target,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
-                wgpu::ImageCopyBuffer{buffer:&read,layout:wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(256),rows_per_image:Some(3)}},
-                wgpu::Extent3d{width:6,height:3,depth_or_array_layers:1});
+                wgpu::ImageCopyBuffer{buffer:&read,layout:wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(256),rows_per_image:Some(5)}},
+                wgpu::Extent3d{width:8,height:5,depth_or_array_layers:1});
             queue.submit(Some(encoder.finish()));
             let slice=read.slice(..);
             let (tx,rx)=std::sync::mpsc::channel();
@@ -403,10 +404,13 @@ mod tests {
             device.poll(wgpu::Maintain::Wait);
             rx.recv().unwrap().unwrap();
             let data=slice.get_mapped_range();
-            assert_eq!(&data[0..4],if replay==0 {&[0,0,255,255]} else {&[255,0,0,255]});
-            assert_eq!(&data[8..12],&[0,255,0,255]); // cached overlay
-            assert_eq!(&data[12..16],&[0,0,0,255]); // outside HUD
-            assert_eq!(&data[20..24],if replay==0 {&[0,0,0,255]} else {&[0,0,255,255]});
+            let pixel=|x:usize,y:usize| &data[y*256+x*4..y*256+x*4+4];
+            assert_eq!(pixel(1,1),if replay==0 {&[0,0,255,255]} else {&[255,0,0,255]});
+            assert_eq!(pixel(3,1),&[0,255,0,255]); // cached overlay
+            assert_eq!(pixel(4,1),&[0,0,0,255]); // outside HUD
+            assert_eq!(pixel(6,1),if replay==0 {&[0,0,0,255]} else {&[0,0,255,255]});
+            assert_eq!(pixel(0,1),&[0,0,0,255]); // outside fitted viewport
+            assert_eq!(pixel(7,1),&[0,0,0,255]);
             drop(data);read.unmap();
         }
         eprintln!("Persistent independent debug layer and cursor priority passed ({:?}).",adapter.get_info().backend);
