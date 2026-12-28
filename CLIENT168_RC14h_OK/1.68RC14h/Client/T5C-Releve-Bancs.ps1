@@ -44,7 +44,13 @@ if(!$CollectOnly){
 } elseif(!(Test-Path -LiteralPath $session -PathType Container)){throw 'Session absente.'}
 Write-Host 'Collecte : lecture des preuves natives.'
 function Read-Tsv([string]$path){
-    if(Test-Path -LiteralPath $path -PathType Leaf){Import-Csv -LiteralPath $path -Delimiter "`t" -Encoding Default}
+    if(Test-Path -LiteralPath $path -PathType Leaf){
+        foreach($row in @(Import-Csv -LiteralPath $path -Delimiter "`t" -Encoding Default)){
+            $clean=[ordered]@{}
+            foreach($property in $row.PSObject.Properties){$clean[$property.Name]=[string]$property.Value}
+            [pscustomobject]$clean
+        }
+    }
 }
 function Read-RootTsv([string]$name){Read-Tsv (Join-Path $session $name)}
 function Png-Valid([string]$file,[int]$type){
@@ -65,13 +71,13 @@ $baselinePath=Join-Path $session 'inventory-baseline.json'
 $baseline=if(Test-Path -LiteralPath $baselinePath){Get-Content -LiteralPath $baselinePath -Raw|ConvertFrom-Json}else{$null}
 $inventory=@(foreach($n in $inventoryNames){
     $p=Join-Path $root $n; if(!(Test-Path -LiteralPath $p)){continue}
-    $lines=@(Get-Content -LiteralPath $p);$first=0
+    $lines=[IO.File]::ReadAllLines($p);$first=0
     if($baseline){$prop=$baseline.PSObject.Properties[$n];if($prop){$first=[int]$prop.Value}}
     for($i=0;$i -lt $lines.Count;$i++){
         $v=$lines[$i] -split "`t"
         if($v.Count -ge 4 -and $v[3] -ceq 'Chairs 1'){
             $provenance=if(!$baseline){'baseline-unknown'}elseif($lines.Count -lt $first){'inventory-truncated'}elseif($i -ge $first){'appended-this-session'}else{'previous-session'}
-            [pscustomobject]@{file=$n;line=$i+1;provenance=$provenance;stem=$v[0];width=$v[1];height=$v[2];name=$v[3];original_line=$lines[$i]}
+            [pscustomobject]@{file=[string]$n;line=[int]($i+1);provenance=[string]$provenance;stem=[string]$v[0];width=[string]$v[1];height=[string]$v[2];name=[string]$v[3];original_line=[string]$lines[$i]}
         }
     }
 })
@@ -204,8 +210,8 @@ $manifest=[ordered]@{schema='T5C-bancs-v1';session=$SessionId;startup_verified=$
       reason='target-not-prelight: current resident sprite HD replacement does not intercept cached terrain draws';
       master=if($verified.Count){'336 x 240 px (4x84x60)'}else{'pending verified 84x60 source'};
       future='Tileset.cpp SPEC_MARBLE_BANC and SPEC_MARBLE_BANC_I / terrain assembly. A name-wide replacement affects all occurrences; per-location needs placement key. Preserve mirror, offsets, clipping and light.'}}
-Write-Host 'Collecte : ecriture du manifeste.'
-$manifest|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $session 'manifest.json') -Encoding UTF8
+Write-Host 'Collecte : ecriture du manifeste (donnees uniquement).'
+$manifest|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $session 'manifest.json') -Encoding UTF8
 $bilan=@(
  'T5C - Bancs exterieurs du temple de Lighthaven'
  "Session : $SessionId"
