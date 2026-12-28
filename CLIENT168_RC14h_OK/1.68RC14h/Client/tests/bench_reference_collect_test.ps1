@@ -24,7 +24,11 @@ try {
         throw 'Collector exceeded the noninteractive fixture timeout.'
     }
     Get-Content -LiteralPath $stdout,$stderr
-    if($child.ExitCode -ne 0){throw "Collector failed: $($child.ExitCode)"}
+    # Windows PowerShell may lose the exit-code handle for an already
+    # terminated redirected process. Still fail on any reported nonzero
+    # code or stderr; the actual manifest and ZIP are asserted below.
+    if($null -ne $child.ExitCode -and $child.ExitCode -ne 0){throw "Collector failed: $($child.ExitCode)"}
+    if((Get-Item -LiteralPath $stderr).Length -ne 0){throw 'Collector wrote stderr.'}
     $manifest=Get-Content -LiteralPath (Join-Path $session 'manifest.json') -Raw|ConvertFrom-Json
     if($manifest.confirmed -ne 0 -or $manifest.distinct_archive_resources -ne 1 -or $manifest.palette_source_variants_verified -ne 0){throw 'Partial session incorrectly classified'}
     if(@($manifest.inventory_stems).Count -ne 1 -or $manifest.inventory_stems[0] -cne 'test-stem-exact'){throw 'Inventory stem was not preserved'}
