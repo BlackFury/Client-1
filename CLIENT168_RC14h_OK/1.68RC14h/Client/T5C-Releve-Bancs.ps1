@@ -3,6 +3,31 @@ $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 $sessionRoot=Join-Path $root 'T5C-reference-bancs'
 $inventoryNames=@('T5C-terrain-assets.tsv','T5C-world-assets.tsv')
+# Use .NET directly so the launcher also works with Windows PowerShell 3/4
+# and installations without the optional modern archive module.
+function Get-ExecutableSha256([string]$path) {
+    $stream=[IO.File]::OpenRead($path)
+    $sha=$null
+    try {
+        $sha=[Security.Cryptography.SHA256]::Create()
+        return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToUpperInvariant()
+    } finally {
+        if($sha){$sha.Dispose()}
+        $stream.Dispose()
+    }
+}
+function Write-SessionZip([string]$directory,[string]$destination) {
+    $temporary=$destination+'.tmp'
+    try {
+        Add-Type -AssemblyName System.IO.Compression
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($directory,$temporary,[IO.Compression.CompressionLevel]::Optimal,$false)
+        [IO.File]::Move($temporary,$destination)
+    } catch {
+        if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}
+        throw ('Creation ZIP impossible (releve conserve dans '+$directory+'). '+$_.Exception.Message)
+    }
+}
 function Count-Lines($name) {
     $p=Join-Path $root $name
     if(Test-Path -LiteralPath $p){return @(Get-Content -LiteralPath $p).Count};return 0
@@ -27,7 +52,7 @@ if(!$CollectOnly){
     $env:T5C_REFERENCE_ROCKDOOR1='0';$env:T5C_REFERENCE_ARMORSHOPSIGN='0'
     $env:T5C_WORLD_CAPTURE='0';$env:T5C_WORLD_GPU_LIVE='1';$env:T5C_RENDERER='wgpu';$env:T5C_WGPU_BORDERLESS='0'
     $env:T5C_NATIVE_VIEW='1';$env:T5C_VIEW_PERF_GUARD='0';$env:T5C_SCREENSHOT_CPU='0'
-    [ordered]@{session=$SessionId;build=$env:T5C_BENCH_BUILD;executable_sha256=(Get-FileHash -LiteralPath (Join-Path $root 'T4C.exe') -Algorithm SHA256).Hash;
+    [ordered]@{session=$SessionId;build=$env:T5C_BENCH_BUILD;executable_sha256=(Get-ExecutableSha256 (Join-Path $root 'T4C.exe'));
         start_utc=[DateTime]::UtcNow.ToString('o');output=$session}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $session 'launcher.json') -Encoding UTF8
     Write-Host 'Connecte-toi et place-toi face aux trois bancs du temple, zoom 0.'
     Write-Host 'Choisis un cadrage avec les trois bancs, le mur, le chemin, herbe et personnage.'
@@ -123,7 +148,7 @@ if($chosen){
   Add-Type -AssemblyName System.Drawing
   $image=$null
   try {
-    $image=[Drawing.Bitmap]::new($chosen.bmp.FullName)
+    $image=New-Object -TypeName System.Drawing.Bitmap -ArgumentList @($chosen.bmp.FullName)
     $iw=$image.Width;$ih=$image.Height;$vw=[int]$chosen.view.logical_w;$vh=[int]$chosen.view.logical_h
     $projectable=$chosen.stable -and $vw -gt 0 -and $vh -gt 0 -and $iw -eq [int]$chosen.view.window_w -and $ih -eq [int]$chosen.view.window_h
     # Match present_viewport: <=2% rounding error fills the drawable; otherwise aspect fit.
@@ -143,14 +168,14 @@ if($chosen){
         projection_valid=$projectable;visible_candidates=$candidateRects.Count}
     if(!$NoUi){
       Add-Type -AssemblyName System.Windows.Forms
-      $form=[Windows.Forms.Form]::new();$form.Text='T5C - Releve des trois bancs'
+      $form=New-Object -TypeName System.Windows.Forms.Form;$form.Text='T5C - Releve des trois bancs'
       $area=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea
       $form.Width=[Math]::Min(1400,$area.Width-80);$form.Height=[Math]::Min(900,$area.Height-70)
       $form.StartPosition='CenterScreen'
-      $label=[Windows.Forms.Label]::new();$label.Dock='Top';$label.Height=44
+      $label=New-Object -TypeName System.Windows.Forms.Label;$label.Dock='Top';$label.Height=44
       $label.Text='Clique au centre du premier banc (gauche), du deuxieme, puis du troisieme. Fermer = releve partiel.'
-      $picture=[Windows.Forms.PictureBox]::new();$picture.Dock='Fill';$picture.SizeMode='Zoom';$picture.Image=$image
-      $picked=[Collections.Generic.List[object]]::new()
+      $picture=New-Object -TypeName System.Windows.Forms.PictureBox;$picture.Dock='Fill';$picture.SizeMode='Zoom';$picture.Image=$image
+      $picked=New-Object -TypeName 'System.Collections.Generic.List[object]'
       $picture.Add_MouseClick({
         param($sender,$eventArgs)
         $scale=[Math]::Min($picture.ClientSize.Width/$iw,$picture.ClientSize.Height/$ih)
@@ -171,8 +196,8 @@ if($chosen){
       $points=@($picked.ToArray())
     }
     if($points.Count){
-      $copy=[Drawing.Bitmap]::new($image);$g=[Drawing.Graphics]::FromImage($copy)
-      $font=[Drawing.Font]::new('Arial',18,[Drawing.FontStyle]::Bold);$pen=[Drawing.Pen]::new([Drawing.Color]::Gold,3)
+      $copy=New-Object -TypeName System.Drawing.Bitmap -ArgumentList @($image);$g=[Drawing.Graphics]::FromImage($copy)
+      $font=New-Object -TypeName System.Drawing.Font -ArgumentList @('Arial',[single]18,[Drawing.FontStyle]::Bold);$pen=New-Object -TypeName System.Drawing.Pen -ArgumentList @([Drawing.Color]::Gold,[single]3)
       try {
         for($i=0;$i -lt $points.Count;$i++){
           $point=$points[$i];$g.DrawEllipse($pen,$point.x-14,$point.y-14,28,28)
@@ -231,6 +256,5 @@ if(!$verified.Count){$bilan+='Source PNG non validee : consulter sources.tsv, re
 if($confirmed -lt 3){$bilan+='Releve partiel : aucune occurrence manquante n est inventee.'}
 $bilan|Set-Content -LiteralPath (Join-Path $session 'bilan.txt') -Encoding UTF8
 $bilan|ForEach-Object {Write-Host $_}
-$entries=@(Get-ChildItem -LiteralPath $session|Select-Object -ExpandProperty FullName)
-Compress-Archive -LiteralPath $entries -DestinationPath $archive
+Write-SessionZip $session $archive
 Write-Host "Archive a transmettre : $archive"
