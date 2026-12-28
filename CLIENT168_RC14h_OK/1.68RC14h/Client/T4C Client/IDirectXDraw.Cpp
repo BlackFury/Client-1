@@ -285,6 +285,7 @@ bool IDirectXDraw::InstallNativeFrame(LPDIRECTDRAWSURFACE surface) {
     desc.dwSize=sizeof(desc);
     if (!surface || FAILED(surface->GetSurfaceDesc(&desc)) ||
         !t5c::render::IsGameRgb565(desc.ddpfPixelFormat)) return false;
+    wgpuPresentation.AsyncWorldBarrier(); // invalidate old geometry and finish the in-flight present
     surface->AddRef();
     auto oldBack=lpBackBuffer, oldFront=lpFrontBuffer;
     lpBackBuffer=lpFrontBuffer=surface;
@@ -365,8 +366,9 @@ void IDirectXDraw::FlipWithOverlay(t5c::render::StaticSpriteBatch& sprites) {
 }
 
 // Retain the completed GPU scene only after successful full composition.
-bool IDirectXDraw::FlipWorldWithOverlay(t5c::render::StaticSpriteBatch& sprites,bool cursor,int x,int y) {
+bool IDirectXDraw::FlipWorldWithOverlay(t5c::render::StaticSpriteBatch& sprites,bool cursor,int x,int y,bool allowAsync) {
     if (!lpBackBuffer) return false;
+    if(allowAsync && wgpuPresentation.TrySubmitWorld(siGethWnd(),lpBackBuffer,sprites,cursor,x,y)) return true;
     if (sprites.Size()) {
         if (wgpuPresentation.TryPresent(siGethWnd(),lpBackBuffer,&sprites,cursor,x,y))
             return wgpuPresentation.CanRefresh();
@@ -375,6 +377,9 @@ bool IDirectXDraw::FlipWorldWithOverlay(t5c::render::StaticSpriteBatch& sprites,
     Flip();
     return false;
 }
+bool IDirectXDraw::AsyncWorldEnabled() {return wgpuPresentation.AsyncWorldEnabled();}
+void IDirectXDraw::SuspendAsyncWorld() {wgpuPresentation.SuspendAsyncWorld();}
+void IDirectXDraw::UpdateAsyncWorldCursor(int x,int y) {wgpuPresentation.UpdateAsyncCursor(x,y);}
 bool IDirectXDraw::RefreshWorld(int x,int y) {
     return wgpuPresentation.TryRefresh(siGethWnd(),x,y);
 }

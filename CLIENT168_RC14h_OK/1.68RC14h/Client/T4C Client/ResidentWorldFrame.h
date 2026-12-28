@@ -36,7 +36,15 @@ struct ResidentWorldFrame {
     unsigned width=0,height=0,mode=0,mask=0,shift=0;
     unsigned cropX=0,cropY=0,cropW=0,cropH=0;
     bool Zoomed() const { return cropX!=0 || cropY!=0 || cropW!=width || cropH!=height; }
-    bool ready=false;
+    bool ready=false,preparePending=false;
+    void PrepareForGpu() {
+        if(!preparePending) return;
+        preparePending=false;
+        const auto started=std::chrono::steady_clock::now();
+        sprites.Prepare(source,width,height);
+        sprites.prepareUs=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-started).count());
+    }
 };
 inline ResidentWorldFrame& ResidentFrame() {
     static thread_local ResidentWorldFrame frame;
@@ -61,7 +69,7 @@ inline ScreenshotRequest& FrameScreenshot() {
     static thread_local ScreenshotRequest request;
     return request;
 }
-inline void ClearResidentFrame() { auto& f=ResidentFrame();f.ready=false;f.sprites.Reset();WorldMotion().Reset(); }
+inline void ClearResidentFrame() { auto& f=ResidentFrame();f.ready=false;f.preparePending=false;f.sprites.Reset();WorldMotion().Reset(); }
 
 // The old light loops operate on aligned 2x2 logical pixels. Limit this
 // migration to the full-frame, zero-offset path before the zoom stretch. Other geometry
@@ -72,7 +80,7 @@ public:
         long sp,long dp,const unsigned short* light,unsigned w,unsigned h,
         bool simple,bool geometrySupported) : dest_(dst),pitch_(dp) {
         auto& f=ResidentFrame();
-        f.ready=false;
+        f.ready=false;f.preparePending=false;
         if (!ResidentWorldEnabled()) return;
         if (!geometrySupported || !src || !dst || !light ||
             w<2 || h<2 || w>2048 || h>2048 || (w&1) || (h&1) ||
@@ -112,10 +120,9 @@ public:
             f.cropX=f.cropY=0;f.cropW=w;f.cropH=h;
             // Prepare alters only the immutable upload copy, never the CPU surface.
             if (ResidentSpritesEnabled()) {
-                const auto started=std::chrono::steady_clock::now();
-                f.sprites.Prepare(f.source,w,h);
-                f.sprites.prepareUs=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::steady_clock::now()-started).count());
+                // Capture ends here. Ownership and the packed common shadow
+                // mask are prepared from this immutable frame by the presenter.
+                f.sprites.Seal();f.preparePending=true;
             }
             active_=true;
         } catch (...) { active_=false; }

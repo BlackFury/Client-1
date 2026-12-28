@@ -126,6 +126,7 @@ public:
     // reads it as base, so no additional full-frame conflict cleanup is needed.
     // Only the copied prelight upload is cleared; the live CPU surface, its
     // lighting reference, and the complete final fallback remain untouched.
+    void Seal() {sealed_=true;}
     bool Prepare(std::vector<unsigned char>& source,unsigned w,unsigned h) {
         commonShadows.Finish(source,w,h);
         sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=shadowOwned=layerActors=layerShadows=0;owners.clear();

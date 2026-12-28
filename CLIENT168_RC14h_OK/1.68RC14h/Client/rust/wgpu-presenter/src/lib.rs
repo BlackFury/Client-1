@@ -601,14 +601,16 @@ mod windows_presenter {
         // A successful original presentation owns all immutable resources.
         // Re-use the exact composed light/reference textures and ordered
         // overlay slots, moving only the proven GPU cursor at their tail.
-        fn refresh_world(&mut self,width:u32,height:u32,delta:[i32;2])->bool {
+        fn refresh_world(&mut self,width:u32,height:u32,delta:Option<[i32;2]>)->bool {
             let Some((resident_ready,count))=self.replay else {return false;};
             if (width,height)!=(self.config.width,self.config.height) || self.failed.load(Ordering::Acquire) {
                 self.replay=None;return false;
             }
             let Some(frame)=self.frame.as_ref() else {return false;};
-            let Some(layer)=self.sprites.as_mut() else {return false;};
-            if !layer.move_cursor(&self.queue,count,delta) {self.replay=None;return false;}
+            if let Some(delta)=delta {
+                let Some(layer)=self.sprites.as_mut() else {return false;};
+                if !layer.move_cursor(&self.queue,count,delta) {self.replay=None;return false;}
+            }
             let output=match self.surface.get_current_texture() {
                 Ok(output)=>output,Err(_)=>{self.replay=None;return false;}
             };
@@ -634,7 +636,7 @@ mod windows_presenter {
                 if self.debug_frame==[frame.width,frame.height] {
                     if let Some(debug)=&self.debug_layer {debug.draw_in_viewport(&mut pass,1,viewport);}
                 }
-                layer.draw_in_viewport(&mut pass,count,viewport);
+                if let Some(layer)=&self.sprites {layer.draw_in_viewport(&mut pass,count,viewport);}
             }
             self.queue.submit(Some(encoder.finish()));
             output.present();
@@ -1130,11 +1132,22 @@ mod windows_presenter {
     pub unsafe extern "C" fn t5c_wgpu_refresh_world(handle:*mut c_void,w:u32,h:u32,dx:i32,dy:i32)->i32 {
         if handle.is_null() {return 0;}
         match catch_unwind(AssertUnwindSafe(|| {
-            unsafe {&mut *handle.cast::<Presenter>()}.refresh_world(w,h,[dx,dy])
+            unsafe {&mut *handle.cast::<Presenter>()}.refresh_world(w,h,Some([dx,dy]))
         })) {
             Ok(true)=>1,Ok(false)=>0,
             Err(_)=>{log("cached world refresh panic; resume full frames");0}
         }
+    }
+
+    // A zoomed frame, hidden/nondeferred cursor or static overlay can
+    // still be presented at the independent cadence without moving a
+    // sprite that has not been proven to be the cursor.
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_refresh_world_static(handle:*mut c_void,w:u32,h:u32)->i32 {
+        if handle.is_null() {return 0;}
+        match catch_unwind(AssertUnwindSafe(|| {
+            unsafe {&mut *handle.cast::<Presenter>()}.refresh_world(w,h,None)
+        })) {Ok(true)=>1,Ok(false)=>0,Err(_)=>{log("static cached world refresh panic");0}}
     }
 
     #[no_mangle]
@@ -1155,6 +1168,7 @@ mod windows_presenter {
             unsafe {
                 assert_eq!(t5c_wgpu_upload(ptr::null_mut(), ptr::null(), 0, 1, 1, 2, 16, 0xf800, 0x07e0, 31), 0);
                 assert_eq!(t5c_wgpu_present(ptr::null_mut(), 1, 1), 0);
+                assert_eq!(t5c_wgpu_refresh_world_static(ptr::null_mut(),1,1),0);
                 assert_eq!(t5c_wgpu_presented_count(ptr::null_mut()),0);
                 assert_eq!(t5c_wgpu_refresh_world(ptr::null_mut(),640,480,0,0),0);
                 assert_eq!(t5c_wgpu_debug_bitmap(ptr::null_mut(),ptr::null(),0,1,1),0);

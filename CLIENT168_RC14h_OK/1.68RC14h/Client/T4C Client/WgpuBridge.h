@@ -13,6 +13,11 @@
 #include "RustAssetPacks.h"
 #include "DebugOverlay.h"
 #include "ReferenceLogBudget.h"
+#include "AsyncWorldMailbox.h"
+#include <thread>
+#include <atomic>
+#include <array>
+#include <utility>
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
@@ -29,6 +34,7 @@ class WgpuBridge {
     typedef int (__cdecl *WorldCropFn)(void*,unsigned,unsigned,unsigned,unsigned);
     typedef unsigned long long (__cdecl *PresentedCountFn)(void*);
     typedef int (__cdecl *RefreshFn)(void*,unsigned,unsigned,int,int);
+    typedef int (__cdecl *RefreshStaticFn)(void*,unsigned,unsigned);
     typedef int (__cdecl *MotionFn)(void*,unsigned,unsigned,int,int,unsigned long long,
         const t5c::render::MotionActor*,unsigned);
     typedef int (__cdecl *MotionTaggedFn)(void*,unsigned,unsigned,int,int,unsigned long long,
@@ -74,6 +80,7 @@ class WgpuBridge {
     WorldCropFn worldCrop_=nullptr;
     PresentedCountFn presentedCount_=nullptr;
     RefreshFn refresh_=nullptr;
+    RefreshStaticFn refreshStatic_=nullptr;
     MotionFn motion_=nullptr;
     MotionTaggedFn motionTagged_=nullptr;
     bool refreshReady_=false,refreshLogged_=false;
@@ -103,6 +110,38 @@ class WgpuBridge {
     bool residentSpritesMissingLogged_=false;
     HWND hwnd_;
 
+    struct PixelSnapshot {
+        std::vector<unsigned char> bytes;
+        unsigned width=0,height=0,bits=0,red=0,green=0,blue=0;
+        size_t pitch=0;
+    };
+    struct OverlaySnapshot {
+        PixelSnapshot legacy;
+        t5c::render::OverlayGeometry geometry={},nativeGeometry={};
+        std::vector<unsigned char> rgba;
+        unsigned rgbaW=0,rgbaH=0,low=0,high=0;
+        bool keyed=false,interfaceSprite=false;
+    };
+    struct AsyncFrame {
+        PixelSnapshot frame;
+        std::array<OverlaySnapshot,8> overlays;
+        size_t overlayCount=0;
+        t5c::render::ResidentWorldFrame world;
+        t5c::render::MotionFrame motion;
+        unsigned outputW=0,outputH=0;
+        int cursorX=0,cursorY=0;
+        bool cursor=false;
+        std::uint64_t submittedUs=0;
+    };
+    using Mailbox=t5c::render::AsyncWorldMailbox<AsyncFrame>;
+    Mailbox mailbox_;
+    std::thread renderWorker_;
+    std::atomic<bool> asyncEnabled_{false};
+    static std::uint64_t ClockUs() {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+            Mailbox::Clock::now().time_since_epoch()).count());
+    }
+
     static void Log(const char* message) {
         t5c::render::TraceRenderLaunch("bridge", message);
     }
@@ -127,6 +166,7 @@ class WgpuBridge {
         worldCrop_=reinterpret_cast<WorldCropFn>(GetProcAddress(dll_,"t5c_wgpu_world_crop"));
         presentedCount_=reinterpret_cast<PresentedCountFn>(GetProcAddress(dll_,"t5c_wgpu_presented_count"));
         refresh_=reinterpret_cast<RefreshFn>(GetProcAddress(dll_,"t5c_wgpu_refresh_world"));
+        refreshStatic_=reinterpret_cast<RefreshStaticFn>(GetProcAddress(dll_,"t5c_wgpu_refresh_world_static"));
         motion_=reinterpret_cast<MotionFn>(GetProcAddress(dll_,"t5c_wgpu_world_motion"));
         motionTagged_=reinterpret_cast<MotionTaggedFn>(GetProcAddress(dll_,"t5c_wgpu_world_motion_tagged"));
         debugBitmap_=reinterpret_cast<DebugBitmapFn>(GetProcAddress(dll_,"t5c_wgpu_debug_bitmap"));
@@ -154,6 +194,8 @@ class WgpuBridge {
     }
 
     void Disable(const char* reason) {
+        asyncEnabled_.store(false);
+        mailbox_.Pause();
         refreshReady_=false;
         debugOverlay_.Stop();
         Log(reason);
@@ -164,134 +206,15 @@ class WgpuBridge {
         }
     }
 
-
-public:
-    WgpuBridge() : active_(0), dll_(NULL), presenter_(NULL), create_(NULL), upload_(NULL),
-        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), queueRgba_(NULL), nativeSpriteEnabled_(false), spriteEnabled_(true), destroy_(NULL), worldProbe_(NULL), worldBatchProbe_(NULL), worldProbeFailed_(false), hwnd_(NULL) {
-        InitializeCriticalSection(&lock_);
-    }
-
-    ~WgpuBridge() {
-        // Normal shutdown uses Stop() before the native surfaces and the HWND are released.
-        if (presenter_) destroy_(presenter_);
-        DeleteCriticalSection(&lock_);
-    }
-
-    void Start(HWND hwnd, bool windowed, int srcWidth, int srcHeight) {
-        const t5c::render::LaunchOptions options = t5c::render::ReadLaunchOptions();
-        if (!options.wgpu) {
-            Log("wgpu disabled; using native GDI fallback");
-            return;
-        }
-        Guard guard(lock_);
-        Log("experimental renderer requested");
-        if (!windowed) {
-            Log("wgpu start rejected: unexpected exclusive surface mode");
-            return;
-        }
-        // raw-window-handle requires a valid HWND on its owner thread during
-        // creation. All later calls are serialized through this bridge.
-        if (!hwnd || GetWindowThreadProcessId(hwnd, NULL) != GetCurrentThreadId()) {
-            Log("using native GDI fallback: window is not on initialization thread");
-            return;
-        }
-        int drawableW = 0, drawableH = 0;
-        auto& host = t5c::platform::WindowHost();
-        // The game initializes the SDL3 input host independently of the
-        // choice of presenter. Failure to create wgpu never disables input.
-        if (!host.DrawableSize(hwnd, drawableW, drawableH)) {
-            Log("using native GDI fallback: window drawable unavailable");
-            return;
-        }
-        if (!Load()) {
-            Log("using native GDI fallback: presenter DLL unavailable");
-            return;
-        }
-        char spriteOption[8] = {};
-        spriteEnabled_ = !(GetEnvironmentVariableA("T5C_GPU_SPRITES", spriteOption, sizeof(spriteOption)) == 1 &&
-            spriteOption[0] == '0') && (queueSprite_ || uploadSprite_);
-        Log(spriteEnabled_ ? "static GPU sprite layer available" : "static GPU sprite layer disabled or unavailable");
-        nativeSpriteEnabled_ = spriteEnabled_ && queueRgba_;
-        Log(nativeSpriteEnabled_ ? "native RGBA8 sprite ABI available" :
-            "native RGBA8 sprite ABI disabled or unavailable; historical cursor preserved");
-        residentWorldFailed_=false;residentStaged_=0;residentSpritesStaged_=0;residentSpritesMissingLogged_=false;
-        if (t5c::render::ResidentWorldEnabled())
-            Log(residentWorld_ ? "resident world lighting ABI available" : "resident world ABI missing; CPU frame fallback");
-        if (t5c::render::ResidentSpritesEnabled())
-            Log(residentSprites_ ? "resident mixed RAW/NCK sprite ownership ABI available" :
-                "resident mixed ABI missing; full CPU fallback for sprite frames");
-        Log("initial wgpu drawable size supplied by SDL3");
-        hwnd_ = hwnd;
-        presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
-            static_cast<unsigned>(drawableW), static_cast<unsigned>(drawableH));
-        if (!presenter_) {
-            Log("using native GDI fallback: wgpu initialization failed");
-            return;
-        }
-        if (options.debugOverlay) {
-            if (presentedCount_ && debugBitmap_ && debugOverlay_.Start())
-                Log("debug overlay enabled; isolated persistent GPU texture, asynchronous 1 Hz telemetry");
-            else Log("debug overlay unavailable; gameplay unchanged");
-        }
-        if (options.borderless && !host.Borderless()) host.ToggleBorderless();
-        host.DrainEvents(); // observe any initial borderless resize before the game loop
-        InterlockedExchange(&active_, 1);
-        t5c::diagnostics::StartWatchdog(hwnd);
-    }
-
-    bool TryPresent(HWND hwnd, LPDIRECTDRAWSURFACE surface,
-                    const t5c::render::StaticSpriteBatch* sprites = nullptr,bool retainCursor=false,int cursorX=0,int cursorY=0) {
-        if (!InterlockedCompareExchange(&active_, 0, 0)) return false;
-        Guard guard(lock_);
-        refreshReady_=false;
-        if (!presenter_ || hwnd != hwnd_) return false;
-        if (sprites && (!spriteEnabled_ || !sprites->Size() ||
-            (!queueSprite_ && (!uploadSprite_ || sprites->Size() != 1)))) return false;
-        RECT rect = {};
-        if (IsIconic(hwnd) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0)
-            return true; // do not present into a minimized/zero-sized surface
-
-        DDPIXELFORMAT format = {};
-        format.dwSize = sizeof(format);
-        if (!surface || surface->GetPixelFormat(&format) != DD_OK ||
-            !(format.dwFlags & DDPF_RGB) || (format.dwRGBBitCount != 16 && format.dwRGBBitCount != 32)) {
-            Disable("falling back to native GDI: unsupported frame format");
-            return false;
-        }
-        DDSURFACEDESC desc = {};
-        desc.dwSize = sizeof(desc);
-        if (surface->Lock(NULL, &desc, DDLOCK_WAIT | DDLOCK_READONLY, NULL) != DD_OK) {
-            Disable("falling back to native GDI: cannot read completed frame");
-            return false;
-        }
-        bool uploaded = false;
-        // Restrict geometry and calculate only the accessible visible rows.
-        // Rust copies the pixels before returning, while the lock is held.
-        const unsigned bytesPerPixel = format.dwRGBBitCount / 8;
-        if (desc.lpSurface && desc.dwWidth > 0 && desc.dwHeight > 0 &&
-            desc.dwWidth <= 8192 && desc.dwHeight <= 8192 && desc.lPitch > 0 &&
-            static_cast<unsigned>(desc.lPitch) >= desc.dwWidth * bytesPerPixel) {
-            const unsigned __int64 needed = static_cast<unsigned __int64>(desc.dwHeight - 1) *
-                static_cast<unsigned>(desc.lPitch) + desc.dwWidth * bytesPerPixel;
-            if (needed <= static_cast<size_t>(-1) / 2) {
-                uploaded = upload_(presenter_, static_cast<const unsigned char*>(desc.lpSurface),
-                    static_cast<size_t>(needed), desc.dwWidth, desc.dwHeight, static_cast<size_t>(desc.lPitch),
-                    format.dwRGBBitCount, format.dwRBitMask, format.dwGBitMask, format.dwBBitMask) != 0;
-            }
-        }
-        // Never hold the surface lock during swap-chain acquisition/present.
-        HRESULT unlockResult = surface->Unlock(desc.lpSurface);
-        if (!uploaded || unlockResult != DD_OK) {
-            Disable("falling back to native GDI: upload or presentation failed");
-            return false;
-        }
+    bool StageResident(t5c::render::ResidentWorldFrame& world,unsigned width,unsigned height,
+                       const t5c::render::MotionFrame& motion,bool retainCursor) {
         // A stage is single-use and follows the exact CPU frame upload.
         // Old DLLs or unsupported zoom/geometry retain the complete CPU base.
-        auto& world=t5c::render::ResidentFrame();
         if (world.ready) {
             world.ready=false;
+            try {world.PrepareForGpu();} catch(...) {Log("resident preparation failed; complete CPU frame retained");return true;}
             if (residentWorld_ && !residentWorldFailed_ &&
-                world.width==desc.dwWidth && world.height==desc.dwHeight && (!world.Zoomed() || worldCrop_)) {
+                world.width==width && world.height==height && (!world.Zoomed() || worldCrop_)) {
                 const auto& nck=world.sprites;
                 // The pre-light upload contains holes only for validated owned
                 // pixels. Never send that source to an old/non-sprite ABI.
@@ -376,7 +299,6 @@ public:
                                     nck.hdEffects,nck.hdOccluded);Log(msg);
                             }
                         }
-                        const auto& motion=t5c::render::WorldMotion();
                         // Stage only complete, unzoomed resident world updates
                         // eligible for retained-cursor high-frequency presents.
                         if (retainCursor && !world.Zoomed() && !nck.hdEffects && !nck.hdOccluded && motion_ && motion.ready) {
@@ -413,6 +335,358 @@ public:
                 }
             }
         }
+        return true;
+    }
+
+
+    static bool CopySurface(LPDIRECTDRAWSURFACE surface,PixelSnapshot& out,unsigned wantedW=0,unsigned wantedH=0) {
+        DDPIXELFORMAT format={};format.dwSize=sizeof(format);
+        if(!surface || surface->GetPixelFormat(&format)!=DD_OK || !(format.dwFlags&DDPF_RGB) ||
+            (format.dwRGBBitCount!=16 && format.dwRGBBitCount!=32)) return false;
+        DDSURFACEDESC d={};d.dwSize=sizeof(d);
+        if(surface->Lock(NULL,&d,DDLOCK_WAIT|DDLOCK_READONLY,NULL)!=DD_OK) return false;
+        bool ok=false;
+        try {
+            const unsigned w=wantedW?wantedW:d.dwWidth,h=wantedH?wantedH:d.dwHeight;
+            const size_t row=static_cast<size_t>(w)*(format.dwRGBBitCount/8);
+            if(d.lpSurface && w && h && w<=2048 && h<=2048 && w<=d.dwWidth && h<=d.dwHeight &&
+                d.lPitch>0 && static_cast<size_t>(d.lPitch)>=row && (!wantedW || format.dwRGBBitCount==16)) {
+                out.bytes.resize(row*h);
+                const auto* src=static_cast<const unsigned char*>(d.lpSurface);
+                if(static_cast<size_t>(d.lPitch)==row) std::memcpy(out.bytes.data(),src,row*h);
+                else for(unsigned y=0;y<h;++y) std::memcpy(out.bytes.data()+y*row,src+y*static_cast<size_t>(d.lPitch),row);
+                out.width=w;out.height=h;out.pitch=row;out.bits=format.dwRGBBitCount;
+                out.red=format.dwRBitMask;out.green=format.dwGBitMask;out.blue=format.dwBBitMask;
+                ok=true;
+            }
+        } catch(...) {ok=false;}
+        return surface->Unlock(d.lpSurface)==DD_OK && ok;
+    }
+
+    bool UploadFrame(const PixelSnapshot& f) {
+        return upload_(presenter_,f.bytes.data(),f.bytes.size(),f.width,f.height,f.pitch,
+            f.bits,f.red,f.green,f.blue)!=0;
+    }
+    bool UploadPacketOverlays(const AsyncFrame& packet) {
+        if(packet.overlayCount && (!spriteEnabled_ || !queueSprite_)) return false;
+        for(size_t i=0;i<packet.overlayCount;++i) {
+            const auto& o=packet.overlays[i];
+            if(nativeSpriteEnabled_ && !o.rgba.empty()) {
+                const auto& g=o.nativeGeometry;
+                if(queueRgba_(presenter_,o.rgba.data(),o.rgba.size(),o.rgbaW,o.rgbaH,
+                    static_cast<size_t>(o.rgbaW)*4,g.originX,g.originY,g.destination.left,g.destination.top,
+                    g.destination.right,g.destination.bottom,0u)) continue;
+                nativeSpriteEnabled_=false;
+                return false; // discard an incomplete sprite tail; next frame uses the sync replay
+            }
+            const auto& f=o.legacy;const auto& g=o.geometry;
+            if(!queueSprite_(presenter_,f.bytes.data(),f.bytes.size(),f.width,f.height,f.pitch,
+                g.originX,g.originY,g.destination.left,g.destination.top,g.destination.right,g.destination.bottom,
+                o.keyed?1u:0u,o.low,o.high,o.interfaceSprite?1u:0u)) {
+                spriteEnabled_=false;return false;
+            }
+        }
+        return true;
+    }
+    void UpdateDebug(unsigned w,unsigned h) {
+        if(debugOverlay_.Active() && !debugOverlay_.Update(w,h,[&](const unsigned char* pixels,size_t len,unsigned bw,unsigned bh) {
+            return debugBitmap_(presenter_,pixels,len,bw,bh)!=0;
+        })) {
+            debugOverlay_.Stop();Log("debug bitmap rejected; overlay disabled, gameplay unchanged");
+        }
+    }
+    bool CurrentDrawable(unsigned w,unsigned h) const {
+        RECT r={};
+        return hwnd_ && !IsIconic(hwnd_) && GetClientRect(hwnd_,&r) && r.right>0 && r.bottom>0 &&
+            static_cast<unsigned>(r.right)==w && static_cast<unsigned>(r.bottom)==h;
+    }
+    void AsyncFailure(const char* reason) {
+        asyncEnabled_.store(false);
+        mailbox_.Pause();
+        refreshReady_=false;
+        Log(reason);
+    }
+    void WorkerLoop() {
+        const auto period=std::chrono::microseconds(16667);
+        auto deadline=Mailbox::Clock::now();
+        std::uint64_t replayEpoch=0,full=0,extra=0,skipped=0,fullUs=0,refreshUs=0,ageUs=0;
+        unsigned replayW=0,replayH=0;int lastX=0,lastY=0;
+        bool replay=false,moveCursor=false;
+        std::uint64_t lastReport=ClockUs();
+        Log("async-render: dedicated GPU presenter running, 60 Hz target, one pending latest snapshot");
+        try {
+            for(;;) {
+                auto work=mailbox_.Wait(deadline);
+                if(work.stopped) break;
+                {
+                    Guard guard(lock_); // only presenter access is serialized, not world snapshots
+                    if(!asyncEnabled_.load() || !presenter_ || !mailbox_.Current(work.epoch)) {
+                        replay=false;
+                    } else if(work.frame) {
+                        auto& f=*work.frame;
+                        replay=false;
+                        if(!CurrentDrawable(f.outputW,f.outputH)) {
+                            ++skipped;
+                        } else {
+                            const auto begin=ClockUs();
+                            const auto before=presentedCount_(presenter_);
+                            if(!UploadFrame(f.frame)) {
+                                AsyncFailure("async-render: frame upload failed, synchronous fallback");
+                            } else {
+                                // A rejected resident/crop stage restarts from the complete CPU base.
+                                // Never submit an incomplete resident or overlay packet.
+                                bool staged=StageResident(f.world,f.frame.width,f.frame.height,f.motion,f.cursor);
+                                if(!staged) staged=UploadFrame(f.frame);
+                                if(!staged || !UploadPacketOverlays(f)) {
+                                    AsyncFailure("async-render: stage rejected, synchronous fallback");
+                                } else {
+                                    UpdateDebug(f.frame.width,f.frame.height);
+                                    // A capture, logical resize or transition may have invalidated
+                                    // this generation during the GPU uploads. Recheck before present.
+                                    if(mailbox_.Current(work.epoch) && CurrentDrawable(f.outputW,f.outputH)) {
+                                        if(!present_(presenter_,f.outputW,f.outputH)) {
+                                            AsyncFailure("async-render: presentation failed, synchronous fallback");
+                                        } else if(presentedCount_(presenter_)!=before) {
+                                            replay=true;replayEpoch=work.epoch;replayW=f.outputW;replayH=f.outputH;
+                                            lastX=f.cursorX;lastY=f.cursorY;moveCursor=f.cursor && !f.world.Zoomed();
+                                            ++full;fullUs+=ClockUs()-begin;ageUs+=begin-f.submittedUs;
+                                            if(debugOverlay_.Active()) debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
+                                            t5c::diagnostics::FramePresented();
+                                        } else ++skipped;
+                                    } else ++skipped;
+                                }
+                            }
+                        }
+                    } else if(replay && replayEpoch==work.epoch && CurrentDrawable(replayW,replayH)) {
+                        const auto start=ClockUs();
+                        const bool ok=moveCursor && refresh_ ?
+                            refresh_(presenter_,replayW,replayH,work.cursorX-lastX,work.cursorY-lastY)!=0 :
+                            refreshStatic_(presenter_,replayW,replayH)!=0;
+                        if(ok) {
+                            if(moveCursor) {lastX=work.cursorX;lastY=work.cursorY;}
+                            ++extra;refreshUs+=ClockUs()-start;
+                            t5c::debug::CountExtraPresent();
+                            if(debugOverlay_.Active()) debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
+                            t5c::diagnostics::FramePresented();
+                        } else {replay=false;++skipped;}
+                    } else replay=false;
+                }
+                mailbox_.Recycle(std::move(work.frame));
+                const auto now=ClockUs();
+                if(now-lastReport>=5000000 && (full||extra||skipped)) {
+                    const auto stats=mailbox_.GetStats();
+                    const auto elapsed=now-lastReport;
+                    char msg[320]={};
+                    sprintf_s(msg,sizeof(msg),"async-render: worker full=%llu cached=%llu dropped=%llu skipped=%llu submitted=%llu elapsed_us=%llu full_mean_us=%llu refresh_mean_us=%llu queue_mean_us=%llu",
+                        static_cast<unsigned long long>(full),static_cast<unsigned long long>(extra),
+                        static_cast<unsigned long long>(stats.replaced),static_cast<unsigned long long>(skipped),
+                        static_cast<unsigned long long>(stats.published),static_cast<unsigned long long>(elapsed),
+                        static_cast<unsigned long long>(full?fullUs/full:0),static_cast<unsigned long long>(extra?refreshUs/extra:0),
+                        static_cast<unsigned long long>(full?ageUs/full:0));
+                    Log(msg);lastReport=now;full=extra=skipped=fullUs=refreshUs=ageUs=0;
+                }
+                deadline+=period;
+                const auto clock=Mailbox::Clock::now();
+                if(deadline<clock) deadline=clock; // no accumulating catch-up frames
+            }
+        } catch(...) {
+            Guard guard(lock_);
+            AsyncFailure("async-render: worker exception, synchronous fallback");
+        }
+        Log("async-render: GPU presenter worker stopped");
+    }
+
+    void StartWorker(const t5c::render::LaunchOptions& options) {
+        // Keep diagnostic GPU probes and the legacy live patch path synchronous.
+        if(!options.world.live || options.world.capture || !refreshStatic_ || !refresh_ || !queueSprite_ ||
+            !presentedCount_ || t5c::render::EnvEquals("T5C_ASYNC_GPU","0") ||
+            t5c::render::EnvEquals("T5C_HIGH_REFRESH","0") ||
+            t5c::render::EnvEquals("T5C_WORLD_GPU_PATCH_LEGACY","1")) return;
+        mailbox_.Reset();
+        try {
+            asyncEnabled_.store(true);
+            renderWorker_=std::thread([this]{WorkerLoop();});
+        } catch(...) {asyncEnabled_.store(false);Log("async-render: worker creation failed, synchronous fallback");}
+    }
+    void StopWorker() {
+        asyncEnabled_.store(false);
+        mailbox_.Stop();
+        // Never join while holding the GPU lock.
+        if(renderWorker_.joinable()) renderWorker_.join();
+        mailbox_.Reset();
+    }
+
+public:
+    WgpuBridge() : active_(0), dll_(NULL), presenter_(NULL), create_(NULL), upload_(NULL),
+        present_(NULL), uploadSprite_(NULL), queueSprite_(NULL), queueRgba_(NULL), nativeSpriteEnabled_(false), spriteEnabled_(true), destroy_(NULL), worldProbe_(NULL), worldBatchProbe_(NULL), worldProbeFailed_(false), hwnd_(NULL) {
+        InitializeCriticalSection(&lock_);
+    }
+
+    ~WgpuBridge() {
+        // Normal shutdown uses Stop() before the native surfaces and the HWND are released.
+        StopWorker();
+        if (presenter_) destroy_(presenter_);
+        DeleteCriticalSection(&lock_);
+    }
+
+    void Start(HWND hwnd, bool windowed, int srcWidth, int srcHeight) {
+        const t5c::render::LaunchOptions options = t5c::render::ReadLaunchOptions();
+        if (!options.wgpu) {
+            Log("wgpu disabled; using native GDI fallback");
+            return;
+        }
+        Guard guard(lock_);
+        Log("experimental renderer requested");
+        if (!windowed) {
+            Log("wgpu start rejected: unexpected exclusive surface mode");
+            return;
+        }
+        // raw-window-handle requires a valid HWND on its owner thread during
+        // creation. All later calls are serialized through this bridge.
+        if (!hwnd || GetWindowThreadProcessId(hwnd, NULL) != GetCurrentThreadId()) {
+            Log("using native GDI fallback: window is not on initialization thread");
+            return;
+        }
+        int drawableW = 0, drawableH = 0;
+        auto& host = t5c::platform::WindowHost();
+        // The game initializes the SDL3 input host independently of the
+        // choice of presenter. Failure to create wgpu never disables input.
+        if (!host.DrawableSize(hwnd, drawableW, drawableH)) {
+            Log("using native GDI fallback: window drawable unavailable");
+            return;
+        }
+        if (!Load()) {
+            Log("using native GDI fallback: presenter DLL unavailable");
+            return;
+        }
+        char spriteOption[8] = {};
+        spriteEnabled_ = !(GetEnvironmentVariableA("T5C_GPU_SPRITES", spriteOption, sizeof(spriteOption)) == 1 &&
+            spriteOption[0] == '0') && (queueSprite_ || uploadSprite_);
+        Log(spriteEnabled_ ? "static GPU sprite layer available" : "static GPU sprite layer disabled or unavailable");
+        nativeSpriteEnabled_ = spriteEnabled_ && queueRgba_;
+        Log(nativeSpriteEnabled_ ? "native RGBA8 sprite ABI available" :
+            "native RGBA8 sprite ABI disabled or unavailable; historical cursor preserved");
+        residentWorldFailed_=false;residentStaged_=0;residentSpritesStaged_=0;residentSpritesMissingLogged_=false;
+        if (t5c::render::ResidentWorldEnabled())
+            Log(residentWorld_ ? "resident world lighting ABI available" : "resident world ABI missing; CPU frame fallback");
+        if (t5c::render::ResidentSpritesEnabled())
+            Log(residentSprites_ ? "resident mixed RAW/NCK sprite ownership ABI available" :
+                "resident mixed ABI missing; full CPU fallback for sprite frames");
+        Log("initial wgpu drawable size supplied by SDL3");
+        hwnd_ = hwnd;
+        presenter_ = create_(hwnd, reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
+            static_cast<unsigned>(drawableW), static_cast<unsigned>(drawableH));
+        if (!presenter_) {
+            Log("using native GDI fallback: wgpu initialization failed");
+            return;
+        }
+        if (options.debugOverlay) {
+            if (presentedCount_ && debugBitmap_ && debugOverlay_.Start())
+                Log("debug overlay enabled; isolated persistent GPU texture, asynchronous 1 Hz telemetry");
+            else Log("debug overlay unavailable; gameplay unchanged");
+        }
+        if (options.borderless && !host.Borderless()) host.ToggleBorderless();
+        host.DrainEvents(); // observe any initial borderless resize before the game loop
+        InterlockedExchange(&active_, 1);
+        t5c::diagnostics::StartWatchdog(hwnd);
+        StartWorker(options);
+    }
+
+
+    bool AsyncWorldEnabled() const {return asyncEnabled_.load();}
+    void SuspendAsyncWorld() {mailbox_.Pause();}
+    void AsyncWorldBarrier() {mailbox_.Pause();Guard guard(lock_);}
+    void UpdateAsyncCursor(int x,int y) {if(AsyncWorldEnabled()) mailbox_.SetCursor(x,y);}
+    // The historical thread snapshots complete immutable pixels; it never
+    // calls wgpu or waits for the swap chain in this normal world path.
+    bool TrySubmitWorld(HWND hwnd,LPDIRECTDRAWSURFACE surface,
+                        const t5c::render::StaticSpriteBatch& sprites,bool cursor,int x,int y) {
+        if(!AsyncWorldEnabled() || !InterlockedCompareExchange(&active_,0,0)) return false;
+        RECT rect={};
+        if(!hwnd || IsIconic(hwnd) || !GetClientRect(hwnd,&rect) || rect.right<=0 || rect.bottom<=0) {
+            SuspendAsyncWorld();return true;
+        }
+        try {
+            auto ticket=mailbox_.Acquire();
+            if(!ticket.frame) return false;
+            auto& f=*ticket.frame;
+            if(!CopySurface(surface,f.frame) || sprites.Size()>f.overlays.size()) return false;
+            f.outputW=static_cast<unsigned>(rect.right);f.outputH=static_cast<unsigned>(rect.bottom);
+            f.overlayCount=sprites.Size();f.cursor=cursor && f.overlayCount!=0;f.cursorX=x;f.cursorY=y;
+            for(size_t i=0;i<f.overlayCount;++i) {
+                const auto& sprite=sprites.At(i);auto& o=f.overlays[i];
+                if(!CopySurface(sprite.Surface(),o.legacy,sprite.Width(),sprite.Height())) return false;
+                o.geometry=sprite.Geometry();o.keyed=sprite.Keyed();o.interfaceSprite=sprite.InterfaceSprite();
+                const auto key=sprite.Key();o.low=key.dwColorSpaceLowValue;o.high=key.dwColorSpaceHighValue;
+                o.rgba.clear();const auto& png=sprite.Native();
+                if(png.pixels && png.width && png.height && png.width<=512 && png.height<=512 &&
+                    png.len==static_cast<size_t>(png.width)*png.height*4) {
+                    o.rgba.assign(png.pixels,png.pixels+png.len);o.rgbaW=png.width;o.rgbaH=png.height;
+                    o.nativeGeometry=sprite.NativeGeometry();
+                }
+            }
+            // Transfer large vectors rather than clone them. The recycled
+            // packet's allocations become the next legacy capture buffers.
+            auto& world=t5c::render::ResidentFrame();
+            if(world.ready) {
+                std::swap(f.world,world);
+                world.ready=false;
+            } else f.world.ready=false;
+            f.motion=t5c::render::WorldMotion();f.submittedUs=ClockUs();
+            if(!AsyncWorldEnabled()) return false;
+            return mailbox_.Publish(std::move(ticket),x,y);
+        } catch(...) {return false;}
+    }
+
+    bool TryPresent(HWND hwnd, LPDIRECTDRAWSURFACE surface,
+                    const t5c::render::StaticSpriteBatch* sprites = nullptr,bool retainCursor=false,int cursorX=0,int cursorY=0) {
+        SuspendAsyncWorld(); // synchronous screen/capture is a generation barrier
+        if (!InterlockedCompareExchange(&active_, 0, 0)) return false;
+        Guard guard(lock_);
+        refreshReady_=false;
+        if (!presenter_ || hwnd != hwnd_) return false;
+        if (sprites && (!spriteEnabled_ || !sprites->Size() ||
+            (!queueSprite_ && (!uploadSprite_ || sprites->Size() != 1)))) return false;
+        RECT rect = {};
+        if (IsIconic(hwnd) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0)
+            return true; // do not present into a minimized/zero-sized surface
+
+        DDPIXELFORMAT format = {};
+        format.dwSize = sizeof(format);
+        if (!surface || surface->GetPixelFormat(&format) != DD_OK ||
+            !(format.dwFlags & DDPF_RGB) || (format.dwRGBBitCount != 16 && format.dwRGBBitCount != 32)) {
+            Disable("falling back to native GDI: unsupported frame format");
+            return false;
+        }
+        DDSURFACEDESC desc = {};
+        desc.dwSize = sizeof(desc);
+        if (surface->Lock(NULL, &desc, DDLOCK_WAIT | DDLOCK_READONLY, NULL) != DD_OK) {
+            Disable("falling back to native GDI: cannot read completed frame");
+            return false;
+        }
+        bool uploaded = false;
+        // Restrict geometry and calculate only the accessible visible rows.
+        // Rust copies the pixels before returning, while the lock is held.
+        const unsigned bytesPerPixel = format.dwRGBBitCount / 8;
+        if (desc.lpSurface && desc.dwWidth > 0 && desc.dwHeight > 0 &&
+            desc.dwWidth <= 8192 && desc.dwHeight <= 8192 && desc.lPitch > 0 &&
+            static_cast<unsigned>(desc.lPitch) >= desc.dwWidth * bytesPerPixel) {
+            const unsigned __int64 needed = static_cast<unsigned __int64>(desc.dwHeight - 1) *
+                static_cast<unsigned>(desc.lPitch) + desc.dwWidth * bytesPerPixel;
+            if (needed <= static_cast<size_t>(-1) / 2) {
+                uploaded = upload_(presenter_, static_cast<const unsigned char*>(desc.lpSurface),
+                    static_cast<size_t>(needed), desc.dwWidth, desc.dwHeight, static_cast<size_t>(desc.lPitch),
+                    format.dwRGBBitCount, format.dwRBitMask, format.dwGBitMask, format.dwBBitMask) != 0;
+            }
+        }
+        // Never hold the surface lock during swap-chain acquisition/present.
+        HRESULT unlockResult = surface->Unlock(desc.lpSurface);
+        if (!uploaded || unlockResult != DD_OK) {
+            Disable("falling back to native GDI: upload or presentation failed");
+            return false;
+        }
+        auto& world=t5c::render::ResidentFrame();
+        if (!StageResident(world,desc.dwWidth,desc.dwHeight,t5c::render::WorldMotion(),retainCursor)) return false;
         for (std::size_t i = 0; sprites && i < sprites->Size(); ++i) {
             const auto* sprite = &sprites->At(i);
             const auto& png = sprite->Native();
@@ -593,6 +867,7 @@ public:
     }
 
     void Stop() {
+        StopWorker();
         Guard guard(lock_);
         refreshReady_=false;
         debugOverlay_.Stop();

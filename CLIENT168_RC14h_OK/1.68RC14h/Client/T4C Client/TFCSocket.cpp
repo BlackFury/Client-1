@@ -373,7 +373,11 @@ UINT WINAPI DrawThread(LPVOID pParam)
    t5c::render::FrameRefreshClock refreshClock;
    t5c::render::DynamicViewDebounce nativeResize;
    t5c::render::ViewPerformanceBudget viewBudget;
-   const bool performanceGuard=!t5c::render::EnvEquals("T5C_VIEW_PERF_GUARD","0");
+   // Preserve the maximal logical view in the new default asynchronous
+   // mode, even if it falls back to sync. Explicit opt-in restores the guard.
+   const bool performanceGuard=t5c::render::EnvEquals("T5C_VIEW_PERF_GUARD","1") ||
+       (t5c::render::EnvEquals("T5C_ASYNC_GPU","0") && !t5c::render::EnvEquals("T5C_VIEW_PERF_GUARD","0"));
+   bool firstWorldFrame=true;
    unsigned perfSamples=0;
    std::uint64_t perfWorld=0,perfUi=0,perfPresent=0;
    using PerfClock=std::chrono::steady_clock;
@@ -433,6 +437,9 @@ UINT WINAPI DrawThread(LPVOID pParam)
    while (!g_boQuitApp) 
    {
       g_App.LockDrawThread();
+      const bool normalAsyncWorld=g_Var.inGame && !g_Var.minimizeState && !NoDRAW && !WantPreGame &&
+          !QuitFirstLoop && !Custom.TakeScreenShot;
+      if(lpDXDirectDraw->AsyncWorldEnabled() && !normalAsyncWorld) lpDXDirectDraw->SuspendAsyncWorld();
 
       // Commit only between two complete world frames, after the window size
       // stabilizes. Do not interrupt a tile movement, loading, drag or click.
@@ -994,7 +1001,10 @@ UINT WINAPI DrawThread(LPVOID pParam)
          }
 
          const auto perfPresentStart=PerfClock::now();
-         const bool canRefresh=lpDXDirectDraw->FlipWorldWithOverlay(finalSprites,retainedCursor,cursorX,cursorY);
+         const bool allowAsync=highRefresh && !firstWorldFrame && !screenshot && normalAsyncWorld &&
+             g_Var.inGame && !g_Var.minimizeState && !NoDRAW && !WantPreGame && !QuitFirstLoop;
+         const bool canRefresh=lpDXDirectDraw->FlipWorldWithOverlay(finalSprites,retainedCursor,cursorX,cursorY,allowAsync);
+         firstWorldFrame=false;
          const auto perfEnd=PerfClock::now();
          if (!screenshot && g_Var.inGame && !NoDRAW && !WantPreGame && !g_Var.minimizeState) {
              perfWorld+=micros(perfStart,perfWorldEnd);
@@ -1011,6 +1021,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
                  t5c::render::TraceRenderLaunch("frame-performance",message);
                  perfSamples=0;perfWorld=perfUi=perfPresent=0;
              }
+             // Async mode preserves the requested logical view by default.
+             // The historical adaptive guard can still be explicitly requested.
              if(dynamicView && performanceGuard && !nativeResizeFailed) {
                  RECT client={};
                  if(GetClientRect(siGethWnd(),&client)) {
@@ -1083,7 +1095,14 @@ UINT WINAPI DrawThread(LPVOID pParam)
          const DWORD now=timeGetTime();
          const bool canIdleRefresh=highRefresh && !g_Var.minimizeState && g_Var.inGame && !NoDRAW && !WantPreGame &&
              !QuitFirstLoop && !Custom.TakeScreenShot;
-         if (canIdleRefresh && refreshClock.Due(now,tLastFrame,g_Var.tWaitFPSTime)) {
+         if (lpDXDirectDraw->AsyncWorldEnabled()) {
+            if(canIdleRefresh) {int cx=0,cy=0;Mouse2.GetPosition(&cx,&cy);lpDXDirectDraw->UpdateAsyncWorldCursor(cx,cy);}
+            else lpDXDirectDraw->SuspendAsyncWorld();
+            // The dedicated presenter owns the refresh deadline. Sleep only
+            // until the historical tick, without waiting for GPU work.
+            const DWORD elapsed=now-tLastFrame;
+            Sleep(elapsed>=g_Var.tWaitFPSTime || g_Var.tWaitFPSTime-elapsed<=5?1:5);
+         } else if (canIdleRefresh && refreshClock.Due(now,tLastFrame,g_Var.tWaitFPSTime)) {
             int cursorX=0,cursorY=0;
             Mouse2.GetPosition(&cursorX,&cursorY);
             const bool ok=lpDXDirectDraw->RefreshWorld(cursorX,cursorY);
@@ -1096,6 +1115,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
       
       g_App.UnlockDrawThread();
    }
+   lpDXDirectDraw->SuspendAsyncWorld();
    g_App.ExitThread(APP_DRAWING_THREAD);
    _endthreadex(1);
    return 1;
