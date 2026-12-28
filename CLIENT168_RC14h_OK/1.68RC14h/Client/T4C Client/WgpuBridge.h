@@ -299,8 +299,8 @@ class WgpuBridge {
                                     nck.hdEffects,nck.hdOccluded);Log(msg);
                             }
                         }
-                        // Stage only complete, unzoomed resident world updates
-                        // eligible for retained-cursor high-frequency presents.
+                        // Stage only complete, unzoomed resident world updates.
+                        // Async replay can interpolate even without a movable cursor.
                         if (retainCursor && !world.Zoomed() && !nck.hdEffects && !nck.hdOccluded && motion_ && motion.ready) {
                             static const bool actorIds=!t5c::render::EnvEquals("T5C_WORLD_GPU_ACTOR_IDS","0");
                             const bool tagged=actorIds && motionTagged_ && nck.owned &&
@@ -409,7 +409,11 @@ class WgpuBridge {
     void WorkerLoop() {
         const auto period=std::chrono::microseconds(16667);
         auto deadline=Mailbox::Clock::now();
-        std::uint64_t replayEpoch=0,full=0,extra=0,skipped=0,fullUs=0,refreshUs=0,ageUs=0;
+        std::uint64_t replayEpoch=0,replaySourceUs=0,full=0,extra=0,skipped=0,fullUs=0,refreshUs=0,ageUs=0;
+        // A stalled legacy thread must not look healthy merely because the
+        // presenter can keep replaying an old image. Normal 30 Hz updates
+        // renew this lease every ~30 ms; allow short hitch/loading margins.
+        constexpr std::uint64_t maxReplayAgeUs=500000;
         unsigned replayW=0,replayH=0;int lastX=0,lastY=0;
         bool replay=false,moveCursor=false;
         std::uint64_t lastReport=ClockUs();
@@ -425,7 +429,7 @@ class WgpuBridge {
                     } else if(work.frame) {
                         auto& f=*work.frame;
                         replay=false;
-                        if(!CurrentDrawable(f.outputW,f.outputH)) {
+                        if(!CurrentDrawable(f.outputW,f.outputH) || ClockUs()-f.submittedUs>maxReplayAgeUs) {
                             ++skipped;
                         } else {
                             const auto begin=ClockUs();
@@ -435,7 +439,7 @@ class WgpuBridge {
                             } else {
                                 // A rejected resident/crop stage restarts from the complete CPU base.
                                 // Never submit an incomplete resident or overlay packet.
-                                bool staged=StageResident(f.world,f.frame.width,f.frame.height,f.motion,f.cursor);
+                                bool staged=StageResident(f.world,f.frame.width,f.frame.height,f.motion,true);
                                 if(!staged) staged=UploadFrame(f.frame);
                                 if(!staged || !UploadPacketOverlays(f)) {
                                     AsyncFailure("async-render: stage rejected, synchronous fallback");
@@ -447,7 +451,7 @@ class WgpuBridge {
                                         if(!present_(presenter_,f.outputW,f.outputH)) {
                                             AsyncFailure("async-render: presentation failed, synchronous fallback");
                                         } else if(presentedCount_(presenter_)!=before) {
-                                            replay=true;replayEpoch=work.epoch;replayW=f.outputW;replayH=f.outputH;
+                                            replay=true;replayEpoch=work.epoch;replaySourceUs=f.submittedUs;replayW=f.outputW;replayH=f.outputH;
                                             lastX=f.cursorX;lastY=f.cursorY;moveCursor=f.cursor && !f.world.Zoomed();
                                             ++full;fullUs+=ClockUs()-begin;ageUs+=begin-f.submittedUs;
                                             if(debugOverlay_.Active()) debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
@@ -457,7 +461,7 @@ class WgpuBridge {
                                 }
                             }
                         }
-                    } else if(replay && replayEpoch==work.epoch && CurrentDrawable(replayW,replayH)) {
+                    } else if(replay && replayEpoch==work.epoch && ClockUs()-replaySourceUs<=maxReplayAgeUs && CurrentDrawable(replayW,replayH)) {
                         const auto start=ClockUs();
                         const bool ok=moveCursor && refresh_ ?
                             refresh_(presenter_,replayW,replayH,work.cursorX-lastX,work.cursorY-lastY)!=0 :
