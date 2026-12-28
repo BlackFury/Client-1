@@ -265,6 +265,22 @@ class WgpuBridge {
                                 const bool found=static_cast<bool>(asset);
                                 const bool uploaded=found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror,v.id)!=0;
                                 if(uploaded) ++accepted;
+                                if(a.name=="Chairs 1" && a.width==84 && a.height==60) {
+                                    const auto& d=nck.draws[i];
+                                    static thread_local t5c::reference_log::WindowBudget<8> benchSamples;
+                                    auto key=t5c::reference_log::Mix(2166136261u,uploaded?1u:0u);
+                                    for(const auto q:{d.x,d.y,d.width,d.height,a.cropX,a.cropY,a.mirror})
+                                        key=t5c::reference_log::Mix(key,q);
+                                    if(benchSamples.Accept(GetTickCount64(),key)) {
+                                        unsigned owners=0;
+                                        for(unsigned yy=0;yy<d.height;++yy) for(unsigned xx=0;xx<d.width;++xx) {
+                                            const auto o=nck.owners[static_cast<size_t>(d.y+yy)*world.width+d.x+xx];
+                                            if(o!=t5c::render::ResidentSpriteBatch::Conflict && (o&t5c::render::ResidentSpriteBatch::DrawMask)==i+1) ++owners;
+                                        }
+                                        char msg[256]={};sprintf_s(msg,sizeof(msg),"bench-terrain: stem=s-4368616972732031-84x60 found=%u gpu_staged=%u owned_pixels=%u dest=(%u,%u,%u,%u) crop=(%u,%u) mirror=%u presented=unverified",
+                                            found?1u:0u,uploaded?1u:0u,owners,d.x,d.y,d.width,d.height,a.cropX,a.cropY,a.mirror);Log(msg);
+                                    }
+                                }
                                 if(a.name=="RockDoor1" && a.width==40 && a.height==99 && t5c::render::EnvEquals("T5C_REFERENCE_ROCKDOOR1","1")) {
                                     // Sample before scanning ownership. The normal renderer and HD
                                     // staging still run every frame; only diagnostics are budgeted.

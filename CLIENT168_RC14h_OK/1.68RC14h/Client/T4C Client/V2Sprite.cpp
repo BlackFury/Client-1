@@ -755,6 +755,15 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
       }
    }
    
+   // Nonstandard RAW effects may touch pixels outside their keyed mask.
+   // Invalidate only the potentially affected rectangle; ordinary RAW
+   // and wrapped blits below use their real source/color-key coverage.
+   if(!Wrap && (FullScreen || bDither || boOutline || bSemiTrans || wTransOption>3 || Format!=0)) {
+      RECT affected=destRect;
+      if(FullScreen) {affected.left=affected.top=0;affected.right=affected.bottom=8192;}
+      else if(boOutline) {--affected.left;++affected.right;}
+      t5c::world_capture::FrameScope::TerrainUncertainWrite(ToBlit,affected);
+   }
    if (!Wrap) t5c::bench_reference::Placement(m_strName,destRect,sourceRect,FX->dwFX);
    if (!Wrap && t5c::sprite_reference::Enabled() && t5c::sprite_reference::Door(m_strName,m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight))
        t5c::world_capture::FrameScope::ReferencePlacement(ToBlit,destRect,sourceRect,FX2==1,FX->dwFX);
@@ -924,6 +933,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                Dest[i].bottom = Top  + ((Bottom-Top)*(100+Format)*3/200);
             }
             t5c::bench_reference::Placement(m_strName,Dest[i],Source[i],FX->dwFX);
+            t5c::world_capture::FrameScope::TerrainRawWrite(ToBlit,lpNewSurface,Dest[i],Source[i],m_lpV2SpriteInfo->Header.ushTransparency!=0);
             ToBlit->Blt(&Dest[i], lpNewSurface, &Source[i], DDBLT_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLT_KEYSRC : NULL), NULL);
          }
          
@@ -946,6 +956,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
             }
             
             t5c::bench_reference::Placement(m_strName,Dest[i],Source[i],FX->dwFX);
+            t5c::world_capture::FrameScope::TerrainRawWrite(ToBlit,lpSpriteSurface,Dest[i],Source[i],m_lpV2SpriteInfo->Header.ushTransparency!=0);
             ToBlit->Blt(&Dest[i], lpSpriteSurface, &Source[i], DDBLT_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLT_KEYSRC : NULL), NULL);
          } 
       }

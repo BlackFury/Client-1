@@ -4905,6 +4905,7 @@ void TileSet::SetPosition(int NewX, int NewY, int NewWorld, BOOL F,BOOL ForceNam
 }
 
 void TileSet::RebuildCurrentTerrain(BOOL F) {
+    t5c::world_capture::FrameScope::TerrainBenchReset();
     t5c::bench_reference::BeginMap(wPos,xPos,yPos,ViewWidth,ViewHeight,TileWidth,TileHeight);
     int i,j,xScreen,yScreen;
     RECT Clip;
@@ -5035,6 +5036,7 @@ void TileSet::RebuildCurrentTerrain(BOOL F) {
 		SourceRect[3].right  = SepX;
 		SourceRect[3].bottom = SepY;
 	const HRESULT benchCopy=lpSmoothSurface2->Blt(&SurfaceDest, lpFractalSurface, &SurfaceSource, DDBLT_WAIT, NULL);
+    t5c::world_capture::FrameScope::TerrainBenchCopy(benchCopy,SurfaceSource,SurfaceDest);
     t5c::bench_reference::FinishMap(benchCopy,SurfaceSource,SurfaceDest);
 
 	Objects.Lock(1011);
@@ -11639,8 +11641,10 @@ void TileSet::Switch2(void) {
 }
 
 void TileSet::Switch(void) {
-   for (int i = 0; i < 4; i++)	
-		lpSmoothSurface2->Blt(&DestRect[i], lpFractalSurface, &SourceRect[i], DDBLT_WAIT, NULL);
+   for (int i = 0; i < 4; i++) {
+        const HRESULT result=lpSmoothSurface2->Blt(&DestRect[i], lpFractalSurface, &SourceRect[i], DDBLT_WAIT, NULL);
+        t5c::world_capture::FrameScope::TerrainBenchCopy(result,SourceRect[i],DestRect[i]);
+   }
 	RealFading = SetFading;
 
 	Done2 = Done;
@@ -11793,6 +11797,7 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
           static_cast<int>(Player.yPos)*16-MovY2*Done2*TileSet::GetInstance()->GetMOVY());
       const HRESULT terrainResult=lpPreLightSurface->Blt(&ScreenDest, lpSmoothSurface2, &SmoothSource2, DDBLT_WAIT, NULL);
       capture.TerrainInitialized(terrainResult,ScreenDest);
+      capture.TerrainBenchPresent(terrainResult,SmoothSource2,ScreenDest);
       t5c::bench_reference::View(terrainResult,SmoothSource2,ScreenDest,Player.World,Player.xPos,Player.yPos);
    }
 

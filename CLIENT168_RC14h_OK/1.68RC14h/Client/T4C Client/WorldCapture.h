@@ -14,6 +14,8 @@
 #include "SpriteReferenceDiagnostic.h"
 #include "ArmorSignReference.h"
 #include "RustAssetPacks.h"
+#include "TerrainBenchCache.h"
+#include <mutex>
 
 namespace t5c { namespace world_capture {
 
@@ -24,19 +26,26 @@ class TerrainInventoryScope {
 public:
     explicit TerrainInventoryScope(LPDIRECTDRAWSURFACE target): previous_(Target()) {
         static const bool enabled=t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1");
-        Target()=enabled?target:nullptr;
+        Target()=(enabled || BenchEnabled())?target:nullptr;
     }
     ~TerrainInventoryScope() {Target()=previous_;}
     TerrainInventoryScope(const TerrainInventoryScope&)=delete;
     TerrainInventoryScope& operator=(const TerrainInventoryScope&)=delete;
     static void Observe(const CV2Sprite& sprite,const V2SPRITEFX* fx) {
-        if(!Target() || !fx || fx->lpDirectDrawSurface!=Target() || !sprite.m_lpV2SpriteInfo ||
+        static const bool enabled=t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1");
+        if(!enabled || !Target() || !fx || fx->lpDirectDrawSurface!=Target() || !sprite.m_lpV2SpriteInfo ||
            sprite.m_strName.empty() || (fx->dwFX&FX_NODRAW)) return;
         const auto& h=sprite.m_lpV2SpriteInfo->Header;
         t5c_terrain_asset_observed(reinterpret_cast<const unsigned char*>(sprite.m_strName.data()),
             sprite.m_strName.size(),h.dwWidth,h.dwHeight,h.dwCompType,h.ushTransparency,
             h.shOffX1,h.shOffY1,h.shOffX2,h.shOffY2,(fx->dwFX&FX_LEFTRIGHTMIRROR)?1u:0u,fx->lpWrapRect?1u:0u);
     }
+    static bool BenchEnabled() {
+        static const bool enabled=t5c::render::EnvEquals("T5C_WORLD_HD","1") &&
+            t5c::render::ResidentNckEnabled() && !t5c::render::EnvEquals("T5C_WORLD_HD_BENCH","0");
+        return enabled;
+    }
+    static bool BenchTarget(LPDIRECTDRAWSURFACE target) {return BenchEnabled() && target && target==Target();}
 private:
     static LPDIRECTDRAWSURFACE& Target() {static thread_local LPDIRECTDRAWSURFACE target=nullptr;return target;}
     LPDIRECTDRAWSURFACE previous_;
@@ -127,6 +136,85 @@ public:
             if(CopyRegion(preLight_,rect,batch.backdrop,BatchCapture::MaxSide)) batch.MarkBackdrop();
             else batch.backdrop.clear();
         }
+    }
+    // Track only the native assembly surface, never a second drawing of a tile.
+    static void TerrainBenchReset() {
+        if(!TerrainInventoryScope::BenchEnabled()) return;
+        auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
+        state.fractal.Reset();state.smooth.Reset();
+    }
+    static void TerrainBenchCopy(HRESULT hr,const RECT& src,const RECT& dst) {
+        if(!TerrainInventoryScope::BenchEnabled()) return;
+        auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
+        try {
+            if(hr==DD_OK) state.smooth.CopyFrom(state.fractal,BenchRect(src),BenchRect(dst));
+            else state.smooth.Erase(BenchRect(dst));
+        } catch(...) {state.smooth.Reset();}
+    }
+    void TerrainBenchPresent(HRESULT hr,const RECT& src,const RECT& dst) {
+        if(hr!=DD_OK || !resident_ || !TerrainInventoryScope::BenchEnabled()) return;
+        auto& state=BenchState();
+        try {
+            const auto source=BenchRect(src),destination=BenchRect(dst);
+            if(!source.valid() || !destination.valid() || source.r-source.l!=destination.r-destination.l ||
+                source.b-source.t!=destination.b-destination.t) return;
+            const int dx=destination.l-source.l,dy=destination.t-source.t;
+            auto& batch=t5c::render::ResidentFrame().sprites;
+            const t5c::terrain_bench::Rect frame={0,0,static_cast<int>(probeWidth_),static_cast<int>(probeHeight_)};
+            unsigned staged=0,pixels=0;
+            {
+                std::lock_guard<std::mutex> guard(state.mutex);
+                for(const auto& patch:state.smooth.Patches()) {
+                    auto r=t5c::terrain_bench::Intersection(source,patch.Bounds());
+                    if(!r.valid()) continue;
+                    r=t5c::terrain_bench::Intersection(frame,{r.l+dx,r.t+dy,r.r+dx,r.b+dy});
+                    if(!r.valid()) continue;
+                    // Bound the pilot and reserve the historical dynamic draw budget.
+                    if(staged>=4) break;
+                    const unsigned w=r.r-r.l,h=r.b-r.t;
+                    std::vector<unsigned char> mask(static_cast<size_t>(w)*h*4);
+                    unsigned count=0;
+                    for(int y=r.t;y<r.b;++y) for(int x=r.l;x<r.r;++x) {
+                        const auto* px=patch.Pixel(x-dx,y-dy);
+                        if(!px[3]) continue;
+                        std::copy(px,px+4,mask.data()+4*((y-r.t)*w+x-r.l));++count;
+                    }
+                    if(count && batch.AppendTerrain(mask.data(),mask.size(),r.l,r.t,w,h)) {
+                        batch.SetLastAsset("Chairs 1",84,60,r.l-dx-patch.x,r.t-dy-patch.y,patch.mirror);
+                        ++staged;pixels+=count;
+                    }
+                }
+            }
+            static thread_local unsigned previous=0;
+            if(staged && staged!=previous) {
+                char msg[160]={};sprintf_s(msg,sizeof(msg),"bench-terrain: visible_records=%u reference_pixels=%u (GPU staging separately reported)",staged,pixels);
+                t5c::render::TraceRenderLaunch("world-hd",msg);
+            }
+            previous=staged;
+        } catch(...) {} // CPU terrain is already intact
+    }
+    static void TerrainUncertainWrite(LPDIRECTDRAWSURFACE target,const RECT& dst) {
+        if(!TerrainInventoryScope::BenchTarget(target)) return;
+        auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
+        state.fractal.Erase(BenchRect(dst));
+    }
+    static void TerrainRawWrite(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
+                                const RECT& dst,const RECT& src,bool keyed) {
+        if(!TerrainInventoryScope::BenchTarget(target)) return;
+        const auto r=BenchRect(dst);
+        auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
+        if(!state.fractal.Intersects(r)) return;
+        if(!keyed) {state.fractal.Erase(r);return;}
+        DDCOLORKEY key={};std::vector<unsigned char> pixels;
+        if(!source || r.r-r.l!=src.right-src.left || r.b-r.t!=src.bottom-src.top ||
+            source->GetColorKey(DDCKEY_SRCBLT,&key)!=DD_OK || !CopyRegion(source,src,pixels,BatchCapture::MaxSprite)) {
+            state.fractal.Erase(r);return;
+        }
+        state.fractal.Occlude(r,[&](int x,int y) {
+            const size_t i=2*(static_cast<size_t>(y-r.t)*(r.r-r.l)+x-r.l);
+            const unsigned v=pixels[i]|(static_cast<unsigned>(pixels[i+1])<<8);
+            return v<key.dwColorSpaceLowValue || v>key.dwColorSpaceHighValue;
+        });
     }
     void TerrainInitialized(HRESULT result,const RECT& rect) {
         if (resident_ && result==DD_OK && rect.left==0 && rect.top==0 &&
@@ -303,6 +391,7 @@ public:
     // corrections/clipping. Never suppress the CPU draw; keep its HRESULT.
     static HRESULT RawBlt(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
                           RECT& destination,RECT& sourceRect,bool keyed,bool simple,const std::string& name,unsigned logicalW,unsigned logicalH,bool mirrored=false) {
+        TerrainRawWrite(target,source,destination,sourceRect,keyed);
         const DWORD flags=DDBLTFAST_WAIT | (keyed ? DDBLTFAST_SRCCOLORKEY : 0);
         auto* current=Active();
         auto rawDraw=[&]() {
@@ -405,6 +494,63 @@ public:
     static HRESULT NckDraw(LPDIRECTDRAWSURFACE target,const BYTE* data,size_t dataLen,
                           const BYTE* palette,const NckDrawParams& params,const std::string& name,unsigned logicalW) {
         const bool mirror=(params.flags&NckMirror)!=0;
+        if(TerrainInventoryScope::BenchTarget(target)) {
+            const bool bench=name=="Chairs 1" && logicalW==84 && params.spriteHeight==60;
+            const int span=params.clipEnd-params.clipStart;
+            const t5c::terrain_bench::Rect rect={mirror?params.anchorX-span:params.anchorX,
+                (std::max)(params.clipTop,params.anchorY),
+                mirror?params.anchorX:params.anchorX+span,
+                (std::min)(params.clipBottom,params.anchorY+static_cast<int>(params.spriteHeight))};
+            auto& state=BenchState();
+            bool intersects=false;
+            {std::lock_guard<std::mutex> guard(state.mutex);intersects=state.fractal.Intersects(rect);}
+            if(bench || intersects) {
+                NckSurfaceLayout layout={};
+                const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout);
+                // No replay or suppression of historical drawing. Decode the
+                // same actual palette and clipped packed runs only when needed.
+                std::lock_guard<std::mutex> guard(state.mutex);
+                if(!rect.valid()) return result;
+                if(result!=DD_OK || !layout.width || !layout.height || (params.flags&~NckMirror)) {
+                    state.fractal.Erase({rect.l-1,rect.t,rect.r+1,rect.b});return result;
+                }
+                try {
+                    static thread_local std::vector<unsigned char> mask;
+                    mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*4);
+                    NckGpuSprite meta={};
+                    const int decoded=t5c_nck_mask_rgba(data,dataLen,palette,256*3,&layout,&params,
+                        mask.data(),mask.size(),&meta);
+                    if(decoded!=2 || meta.shadowWrites || !meta.width || !meta.height) {
+                        state.fractal.Erase(rect);return result;
+                    }
+                    const t5c::terrain_bench::Rect clip={static_cast<int>(meta.x),static_cast<int>(meta.y),
+                        static_cast<int>(meta.x+meta.width),static_cast<int>(meta.y+meta.height)};
+                    state.fractal.Occlude(clip,[&](int xx,int yy) {
+                        return mask[4*(static_cast<size_t>(yy-clip.t)*meta.width+xx-clip.l)+3]!=0;
+                    });
+                    if(bench) {
+                        const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(name.data()),name.size(),84,60);
+                        const auto& v=asset.view;
+                        if(asset && v.scale==4 && v.width==336 && v.height==240 && v.len==336u*240u*4u) {
+                            const int origin=mirror?params.anchorX+params.clipStart-84:params.anchorX-params.clipStart;
+                            const unsigned mismatch=state.fractal.Record(origin,params.anchorY,mirror,clip,mask.data(),v.pixels,v.scale);
+                            static bool logged=false,loggedMismatch=false;
+                            if(!logged || (mismatch && !loggedMismatch)) {
+                                char msg[256]={};sprintf_s(msg,sizeof(msg),
+                                    "bench-terrain: name=Chairs 1 stem=s-4368616972732031-84x60 loaded=1 mirror=%u clip=(%d,%d,%d,%d) mask_mismatches=%u; CPU fallback for uncertain pixels",
+                                    mirror?1u:0u,clip.l,clip.t,clip.r,clip.b,mismatch);
+                                t5c::render::TraceRenderLaunch("world-hd",msg);logged=true;if(mismatch) loggedMismatch=true;
+                            }
+                        } else {
+                            static bool missing=false;
+                            if(!missing) {missing=true;t5c::render::TraceRenderLaunch("world-hd",
+                                "bench-terrain: Chairs 1 detected, missing/invalid 336x240 4x replacement; CPU fallback");}
+                        }
+                    }
+                } catch(...) {state.fractal.Erase(rect);}
+                return result;
+            }
+        }
         const bool doorReference=t5c::sprite_reference::Enabled() && t5c::sprite_reference::Door(name,logicalW,params.spriteHeight);
         const bool armorReference=t5c::armor_reference::Enabled() && t5c::armor_reference::Index(name.c_str())>=0;
         if(doorReference || armorReference) {
@@ -686,6 +832,14 @@ private:
         // Reuse the already opt-in world diagnostic; 0 keeps metadata alone.
         static const bool enabled=!t5c::render::EnvEquals("T5C_WORLD_GPU_PROBE","0");
         return enabled;
+    }
+    struct TerrainBenchState {
+        std::mutex mutex;
+        t5c::terrain_bench::Cache fractal,smooth;
+    };
+    static TerrainBenchState& BenchState() {static TerrainBenchState state;return state;}
+    static t5c::terrain_bench::Rect BenchRect(const RECT& r) {
+        return {static_cast<int>(r.left),static_cast<int>(r.top),static_cast<int>(r.right),static_cast<int>(r.bottom)};
     }
     static bool CopyRegion(LPDIRECTDRAWSURFACE surface,const RECT& r,std::vector<unsigned char>& output,unsigned maxSide) {
         DDPIXELFORMAT format={};

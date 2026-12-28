@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 #include <array>
+#include <utility>
 #include <string>
 #include "CommonShadowLayer.h"
 
@@ -28,7 +29,7 @@ public:
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();commonShadows.Reset();
         for(auto& a:drawAssets) a.name.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
-        backdrop.clear();backdropStart_=0;for(auto& u:underlays_) u.clear();
+        backdrop.clear();backdropStart_=0;terrainRecords_=0;for(auto& u:underlays_) u.clear();
         layerActors=layerShadows=0;
         hdEffects=hdOccluded=0;sealed_=false;nckFused=nckFallback=shadowDraws=shadowOwned=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
     }
@@ -49,6 +50,14 @@ public:
         nckBytes+=static_cast<unsigned>(len);
         if (mirrored) ++mirror;else ++normal;
         return true;
+    }
+    // Terrain records precede actor draws but do not consume their NCK
+    // per-kind attempt budget. Global frame/byte limits remain unchanged.
+    bool AppendTerrain(const unsigned char* mask,size_t len,unsigned x,unsigned y,unsigned w,unsigned h) {
+        if(draws.size()>=MaxDraws || draws.size()!=terrainRecords_ || !ValidRect(mask,x,y,w,h) || len!=static_cast<size_t>(w)*h*4 ||
+            len>MaxNckBytes-nckBytes) return false;
+        if(!AppendBytes(mask,len,len,x,y,w,h,Nck,0,0,0,{},nullptr,0)) return false;
+        nckBytes+=static_cast<unsigned>(len);++terrainRecords_;return true;
     }
     bool AppendRaw(const unsigned char* packed,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,
                    bool keyed,unsigned low,unsigned high,SpriteActorKey actor={},const unsigned char* underlay=nullptr,size_t underlayLen=0) {
@@ -85,7 +94,7 @@ public:
                 const auto background=Read16(before+i*2);
                 const auto actual=Read16(after+i*2);
                 const bool solid=!keyed || color<low || color>high;
-                unsigned cover=solid?HdInk:0;
+                unsigned cover=solid?static_cast<unsigned>(HdInk):0u;
                 if(!outline && opacity==255 && solid && actual!=color) cover=HdContour;
                 if(outline) {
                     if(solid && actual!=color) cover=HdContour;
@@ -268,7 +277,7 @@ private:
     static unsigned Read16(const unsigned char* p) {return p[0]|(static_cast<unsigned>(p[1])<<8);}
     bool CanCapture() const {
         return !sealed_ && width_ && height_ && width_<=MaxSide && height_<=MaxSide &&
-            draws.size()<MaxDraws && pixels.size()<MaxBytes;
+            (draws.size()<MaxDraws || terrainRecords_) && pixels.size()<MaxBytes;
     }
     bool ValidRect(const unsigned char* data,unsigned x,unsigned y,unsigned w,unsigned h) const {
         return CanCapture() && data && w && h && w<=MaxSprite && h<=MaxSprite &&
@@ -276,8 +285,26 @@ private:
     }
     bool AppendBytes(const unsigned char* data,std::size_t len,std::size_t padded,
                      unsigned x,unsigned y,unsigned w,unsigned h,unsigned format,unsigned keyed,unsigned low,unsigned high,SpriteActorKey actor,const unsigned char* underlay,size_t underlayLen) {
+        // Preserve the pre-existing dynamic capture capacity: drop the
+        // earliest optional terrain record before rejecting a normal draw.
+        if(draws.size()>=MaxDraws && terrainRecords_) {
+            const auto d=draws.front();
+            const auto bytes=static_cast<size_t>(d.width)*d.height*4;
+            if(d.offsetWords || bytes>pixels.size()) return false;
+            pixels.erase(pixels.begin(),pixels.begin()+bytes);
+            draws.erase(draws.begin());--terrainRecords_;
+            nckBytes-=static_cast<unsigned>(bytes);
+            if(backdropStart_) --backdropStart_;
+            for(size_t i=0;i<draws.size();++i) {
+                draws[i].offsetWords-=static_cast<unsigned>(bytes/4);
+                drawAssets[i]=std::move(drawAssets[i+1]);
+                drawActors[i]=drawActors[i+1];
+                underlays_[i]=std::move(underlays_[i+1]);
+            }
+            drawAssets[draws.size()].name.clear();
+        }
         const auto old=pixels.size();
-        if (padded>MaxBytes-old) return false;
+        if (padded>MaxBytes-old || draws.size()>=MaxDraws) return false;
         try {
             pixels.insert(pixels.end(),data,data+len);
             pixels.resize(old+padded,0);
@@ -293,7 +320,7 @@ private:
         }
         return true;
     }
-    std::size_t backdropStart_=0;
+    std::size_t backdropStart_=0,terrainRecords_=0;
     std::array<std::vector<unsigned char>,MaxDraws> underlays_;
     unsigned width_=0,height_=0;
     bool sealed_=false;

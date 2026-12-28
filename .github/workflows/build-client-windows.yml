@@ -52,6 +52,12 @@ jobs:
           cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
           g++ -std=c++14 -pthread -Wall -Wextra -Werror -pedantic -I 'T4C Client' tests/async_world_mailbox_test.cpp -o "$RUNNER_TEMP/t5c-async-mailbox-test"
           "$RUNNER_TEMP/t5c-async-mailbox-test"
+      - name: Test terrain HD cache coverage, mirror and circular copies
+        shell: bash
+        run: |
+          cd 'CLIENT168_RC14h_OK/1.68RC14h/Client'
+          g++ -std=c++14 -Wall -Wextra -Werror -pedantic -I 'T4C Client' tests/terrain_bench_cache_test.cpp -o "$RUNNER_TEMP/t5c-terrain-bench-test"
+          "$RUNNER_TEMP/t5c-terrain-bench-test"
       - name: Test bounded reference diagnostic sampling
         shell: bash
         run: |
@@ -620,6 +626,10 @@ jobs:
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-audio-T5C.py' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-musiques-T5C.cmd' package/
           python3 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Generate-Test-Pack.py' package
+          # Merge one source into the player's existing visual pilot pack.
+          mkdir -p package/mods/t5c-visual-pilot/world
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/mods/t5c-visual-pilot/world/s-4368616972732031-84x60-4x.png' package/mods/t5c-visual-pilot/world/
+
       - uses: actions/upload-artifact@v4
         with:
           name: T5C-Client-Wgpu-Windows-Win32
