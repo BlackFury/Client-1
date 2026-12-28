@@ -17,6 +17,7 @@
 #include <thread>
 #include <atomic>
 #include <array>
+#include <algorithm>
 #include <utility>
 #include <cstdio>
 #include <cwchar>
@@ -258,6 +259,11 @@ class WgpuBridge {
                         if (nck.owned && worldHd_ && (t5c::render::EnvEquals("T5C_WORLD_HD","1") ||
                             t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1"))) {
                             unsigned accepted=0;
+                            // Opt-in V10 diagnostics only. A matching name is
+                            // not sufficient: ask the actual resolved lease.
+                            static const bool v10Diagnostics=t5c::render::EnvEquals("T5C_WORLD_HD_V10_DIAGNOSTICS","1");
+                            unsigned v10Found=0,v10Staged=0;
+                            std::array<bool,t5c::render::ResidentSpriteBatch::MaxDraws> v10StagedDraws={};
                             for(unsigned i=0;i<nck.draws.size();++i) {
                                 const auto& a=nck.drawAssets[i]; if(a.name.empty()) continue;
                                 const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height);
@@ -265,6 +271,10 @@ class WgpuBridge {
                                 const bool found=static_cast<bool>(asset);
                                 const bool uploaded=found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror,v.id)!=0;
                                 if(uploaded) ++accepted;
+                                if(v10Diagnostics && found && t5c_world_sprite_is_v10(v.lease)) {
+                                    ++v10Found;
+                                    if(uploaded) {++v10Staged;v10StagedDraws[i]=true;}
+                                }
                                 if(a.name=="Chairs 1" && a.width==84 && a.height==60) {
                                     const auto& d=nck.draws[i];
                                     static thread_local t5c::reference_log::WindowBudget<8> benchSamples;
@@ -300,6 +310,53 @@ class WgpuBridge {
                                         char msg[256]={};sprintf_s(msg,sizeof(msg),"sprite-reference: RockDoor1 stem=s-526f636b446f6f7231-40x99 found=%u gpu_staged=%u owned_pixels=%u dest=(%u,%u,%u,%u) crop=(%u,%u) mirror=%u presented=unverified",
                                             found?1u:0u,uploaded?1u:0u,owners,d.x,d.y,d.width,d.height,a.cropX,a.cropY,a.mirror);Log(msg);
                                     }
+                                }
+                            }
+                            if(v10Diagnostics) {
+                                // Sample first appearance and then at most once
+                                // per five seconds; never scan all pixels or
+                                // log one event for each piece on every frame.
+                                static thread_local unsigned long long next=0;
+                                static thread_local bool seen=false;
+                                static thread_local unsigned frames=0,framesV10=0,peakFound=0,peakStaged=0;
+                                ++frames;if(v10Found) ++framesV10;
+                                peakFound=(std::max)(peakFound,v10Found);peakStaged=(std::max)(peakStaged,v10Staged);
+                                const auto now=GetTickCount64();
+                                if(now>=next || (v10Found && !seen)) {
+                                    unsigned pixels=0,ownedDraws=0,actors=0;
+                                    std::array<t5c::render::SpriteActorKey,t5c::render::ResidentSpriteBatch::MaxDraws> actorIds={};
+                                    for(unsigned i=0;i<nck.draws.size();++i) if(v10StagedDraws[i]) {
+                                        const auto& d=nck.draws[i];
+                                        unsigned owned=0;
+                                        for(unsigned y=0;y<d.height;++y) for(unsigned x=0;x<d.width;++x) {
+                                            const auto o=nck.owners[static_cast<size_t>(d.y+y)*world.width+d.x+x];
+                                            if(o!=t5c::render::ResidentSpriteBatch::Conflict &&
+                                                (o&t5c::render::ResidentSpriteBatch::DrawMask)==i+1) ++owned;
+                                        }
+                                        pixels+=owned;
+                                        if(owned) {
+                                            ++ownedDraws;
+                                            const auto actor=nck.drawActors[i];
+                                            if(actor.id && std::none_of(actorIds.begin(),actorIds.begin()+actors,[&](const t5c::render::SpriteActorKey& other) {
+                                                return other.id==actor.id && other.kind==actor.kind;
+                                            })) actorIds[actors++]=actor;
+                                        }
+                                    }
+                                    char line[512]={};
+                                    sprintf_s(line,sizeof(line),"world-hd-v10: provider=t5c-personnages-v10 frames=%u frames_with_pack=%u peak_found=%u peak_staged=%u sample_found=%u sample_staged=%u stage_rejected=%u owned_draws=%u owned_pixels=%u tracked_actors=%u total_draws=%u capacity=%u logical=%ux%u presented=unverified",
+                                        frames,framesV10,peakFound,peakStaged,v10Found,v10Staged,v10Found-v10Staged,
+                                        ownedDraws,pixels,actors,static_cast<unsigned>(nck.draws.size()),
+                                        static_cast<unsigned>(t5c::render::ResidentSpriteBatch::MaxDraws),world.width,world.height);
+                                    Log(line);
+                                    T5CWorldV10CacheStats stats={};
+                                    if(t5c_world_v10_cache_stats(&stats)) {
+                                        sprintf_s(line,sizeof(line),"world-hd-v10-cache: hits=%llu loads=%llu rejected=%llu evictions=%llu bytes=%llu entries=%llu load_total_us=%llu load_max_us=%llu cache_total_bytes=%llu cache_total_entries=%llu",
+                                            stats.hits,stats.loads,stats.rejected,stats.evictions,stats.bytes,stats.entries,
+                                            stats.load_us,stats.load_max_us,stats.total_bytes,stats.total_entries);
+                                        Log(line);
+                                    }
+                                    if(v10Found) seen=true;
+                                    next=now+5000;frames=framesV10=peakFound=peakStaged=0;
                                 }
                             }
                             if(accepted && (residentStaged_==0 || residentStaged_%150==0)) {
@@ -426,6 +483,7 @@ class WgpuBridge {
         const auto period=std::chrono::microseconds(16667);
         auto deadline=Mailbox::Clock::now();
         std::uint64_t replayEpoch=0,replaySourceUs=0,full=0,extra=0,skipped=0,fullUs=0,refreshUs=0,ageUs=0;
+        std::uint64_t fullMaxUs=0,refreshMaxUs=0,queueMaxUs=0;
         // A stalled legacy thread must not look healthy merely because the
         // presenter can keep replaying an old image. Normal 30 Hz updates
         // renew this lease every ~30 ms; allow short hitch/loading margins.
@@ -469,7 +527,10 @@ class WgpuBridge {
                                         } else if(presentedCount_(presenter_)!=before) {
                                             replay=true;replayEpoch=work.epoch;replaySourceUs=f.submittedUs;replayW=f.outputW;replayH=f.outputH;
                                             lastX=f.cursorX;lastY=f.cursorY;moveCursor=f.cursor && !f.world.Zoomed();
-                                            ++full;fullUs+=ClockUs()-begin;ageUs+=begin-f.submittedUs;
+                                            const auto fullElapsed=ClockUs()-begin,queueElapsed=begin-f.submittedUs;
+                                            ++full;fullUs+=fullElapsed;ageUs+=queueElapsed;
+                                            fullMaxUs=(std::max)(fullMaxUs,fullElapsed);
+                                            queueMaxUs=(std::max)(queueMaxUs,queueElapsed);
                                             if(debugOverlay_.Active()) debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
                                             t5c::diagnostics::FramePresented();
                                         } else ++skipped;
@@ -484,7 +545,8 @@ class WgpuBridge {
                             refreshStatic_(presenter_,replayW,replayH)!=0;
                         if(ok) {
                             if(moveCursor) {lastX=work.cursorX;lastY=work.cursorY;}
-                            ++extra;refreshUs+=ClockUs()-start;
+                            const auto refreshElapsed=ClockUs()-start;
+                            ++extra;refreshUs+=refreshElapsed;refreshMaxUs=(std::max)(refreshMaxUs,refreshElapsed);
                             t5c::debug::CountExtraPresent();
                             if(debugOverlay_.Active()) debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
                             t5c::diagnostics::FramePresented();
@@ -496,14 +558,15 @@ class WgpuBridge {
                 if(now-lastReport>=5000000 && (full||extra||skipped)) {
                     const auto stats=mailbox_.GetStats();
                     const auto elapsed=now-lastReport;
-                    char msg[320]={};
-                    sprintf_s(msg,sizeof(msg),"async-render: worker full=%llu cached=%llu dropped=%llu skipped=%llu submitted=%llu elapsed_us=%llu full_mean_us=%llu refresh_mean_us=%llu queue_mean_us=%llu",
+                    char msg[480]={};
+                    sprintf_s(msg,sizeof(msg),"async-render: worker full=%llu cached=%llu dropped=%llu skipped=%llu submitted=%llu elapsed_us=%llu full_mean_us=%llu refresh_mean_us=%llu queue_mean_us=%llu full_max_us=%llu refresh_max_us=%llu queue_max_us=%llu",
                         static_cast<unsigned long long>(full),static_cast<unsigned long long>(extra),
                         static_cast<unsigned long long>(stats.replaced),static_cast<unsigned long long>(skipped),
                         static_cast<unsigned long long>(stats.published),static_cast<unsigned long long>(elapsed),
                         static_cast<unsigned long long>(full?fullUs/full:0),static_cast<unsigned long long>(extra?refreshUs/extra:0),
-                        static_cast<unsigned long long>(full?ageUs/full:0));
-                    Log(msg);lastReport=now;full=extra=skipped=fullUs=refreshUs=ageUs=0;
+                        static_cast<unsigned long long>(full?ageUs/full:0),static_cast<unsigned long long>(fullMaxUs),
+                        static_cast<unsigned long long>(refreshMaxUs),static_cast<unsigned long long>(queueMaxUs));
+                    Log(msg);lastReport=now;full=extra=skipped=fullUs=refreshUs=ageUs=fullMaxUs=refreshMaxUs=queueMaxUs=0;
                 }
                 deadline+=period;
                 const auto clock=Mailbox::Clock::now();

@@ -36,6 +36,13 @@ struct T5CWorldRgbaView {
 extern "C" int T5C_ASSET_CALL t5c_world_sprite_acquire(const unsigned char* name,std::size_t len,
     unsigned width,unsigned height,T5CWorldRgbaView* view);
 extern "C" void T5C_ASSET_CALL t5c_world_sprite_release(const void* lease);
+// Exact resolved provider identity; existing lease ABI is unchanged.
+extern "C" int T5C_ASSET_CALL t5c_world_sprite_is_v10(const void* lease);
+struct T5CWorldV10CacheStats {
+    unsigned long long hits,loads,rejected,evictions,bytes,entries,load_us,load_max_us,total_bytes,total_entries;
+};
+static_assert(sizeof(T5CWorldV10CacheStats)==80,"V10 cache statistics ABI");
+extern "C" int T5C_ASSET_CALL t5c_world_v10_cache_stats(T5CWorldV10CacheStats* out);
 extern "C" int T5C_ASSET_CALL t5c_terrain_asset_observed(const unsigned char* name,std::size_t len,
     unsigned width,unsigned height,unsigned mode,unsigned transparency,int ox1,int oy1,int ox2,int oy2,
     unsigned mirror,unsigned wrap);

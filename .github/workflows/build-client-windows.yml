@@ -621,6 +621,9 @@ jobs:
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/T5C-Releve-Armurerie.ps1' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/T5C-Releve-Bancs.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/T5C-Releve-Bancs.ps1' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-V10-diagnostic.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Bilan-personnages-v10.cmd' package/
+
           printf '%s\n' "$GITHUB_SHA" > package/T5C-build-commit.txt
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-audio-T5C.py' package/
