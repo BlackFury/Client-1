@@ -42,6 +42,7 @@ if(!$CollectOnly){
         Write-Warning 'Client interrompu : conservation du releve partiel.'
     }
 } elseif(!(Test-Path -LiteralPath $session -PathType Container)){throw 'Session absente.'}
+Write-Host 'Collecte : lecture des preuves natives.'
 function Read-Tsv([string]$path){
     if(Test-Path -LiteralPath $path -PathType Leaf){Import-Csv -LiteralPath $path -Delimiter "`t" -Encoding Default}
 }
@@ -75,11 +76,12 @@ $inventory=@(foreach($n in $inventoryNames){
     }
 })
 foreach($n in $inventoryNames){
-    $rows=@($inventory|Where-Object file -eq $n)
+    $rows=@($inventory|Where-Object {$_.file -eq $n})
     $out=Join-Path $session ($n.Replace('.tsv','-extrait.tsv'))
-    if($rows.Count){$rows|ForEach-Object original_line|Set-Content -LiteralPath $out -Encoding UTF8}
+    if($rows.Count){$rows|ForEach-Object {$_.original_line}|Set-Content -LiteralPath $out -Encoding UTF8}
     else{"# aucune ligne Chairs 1 retrouvee dans $n"|Set-Content -LiteralPath $out -Encoding UTF8}
 }
+Write-Host 'Collecte : extraits inventaire ecrits.'
 $stems=@($inventory|Where-Object {$_.width -eq '84' -and $_.height -eq '60' -and $_.stem}|Select-Object -ExpandProperty stem -Unique)
 $start=@(Read-RootTsv 'startup.tsv')
 $started=@($start|Where-Object {$_.protocol -eq 'bancs-v1' -and $_.session -eq $SessionId -and $_.inventory -eq '1'}).Count -gt 0
@@ -98,9 +100,10 @@ $sources=@(foreach($s in $source){
     [pscustomobject]@{metadata=$s;verified=$valid;file=if(Test-Path -LiteralPath (Join-Path $session $file)){$file}else{$null};
        palette=$palette;color_mask=$prefix+'-color-coverage.png';effective_source_mask=$prefix+'-source-coverage.png';shadow_mask=$prefix+'-shadow-coverage.png';inventory_stems=$stems}
 })
-$verified=@($sources|Where-Object verified)
+$verified=@($sources|Where-Object {$_.verified})
 # Latest screenshot with valid projection preferred; otherwise preserve the
 # last manual capture, explicitly without a proven surface-to-screen link.
+Write-Host 'Collecte : identification des captures.'
 $captures=@(foreach($d in @(Get-ChildItem -LiteralPath $session -Directory -Filter 'capture-*'|Sort-Object Name)){
     $view=Read-Tsv (Join-Path $d.FullName 'view.tsv')|Select-Object -Last 1
     $bmp=Get-ChildItem -LiteralPath $d.FullName -File -Filter '*.bmp'|Sort-Object LastWriteTimeUtc -Descending|Select-Object -First 1
@@ -143,10 +146,11 @@ if($chosen){
       $picture=[Windows.Forms.PictureBox]::new();$picture.Dock='Fill';$picture.SizeMode='Zoom';$picture.Image=$image
       $picked=[Collections.Generic.List[object]]::new()
       $picture.Add_MouseClick({
+        param($sender,$eventArgs)
         $scale=[Math]::Min($picture.ClientSize.Width/$iw,$picture.ClientSize.Height/$ih)
         if($scale -le 0){return}
-        $xx=($args[1].X-($picture.ClientSize.Width-$iw*$scale)/2)/$scale
-        $yy=($args[1].Y-($picture.ClientSize.Height-$ih*$scale)/2)/$scale
+        $xx=($eventArgs.X-($picture.ClientSize.Width-$iw*$scale)/2)/$scale
+        $yy=($eventArgs.Y-($picture.ClientSize.Height-$ih*$scale)/2)/$scale
         if($xx -lt 0 -or $yy -lt 0 -or $xx -ge $iw -or $yy -ge $ih){return}
         if($picked.Count -gt 0 -and $xx -le $picked[$picked.Count-1].x){
             $label.Text='Le clic doit etre a droite du precedent. Recommence ce clic.';return
@@ -189,7 +193,7 @@ $placements=@(for($i=0;$i -lt $points.Count;$i++){
     $linkStatus=if($duplicate){'duplicate-placement'}elseif(!$hit){'no-unique-projected-placement'}elseif($matchSources.Count -eq 1){'palette-match'}elseif($verified.Count -eq 1){'unique-source-palette-unconfirmed'}else{'source-ambiguous-or-unavailable'}
     [pscustomobject]@{repere=$i+1;pixel_x=$pt.x;pixel_y=$pt.y;confirmed=($null -ne $hit -and $exact -and !$duplicate);placement=$hit;source_file=$link;source_link_status=$linkStatus;inventory_stems=$stems}
 })
-$confirmed=@($placements|Where-Object confirmed).Count
+$confirmed=@($placements|Where-Object {$_.confirmed}).Count
 $record=Join-Path $session 'Chairs-1-archive-record.bin'
 $manifest=[ordered]@{schema='T5C-bancs-v1';session=$SessionId;startup_verified=$started;startup=$start;archive_resolution=$resolution;
     distinct_archive_resources=if($exact){1}else{0};palette_source_variants_verified=$verified.Count;sources=$sources;runtime=$runtime;
@@ -200,6 +204,7 @@ $manifest=[ordered]@{schema='T5C-bancs-v1';session=$SessionId;startup_verified=$
       reason='target-not-prelight: current resident sprite HD replacement does not intercept cached terrain draws';
       master=if($verified.Count){'336 x 240 px (4x84x60)'}else{'pending verified 84x60 source'};
       future='Tileset.cpp SPEC_MARBLE_BANC and SPEC_MARBLE_BANC_I / terrain assembly. A name-wide replacement affects all occurrences; per-location needs placement key. Preserve mirror, offsets, clipping and light.'}}
+Write-Host 'Collecte : ecriture du manifeste.'
 $manifest|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $session 'manifest.json') -Encoding UTF8
 $bilan=@(
  'T5C - Bancs exterieurs du temple de Lighthaven'

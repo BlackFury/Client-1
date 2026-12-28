@@ -107,6 +107,7 @@ jobs:
           & (Join-Path $client 'tests/armor_reference_collect_test.ps1') -Collector (Join-Path $client 'T5C-Releve-Armurerie.ps1')
           if (!$?) { exit 1 }
       - name: Test bench reference collector (partial inventory and archive)
+        timeout-minutes: 2
         shell: powershell
         run: |
           $client = 'CLIENT168_RC14h_OK/1.68RC14h/Client'
