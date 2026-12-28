@@ -15,6 +15,7 @@
 #include "ArmorSignReference.h"
 #include "RustAssetPacks.h"
 #include "TerrainBenchCache.h"
+#include "ReferenceLogBudget.h"
 #include <mutex>
 
 namespace t5c { namespace world_capture {
@@ -198,23 +199,61 @@ public:
         auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
         state.fractal.Erase(BenchRect(dst));
     }
+    // Called after the real RAW blit (including each circular fragment).
+    // Only the confirmed bench resource creates a new HD terrain record.
+    // Other RAW sprites still invalidate exact covered pixels.
     static void TerrainRawWrite(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
-                                const RECT& dst,const RECT& src,bool keyed) {
+                                const RECT& dst,const RECT& src,bool keyed,HRESULT hr,
+                                const std::string& name,unsigned logicalW,unsigned logicalH,bool mirrored) {
         if(!TerrainInventoryScope::BenchTarget(target)) return;
-        const auto r=BenchRect(dst);
+        const auto r=BenchRect(dst),sourceRect=BenchRect(src);
+        if(!r.valid()) return;
+        const bool bench=name=="Chairs 1" && logicalW==84 && logicalH==60;
         auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
-        if(!state.fractal.Intersects(r)) return;
-        if(!keyed) {state.fractal.Erase(r);return;}
+        if(!bench && !state.fractal.Intersects(r)) return;
+        if(hr!=DD_OK || (!keyed && !bench)) {state.fractal.Erase(r);return;}
         DDCOLORKEY key={};std::vector<unsigned char> pixels;
         if(!source || r.r-r.l!=src.right-src.left || r.b-r.t!=src.bottom-src.top ||
-            source->GetColorKey(DDCKEY_SRCBLT,&key)!=DD_OK || !CopyRegion(source,src,pixels,BatchCapture::MaxSprite)) {
-            state.fractal.Erase(r);return;
+            (keyed && (source->GetColorKey(DDCKEY_SRCBLT,&key)!=DD_OK || key.dwColorSpaceLowValue>key.dwColorSpaceHighValue ||
+                key.dwColorSpaceHighValue>65535)) || !CopyRegion(source,src,pixels,BatchCapture::MaxSprite)) {
+            state.fractal.Erase(r);
+            if(bench) {
+                static bool reported=false;
+                if(!reported) {reported=true;t5c::render::TraceRenderLaunch("world-hd",
+                    "bench-terrain: RAW Chairs 1 detected; RGB565 capture/key/geometry failed; historical pixels retained");}
+            }
+            return;
         }
         state.fractal.Occlude(r,[&](int x,int y) {
             const size_t i=2*(static_cast<size_t>(y-r.t)*(r.r-r.l)+x-r.l);
             const unsigned v=pixels[i]|(static_cast<unsigned>(pixels[i+1])<<8);
-            return v<key.dwColorSpaceLowValue || v>key.dwColorSpaceHighValue;
+            return !keyed || v<key.dwColorSpaceLowValue || v>key.dwColorSpaceHighValue;
         });
+        if(!bench) return;
+        try {
+            const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(name.data()),name.size(),logicalW,logicalH);
+            const auto& v=asset.view;
+            if(!asset || v.scale!=4 || v.width!=336 || v.height!=240 || v.len!=336u*240u*4u) {
+                static bool missing=false;
+                if(!missing) {missing=true;t5c::render::TraceRenderLaunch("world-hd",
+                    "bench-terrain: RAW Chairs 1 detected, missing/invalid 336x240 4x replacement; CPU fallback");}
+                return;
+            }
+            const auto result=state.fractal.RecordRaw(sourceRect,r,mirrored,pixels.data(),pixels.size(),
+                keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,v.pixels,v.scale);
+            static t5c::reference_log::WindowBudget<8> samples;
+            auto hash=t5c::reference_log::Mix(2166136261u,result.valid?1u:0u);
+            for(const auto q:{static_cast<unsigned>(r.l),static_cast<unsigned>(r.t),static_cast<unsigned>(r.r),
+                static_cast<unsigned>(r.b),static_cast<unsigned>(src.left),static_cast<unsigned>(src.top),
+                mirrored?1u:0u,result.opaque,result.mismatches}) hash=t5c::reference_log::Mix(hash,q);
+            if(samples.Accept(GetTickCount64(),hash)) {
+                char msg[320]={};sprintf_s(msg,sizeof(msg),
+                    "bench-terrain: RAW Chairs 1 loaded=1 recorded=%u mirror=%u dest=(%d,%d,%d,%d) crop=(%ld,%ld) keyed=%u key=%lu..%lu opaque_pixels=%u mask_mismatches=%u; CPU reference retained",
+                    result.valid?1u:0u,mirrored?1u:0u,r.l,r.t,r.r,r.b,src.left,src.top,keyed?1u:0u,
+                    key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,result.opaque,result.mismatches);
+                t5c::render::TraceRenderLaunch("world-hd",msg);
+            }
+        } catch(...) {state.fractal.Erase(r);}
     }
     void TerrainInitialized(HRESULT result,const RECT& rect) {
         if (resident_ && result==DD_OK && rect.left==0 && rect.top==0 &&
@@ -391,8 +430,14 @@ public:
     // corrections/clipping. Never suppress the CPU draw; keep its HRESULT.
     static HRESULT RawBlt(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
                           RECT& destination,RECT& sourceRect,bool keyed,bool simple,const std::string& name,unsigned logicalW,unsigned logicalH,bool mirrored=false) {
-        TerrainRawWrite(target,source,destination,sourceRect,keyed);
         const DWORD flags=DDBLTFAST_WAIT | (keyed ? DDBLTFAST_SRCCOLORKEY : 0);
+        if(TerrainInventoryScope::BenchTarget(target)) {
+            // Assembly has no prelight/actor layer. Execute the exact CPU
+            // operation once, then capture the real packed source on success.
+            const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
+            TerrainRawWrite(target,source,destination,sourceRect,keyed,result,name,logicalW,logicalH,mirrored);
+            return result;
+        }
         auto* current=Active();
         auto rawDraw=[&]() {
             auto& layer=t5c::render::ResidentFrame().sprites.commonShadows;

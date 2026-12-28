@@ -79,6 +79,41 @@ public:
         }
         return mismatches;
     }
+    // The disk format is NCK, but Load140 commonly expands it into a
+    // keyed RAW RGB565 surface before drawing. Use the actual runtime
+    // blit pixels, in the already-mirrored draw order, and actual key.
+    struct RawRecordResult {
+        bool valid=false;
+        unsigned opaque=0,mismatches=0;
+    };
+    RawRecordResult RecordRaw(Rect src,Rect dst,bool mirror,const unsigned char* packed,
+                              std::size_t bytes,bool keyed,unsigned low,unsigned high,
+                              const unsigned char* hd,unsigned scale) {
+        RawRecordResult result;
+        if(!src.valid() || !dst.valid() || src.l<0 || src.t<0 || src.r>Width || src.b>Height ||
+            src.r-src.l!=dst.r-dst.l || src.b-src.t!=dst.b-dst.t ||
+            !packed || !hd || !scale || scale>4 || (keyed && (low>high || high>65535))) return result;
+        const auto count=static_cast<std::size_t>(src.r-src.l)*(src.b-src.t);
+        if(bytes!=count*2) return result;
+        // Exact RGB565 components: the existing NCK-shaped batch repacks
+        // these with shifts, recovering the exact legacy 16-bit pixel.
+        std::array<unsigned char,Width*Height*4> mask={};
+        for(std::size_t i=0;i<count;++i) {
+            const unsigned v=packed[2*i]|(static_cast<unsigned>(packed[2*i+1])<<8);
+            if(keyed && v>=low && v<=high) continue;
+            mask[4*i]=static_cast<unsigned char>(((v>>11)&31)<<3);
+            mask[4*i+1]=static_cast<unsigned char>(((v>>5)&63)<<2);
+            mask[4*i+2]=static_cast<unsigned char>((v&31)<<3);
+            mask[4*i+3]=255;++result.opaque;
+        }
+        // Occlude prior ownership only where the actual historical blit
+        // writes. Transparent cells do not erase existing terrain.
+        Occlude(dst,[&](int x,int y) {
+            return mask[4*(static_cast<std::size_t>(y-dst.t)*(dst.r-dst.l)+x-dst.l)+3]!=0;
+        });
+        result.mismatches=Record(dst.l-src.l,dst.t-src.t,mirror,dst,mask.data(),hd,scale);
+        result.valid=true;return result;
+    }
     // Same-size physical Blt, not world/tile coordinates. Partial copies
     // preserve origin/crop; disjoint wrapped fragments merge after translation.
     void CopyFrom(const Cache& source,Rect src,Rect dst) {

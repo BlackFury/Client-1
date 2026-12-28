@@ -47,6 +47,59 @@ int main() {
     // A failed/clipped copy must remove stale ownership in the destination.
     stitched.CopyFrom(ring,{0,0,2,3},{0,0,100,50});
     assert(stitched.Patches().empty());
+    // Load140 expands the actual bench into keyed RGB565. A black pixel is
+    // opaque when the runtime key is magenta, not when RGB merely equals zero.
+    const unsigned key=0xf81f;
+    std::vector<unsigned char> packed(Width*Height*2);
+    for(std::size_t i=0;i<packed.size();i+=2) {packed[i]=0x1f;packed[i+1]=0xf8;}
+    const unsigned char pair[]={0,0,0xb7,0x4a};
+    std::copy(pair,pair+4,packed.data()+2*(Width+2));
+    Cache rawCache;
+    auto rawResult=rawCache.RecordRaw({0,0,Width,Height},{100,50,184,110},false,
+        packed.data(),packed.size(),true,key,key,texture.data(),4);
+    assert(rawResult.valid && rawResult.opaque==2 && rawResult.mismatches==0);
+    assert(rawCache.Patches().size()==1 && rawCache.Patches()[0].count==2);
+    const auto* black=rawCache.Patches()[0].Pixel(102,51);
+    assert(black[0]==0 && black[1]==0 && black[2]==0 && black[3]==255);
+    const auto* color=rawCache.Patches()[0].Pixel(103,51);
+    assert(((color[0]>>3)<<11 | (color[1]>>2)<<5 | (color[2]>>3))==0x4ab7);
+    Cache rawCrop;
+    rawResult=rawCrop.RecordRaw({2,1,4,2},{30,40,32,41},false,
+        pair,sizeof(pair),true,key,key,texture.data(),4);
+    assert(rawResult.valid && rawResult.opaque==2 && rawResult.mismatches==0);
+    assert(rawCrop.Patches().size()==1 && rawCrop.Patches()[0].x==28 && rawCrop.Patches()[0].y==39);
+    const unsigned char reversePair[]={0xb7,0x4a,0,0};
+    Cache rawMirror;
+    rawResult=rawMirror.RecordRaw({80,1,82,2},{20,30,22,31},true,
+        reversePair,sizeof(reversePair),true,key,key,texture.data(),4);
+    assert(rawResult.valid && rawResult.opaque==2 && rawResult.mismatches==0);
+    assert(rawMirror.Patches().size()==1 && rawMirror.Patches()[0].mirror && rawMirror.Patches()[0].x==-60);
+    assert(rawMirror.Patches()[0].Pixel(20,30)[0]==color[0]);
+    Cache rawRing,rawStitched;
+    assert(rawRing.RecordRaw({2,1,3,2},{99,11,100,12},false,pair,2,true,key,key,texture.data(),4).valid);
+    assert(rawRing.RecordRaw({3,1,4,2},{0,11,1,12},false,pair+2,2,true,key,key,texture.data(),4).valid);
+    rawStitched.CopyFrom(rawRing,{98,0,100,50},{0,0,2,50});
+    rawStitched.CopyFrom(rawRing,{0,0,98,50},{2,0,100,50});
+    assert(rawStitched.Patches().size()==1 && rawStitched.Patches()[0].count==2 && rawStitched.Patches()[0].x==-1);
+    Cache rawMismatch;
+    rawResult=rawMismatch.RecordRaw({2,1,4,2},{30,40,32,41},false,
+        pair,sizeof(pair),true,0,0,texture.data(),4);
+    assert(rawResult.valid && rawResult.opaque==1 && rawResult.mismatches==1 && rawMismatch.Patches()[0].count==1);
+    assert(!rawMismatch.RecordRaw({2,1,4,2},{30,40,32,41},false,
+        pair,2,true,key,key,texture.data(),4).valid);
+    assert(!rawMismatch.RecordRaw({-1,1,1,2},{30,40,32,41},false,
+        pair,sizeof(pair),true,key,key,texture.data(),4).valid);
+    // Verify that the actual RGB565 reference, including opaque black,
+    // survives the existing GPU terrain ownership comparison.
+    t5c::render::ResidentSpriteBatch rawBatch;
+    rawBatch.Reset(4,4);
+    const auto* rawPixels=rawCrop.Patches()[0].Pixel(30,40);
+    assert(rawBatch.AppendTerrain(rawPixels,8,1,1,2,1));
+    rawBatch.SetLastAsset("Chairs 1",84,60,2,1,false);
+    rawBatch.MarkBackdrop();
+    std::vector<unsigned char> rawFrame(4*4*2,0);
+    std::copy(pair,pair+4,rawFrame.data()+10);
+    assert(rawBatch.Prepare(rawFrame,4,4) && rawBatch.owned==2);
     // Terrain records never evict existing dynamic draws at saturation.
     t5c::render::ResidentSpriteBatch batch;
     batch.Reset(100,100);

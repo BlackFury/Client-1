@@ -933,8 +933,10 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                Dest[i].bottom = Top  + ((Bottom-Top)*(100+Format)*3/200);
             }
             t5c::bench_reference::Placement(m_strName,Dest[i],Source[i],FX->dwFX);
-            t5c::world_capture::FrameScope::TerrainRawWrite(ToBlit,lpNewSurface,Dest[i],Source[i],m_lpV2SpriteInfo->Header.ushTransparency!=0);
-            ToBlit->Blt(&Dest[i], lpNewSurface, &Source[i], DDBLT_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLT_KEYSRC : NULL), NULL);
+            const HRESULT terrainBlt=ToBlit->Blt(&Dest[i], lpNewSurface, &Source[i], DDBLT_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLT_KEYSRC : NULL), NULL);
+            t5c::world_capture::FrameScope::TerrainRawWrite(ToBlit,lpNewSurface,Dest[i],Source[i],
+                m_lpV2SpriteInfo->Header.ushTransparency!=0,terrainBlt,m_strName,
+                m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight,true);
          }
          
          lpNewSurface->Release();
@@ -956,8 +958,10 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
             }
             
             t5c::bench_reference::Placement(m_strName,Dest[i],Source[i],FX->dwFX);
-            t5c::world_capture::FrameScope::TerrainRawWrite(ToBlit,lpSpriteSurface,Dest[i],Source[i],m_lpV2SpriteInfo->Header.ushTransparency!=0);
-            ToBlit->Blt(&Dest[i], lpSpriteSurface, &Source[i], DDBLT_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLT_KEYSRC : NULL), NULL);
+            const HRESULT terrainBlt=ToBlit->Blt(&Dest[i], lpSpriteSurface, &Source[i], DDBLT_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLT_KEYSRC : NULL), NULL);
+            t5c::world_capture::FrameScope::TerrainRawWrite(ToBlit,lpSpriteSurface,Dest[i],Source[i],
+                m_lpV2SpriteInfo->Header.ushTransparency!=0,terrainBlt,m_strName,
+                m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight,false);
          } 
       }
       
