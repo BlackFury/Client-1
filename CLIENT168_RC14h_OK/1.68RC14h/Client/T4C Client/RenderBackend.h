@@ -182,16 +182,23 @@ inline FrameSize NativeViewFrameSize(FrameSize requested, int availableWidth, in
 constexpr int NativeViewMaxW = 1920;
 constexpr int NativeViewMaxH = 1200;
 constexpr int NativeGridCapacity = (NativeViewMaxW/32+1)*(NativeViewMaxH/16+1);
-inline FrameSize DynamicViewFrameSize(int width,int height) {
+inline FrameSize DynamicViewFrameSize(int width,int height,int widthBudget=NativeViewMaxW) {
     if (width <= 0 || height <= 0) return {0,0};
-    const int maxW=width<NativeViewMaxW?width:NativeViewMaxW;
+    // A lower performance budget must still fit the ratio at the 720 px
+    // minimum height, otherwise it would introduce the former side bars.
+    const std::int64_t minForHeight=(static_cast<std::int64_t>(width)*720+height-1)/height;
+    const auto ratioFloor=(minForHeight+31)/32*32;
+    const int minimumW=ratioFloor>NativeViewMaxW?NativeViewMaxW:
+        (ratioFloor<1280?1280:static_cast<int>(ratioFloor));
+    const int cap=widthBudget>NativeViewMaxW?NativeViewMaxW:
+        (widthBudget<minimumW?minimumW:widthBudget/32*32);
+    const int maxW=width<cap?width:cap;
     const int maxH=height<NativeViewMaxH?height:NativeViewMaxH;
     const auto fit=FitOutputViewport(width,height,maxW,maxH);
     // If the window is smaller than the HUD minimum, scale the desired
     // geometry up at its own ratio instead of clamping each axis separately.
     std::int64_t desiredW=fit.width;
     if (fit.width<1280 || fit.height<720) {
-        const auto minForHeight=(static_cast<std::int64_t>(width)*720+height-1)/height;
         desiredW=minForHeight>1280?minForHeight:1280;
     }
     const auto roundTile=[](std::int64_t value,int tile,int minimum,int maximum) {
@@ -199,7 +206,7 @@ inline FrameSize DynamicViewFrameSize(int width,int height) {
         if(value>=maximum) return maximum;
         return static_cast<int>((value+(tile-1)/2)/tile*tile);
     };
-    const int w=roundTile(desiredW,32,1280,NativeViewMaxW);
+    const int w=roundTile(desiredW,32,1280,cap);
     // Derive the second axis from the quantized first axis to avoid two
     // independent rounding errors. Tie goes down, keeping the previous cap.
     const std::int64_t h=(static_cast<std::int64_t>(w)*height+width/2)/width;
@@ -208,6 +215,44 @@ inline FrameSize DynamicViewFrameSize(int width,int height) {
 inline bool SameFrameSize(FrameSize a,FrameSize b) {
     return a.width==b.width && a.height==b.height;
 }
+// Reduce only after a sustained over-budget world pass. Retain the best
+// session cap: no continual resize/upscale/downscale oscillation in play.
+// The existing idle/debounce gate still owns actual geometry changes.
+class ViewPerformanceBudget {
+    int widthBudget_=NativeViewMaxW;
+    unsigned samples_=0;
+    std::uint64_t accumulated_=0;
+    FrameSize observed_={0,0};
+public:
+    int WidthBudget() const {return widthBudget_;}
+    void ResetSamples() {samples_=0;accumulated_=0;observed_={0,0};}
+    bool Observe(int clientW,int clientH,FrameSize current,std::uint64_t frameUs,
+                 unsigned legacyWaitMs,FrameSize& reduced,std::uint64_t& averageUs) {
+        const auto requested=DynamicViewFrameSize(clientW,clientH,widthBudget_);
+        // Wait for the previous window/guard target to be committed.
+        if (!SameFrameSize(current,requested) || !current.width || !legacyWaitMs) {
+            ResetSamples();return false;
+        }
+        if(!SameFrameSize(current,observed_)) {ResetSamples();observed_=current;}
+        // Ignore exceptionally long stalls (loading, OS interruption) as
+        // samples of steady render cost.
+        if(frameUs>250000) {ResetSamples();return false;}
+        accumulated_+=frameUs;++samples_;
+        if(samples_<32) return false;
+        averageUs=accumulated_/samples_;
+        ResetSamples();
+        // Preserve the historical 16/32 Hz setting; allow small jitter.
+        const std::uint64_t deadline=static_cast<std::uint64_t>(legacyWaitMs)*1000+6000;
+        if(averageUs<=deadline || current.width<=1280) return false;
+        int candidate=(current.width*7/8)/32*32;
+        if(candidate<1280) candidate=1280;
+        reduced=DynamicViewFrameSize(clientW,clientH,candidate);
+        if(reduced.width>=current.width || reduced.height>current.height) return false;
+        widthBudget_=candidate;
+        return true;
+    }
+};
+
 // Observe the *quantized* client size and commit only after the user stops
 // changing it. The unsigned clock delta also tolerates tick-count wrap.
 class DynamicViewDebounce {

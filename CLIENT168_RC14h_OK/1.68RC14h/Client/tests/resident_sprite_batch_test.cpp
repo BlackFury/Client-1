@@ -148,7 +148,21 @@ int main() {
     assert(shadow.packed[0]==255 && shadow.packed[1]==255 && shadow.packed[2]==160);
     assert(shadow.packed[6]==128 && shadow.packed[10]==0 && shadow.packed[14]==0);
     assert(t5c::render::CommonShadowLayer::SoftOpacity(0xffff,0x7bef,0,160)==160);
-    shadow.Reset();assert(!shadow.Active()&&shadow.packed.empty());
+    shadow.Reset();assert(!shadow.Active()&&shadow.packed.empty()&&shadow.View().cells==nullptr);
+    // Retained allocation must not retain previous-frame shadow pixels.
+    assert(shadow.Begin(4,2));
+    shadow.Finish(original,4,2);
+    assert(shadow.visible==0&&shadow.packed.empty());
+    // Direct Rust writes use the same cell ABI, including a partial final group.
+    assert(shadow.Begin(9,1));
+    auto direct=shadow.View();
+    direct.cells[8].base=0xabcd;direct.cells[8].expected=0x1234;
+    direct.cells[8].opacity=128;direct.cells[8].staticOpacity=64;direct.cells[8].pad[0]=1;
+    std::vector<unsigned char> sparseShadow(18,0);sparseShadow[16]=0x34;sparseShadow[17]=0x12;
+    shadow.Finish(sparseShadow,9,1);
+    assert(shadow.visible==1&&shadow.nckPixels==1&&shadow.packed[32]==0xcd&&shadow.packed[33]==0xab&&shadow.packed[34]==128);
+    assert(shadow.Begin(9,1));shadow.Finish(sparseShadow,9,1);
+    assert(shadow.visible==0&&shadow.packed.empty());
     std::puts("Common shadow layer: maximum opacity, original base, opaque black, conflict and reset PASS");
 
     // HD object records retain the original legacy result and true backdrop.

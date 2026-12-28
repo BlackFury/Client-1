@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <vector>
+#include <cstring>
 namespace t5c { namespace render {
 // Same eight-byte record in Rust. CPU-only reference to the exact original
 // prelight pixel and the last legacy shadow write; union, not multiplication.
@@ -14,15 +15,21 @@ static_assert(sizeof(ShadowCell)==8,"common shadow cell ABI");
 struct ShadowLayerView {ShadowCell* cells=nullptr;std::size_t count=0;unsigned width=0,height=0;};
 class CommonShadowLayer {
 public:
-    void Reset() {cells_.clear();packed.clear();visible=overlaps=conflicts=softPixels=nckPixels=0;width_=height_=0;}
+    void Reset() {packed.clear();visible=overlaps=conflicts=softPixels=nckPixels=0;width_=height_=0;}
     bool Begin(unsigned w,unsigned h) {
         Reset();
         if(!w||!h||w>2048||h>2048) return false;
-        try {cells_.resize(static_cast<std::size_t>(w)*h);} catch(...) {return false;}
+        try {
+            const auto count=static_cast<std::size_t>(w)*h;
+            // Keep allocation across frames, clear its contiguous byte
+            // representation in one operation (all fields have zero sentinels).
+            if(cells_.size()!=count) cells_.resize(count);
+            std::memset(static_cast<void*>(cells_.data()),0,count*sizeof(ShadowCell));
+        } catch(...) {return false;}
         width_=w;height_=h;return true;
     }
-    bool Active() const {return !cells_.empty();}
-    ShadowLayerView View() {return {cells_.data(),cells_.size(),width_,height_};}
+    bool Active() const {return width_!=0 && height_!=0;}
+    ShadowLayerView View() {return Active()?ShadowLayerView{cells_.data(),cells_.size(),width_,height_}:ShadowLayerView{};}
     static unsigned Read(const unsigned char* p) {return p[0]|(static_cast<unsigned>(p[1])<<8);}
     // All bounds and source lengths checked before indexing.
     bool Rect(unsigned x,unsigned y,unsigned w,unsigned h) const {
@@ -75,14 +82,25 @@ public:
         // Separate GPU texture: unshadowed RGB565 + total/static opacity.
         // Leave the original CPU reference completely untouched.
         try {packed.resize(cells_.size()*4,0);} catch(...) {return;}
-        for(std::size_t i=0;i<cells_.size();++i) {
-            const auto& c=cells_[i];if(!c.opacity) continue;
-            if(Read(original.data()+2*i)!=c.expected) {++conflicts;continue;}
+        const auto emit=[&](std::size_t i) {
+            const auto& c=cells_[i];if(!c.opacity) return;
+            if(Read(original.data()+2*i)!=c.expected) {++conflicts;return;}
             auto* p=packed.data()+4*i;p[0]=static_cast<unsigned char>(c.base);
             p[1]=static_cast<unsigned char>(c.base>>8);p[2]=c.opacity;p[3]=c.staticOpacity;++visible;
             if(c.pad[0]&1) ++nckPixels;
             if(c.pad[0]&2) ++overlaps;
+        };
+        // Most cells in a world frame are untouched. Eliminate seven
+        // per-pixel branches for every empty group, preserving exact
+        // coverage for all nonempty groups (including direct Rust writes).
+        std::size_t i=0;
+        for(;i+8<=cells_.size();i+=8) {
+            const auto* c=cells_.data()+i;
+            if(!(c[0].opacity|c[1].opacity|c[2].opacity|c[3].opacity|
+                 c[4].opacity|c[5].opacity|c[6].opacity|c[7].opacity)) continue;
+            for(unsigned k=0;k<8;++k) emit(i+k);
         }
+        for(;i<cells_.size();++i) emit(i);
         if(!visible) packed.clear();
     }
     std::vector<unsigned char> packed;

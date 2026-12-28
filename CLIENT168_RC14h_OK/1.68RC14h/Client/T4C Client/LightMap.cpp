@@ -8,6 +8,7 @@
 #include "SaveGame.h"
 #include "ResidentWorldFrame.h"
 #include "RenderBackend.h"
+#include "Rgb565Lighting.h"
 extern CSaveGame g_SaveGame;
 
 
@@ -269,6 +270,21 @@ void LightMap::MakeLightingFX(LPBYTE lpbDest, LPBYTE lpbSource, long lDPitch, lo
       MakeLightingFX2(lpbDest, lpbSource, lDPitch, lSPitch, xPos, yPos);
       resident.Complete();
       return;
+   }
+
+   // Fast, bit-exact RGB565 reference lighting; all unusual legacy
+   // offsets, layouts or old CPUs retain the original assembly below.
+   static const bool fastLighting=IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE)!=FALSE &&
+       !t5c::render::EnvEquals("T5C_FAST_LIGHTING","0");
+   if (fastLighting && xPos==0 && yPos==0 && lSPitch>0 && lDPitch>0 &&
+       lpDXDirectDraw->wRMask==0xf800 && lpDXDirectDraw->wGMask==0x07e0 && lpDXDirectDraw->wBMask==0x001f &&
+       g_Global.GetScreenWDiv2()==g_Global.GetScreenW()/2 && g_Global.GetScreenHDiv2()==g_Global.GetScreenH()/2 &&
+       t5c::render::FastRgb565Lighting(lpbSource,lpbDest,static_cast<size_t>(lSPitch),static_cast<size_t>(lDPitch),
+           lpwLightMap,g_Global.GetScreenW(),g_Global.GetScreenH())) {
+       static bool reported=false;
+       if (!reported) {reported=true;t5c::render::TraceRenderLaunch("lighting","SSE2 RGB565 reference active; exact historical RGB555 light samples");}
+       resident.Complete();
+       return;
    }
 
    //DWORD   dwColor;

@@ -61,16 +61,26 @@ impl SpriteInput<'_> {
         // One pass over ownership: zero and explicit CPU conflicts are never
         // holes. Count actual visible GPU pixels separately by sprite format.
         let mut counts=[0u32;MAX_SPRITES+1];
-        for &encoded in self.owners {
-            if encoded==CPU_CONFLICT {continue;}
-            // High bit pattern 01 carries exact independent backdrop;
-            // other patterns are invalid, preserving the bounded ABI.
+        // The vast majority of a large terrain viewport has no sprite
+        // owner. Skip whole zero/clean-backdrop words, but validate and
+        // count every nontrivial byte exactly as before (including tails).
+        let mut count_byte=|encoded:u8|->Option<()> {
+            if encoded==CPU_CONFLICT {return Some(());}
             if encoded&!(CLEAN_LAYER|DRAW_MASK)!=0 {return None;}
             let id=encoded&DRAW_MASK;
-            if id==0 {continue;}
-            if id as usize>self.draws.len() {return None;}
-            counts[id as usize]+=1;
+            if id!=0 {
+                if id as usize>self.draws.len() {return None;}
+                counts[id as usize]+=1;
+            }
+            Some(())
+        };
+        let mut chunks=self.owners.chunks_exact(8);
+        for chunk in &mut chunks {
+            let word=u64::from_ne_bytes(chunk.try_into().ok()?);
+            if word==0 || word==0x4040404040404040 {continue;}
+            for &encoded in chunk {count_byte(encoded)?;}
         }
+        for &encoded in chunks.remainder() {count_byte(encoded)?;}
         let mut stats=SpriteStats::default();
         for (i,d) in self.draws.iter().enumerate() {
             let count=counts[i+1];
@@ -677,6 +687,14 @@ mod tests {
         assert!(!SpriteInput {draws:&reversed,..raw}.stats([2,2]).is_some());
         let odd=[SpriteDraw {width:3,..d[0]}];
         assert!(!SpriteInput {draws:&odd,owners:&[1,0,0,0,0,0],..raw}.stats([3,2]).is_some()); // missing odd padding word
+        let mut sparse=[0u8;30];
+        sparse[8..16].fill(64);
+        sparse[17]=1;sparse[29]=255;
+        assert_eq!(SpriteInput {owners:&sparse,..raw}.stats([5,6]).unwrap().raw_pixels,1);
+        sparse[28]=129;
+        assert!(SpriteInput {owners:&sparse,..raw}.stats([5,6]).is_none());
+        sparse[28]=0;sparse[1]=2;
+        assert!(SpriteInput {owners:&sparse,..raw}.stats([5,6]).is_none());
     }
 
     #[test]

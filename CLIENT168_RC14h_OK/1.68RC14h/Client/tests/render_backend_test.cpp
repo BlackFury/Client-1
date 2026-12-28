@@ -1,4 +1,5 @@
 #include "RenderBackend.h"
+#include "Rgb565Lighting.h"
 #include "WorldLoadingVisibility.h"
 #include "SpriteOverlayGeometry.h"
 #include "OrderedOverlayQueue.h"
@@ -9,6 +10,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 using namespace t5c::render;
 
@@ -266,6 +268,55 @@ int main(int argc, char** argv) {
     }
     assert(DynamicViewFrameSize(0,0).width==0);
     assert(NativeGridCapacity==61*76);
+    // Expensive full world frames reduce the session budget without bars,
+    // repeated resize bouncing, or overriding player-selected world cadence.
+    ViewPerformanceBudget budget;
+    FrameSize reduced={};
+    std::uint64_t average=0;
+    const auto full=DynamicViewFrameSize(2560,1440);
+    for(int i=0;i<32;++i) assert(!budget.Observe(2560,1440,full,30000,31,reduced,average));
+    assert(budget.WidthBudget()==NativeViewMaxW);
+    for(int i=0;i<31;++i) assert(!budget.Observe(2560,1440,full,61000,31,reduced,average));
+    assert(budget.Observe(2560,1440,full,61000,31,reduced,average));
+    assert(average==61000 && reduced.width<full.width && reduced.height<full.height);
+    auto guarded=PresentOutputViewport(reduced.width,reduced.height,2560,1440);
+    assert(guarded.width==2560 && guarded.height==1440);
+    const auto cap=budget.WidthBudget();
+    for(int i=0;i<100;++i) assert(!budget.Observe(2560,1440,full,61000,31,reduced,average));
+    assert(budget.WidthBudget()==cap);
+    assert(PresentOutputViewport(DynamicViewFrameSize(3440,1440,1280).width,
+        DynamicViewFrameSize(3440,1440,1280).height,3440,1440).width==3440);
+
+    // Independent historical packed-channel formula: validate exact SSE2
+    // pixels including odd vector tails, padding, and per-2x2 light cells.
+#if defined(T5C_LIGHT_SSE2)
+    for(unsigned w:{2u,10u,32u,1280u,1920u}) {
+        const unsigned h=14,pitch=w*2+10;
+        std::vector<unsigned char> original(static_cast<size_t>(pitch)*h,0x33),
+            lit(static_cast<size_t>(pitch)*h,0x99);
+        std::vector<std::uint16_t> lights(static_cast<size_t>(w/2)*(h/2));
+        unsigned state=1234567;
+        for(auto& l:lights) {state=state*1664525u+1013904223u;l=static_cast<std::uint16_t>(state>>16);}
+        for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
+            state=state*1664525u+1013904223u;
+            const auto v=static_cast<std::uint16_t>(state>>16);
+            std::memcpy(&original[static_cast<size_t>(y)*pitch+x*2],&v,2);
+        }
+        assert(FastRgb565Lighting(original.data(),lit.data(),pitch,pitch,lights.data(),w,h));
+        for(unsigned y=0;y<h;++y) {
+            for(unsigned x=0;x<w;++x) {
+                std::uint16_t p=0,actual=0;const auto at=static_cast<size_t>(y)*pitch+x*2;
+                std::memcpy(&p,&original[at],2);std::memcpy(&actual,&lit[at],2);
+                const std::uint32_t l=lights[static_cast<size_t>(y/2)*(w/2)+x/2];
+                const auto expected=(((p&0xf800u)*(l&0x7c00u)>>15)&0xf800u) |
+                    (((p&0x07e0u)*(l&0x03e0u)>>10)&0x07e0u) |
+                    (((p&0x001fu)*(l&0x001fu)>>5)&0x001fu);
+                assert(actual==expected);
+            }
+            for(unsigned x=w*2;x<pitch;++x) assert(lit[static_cast<size_t>(y)*pitch+x]==0x99);
+        }
+    }
+#endif
     DynamicViewDebounce resize;
     const FrameSize oldView={1280,800}, nextView={1600,896}, finalView={1920,1072};
     assert(!resize.Ready(nextView,oldView,1000));

@@ -92,7 +92,8 @@ public:
             const size_t row=static_cast<size_t>(w)*2;
             f.source.resize(row*h);
             f.reference.resize(row*h);
-            for(unsigned y=0;y<h;++y)
+            if (static_cast<size_t>(sp)==row) std::memcpy(f.source.data(),src,row*h);
+            else for(unsigned y=0;y<h;++y)
                 std::memcpy(f.source.data()+row*y,src+static_cast<size_t>(sp)*y,row);
             f.mode=simple?1u:0u;
             f.mask=0;f.shift=0;
@@ -123,7 +124,8 @@ public:
         if (!active_) return;
         auto& f=ResidentFrame();
         const size_t row=static_cast<size_t>(f.width)*2;
-        for(unsigned y=0;y<f.height;++y)
+        if (static_cast<size_t>(pitch_)==row) std::memcpy(f.reference.data(),dest_,row*f.height);
+        else for(unsigned y=0;y<f.height;++y)
             std::memcpy(f.reference.data()+row*y,dest_+static_cast<size_t>(pitch_)*y,row);
         f.ready=true;
         static thread_local bool reported=false;

@@ -5,6 +5,7 @@
 #include "WorldLoadingVisibility.h"
 #include "StaticSpriteOverlay.h"
 #include "FrameRefreshClock.h"
+#include <chrono>
 #include "DebugOverlay.h"
 #include "ResidentWorldFrame.h"
 #pragma warning( disable : 4291 )
@@ -370,6 +371,14 @@ UINT WINAPI DrawThread(LPVOID pParam)
    DWORD tLastFrame = 0;
    t5c::render::FrameRefreshClock refreshClock;
    t5c::render::DynamicViewDebounce nativeResize;
+   t5c::render::ViewPerformanceBudget viewBudget;
+   const bool performanceGuard=!t5c::render::EnvEquals("T5C_VIEW_PERF_GUARD","0");
+   unsigned perfSamples=0;
+   std::uint64_t perfWorld=0,perfUi=0,perfPresent=0;
+   using PerfClock=std::chrono::steady_clock;
+   const auto micros=[](PerfClock::time_point a,PerfClock::time_point b)->std::uint64_t {
+       return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(b-a).count());
+   };
    bool nativeResizeFailed=false;
    t5c::render::FrameSize reportedResize={0,0};
    const bool dynamicView=t5c::render::DynamicViewEnabled();
@@ -431,7 +440,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
           !Custom.TakeScreenShot) {
           RECT client={};
           if (!IsIconic(siGethWnd()) && GetClientRect(siGethWnd(),&client)) {
-              const auto target=t5c::render::DynamicViewFrameSize(client.right-client.left,client.bottom-client.top);
+              const auto target=t5c::render::DynamicViewFrameSize(client.right-client.left,client.bottom-client.top,
+                  viewBudget.WidthBudget());
               const t5c::render::FrameSize current={g_Global.GetDisplayW(),g_Global.GetDisplayH()};
               const bool ready=nativeResize.Ready(target,current,timeGetTime());
               if(t5c::render::SameFrameSize(target,current)) reportedResize={0,0};
@@ -480,6 +490,8 @@ UINT WINAPI DrawThread(LPVOID pParam)
                                   sprintf_s(msg,sizeof(msg),"committed %dx%d -> %dx%d; terrain, lighting, picking and HUD updated",
                                       current.width,current.height,target.width,target.height);
                                   t5c::render::TraceRenderLaunch("native-resize",msg);
+                                  perfSamples=0;perfWorld=perfUi=perfPresent=0;
+                                  viewBudget.ResetSamples();
                                   // Force a full scene upload; never reuse an old-size
                                   // retained GPU frame after the surface swap.
                                   tLastFrame=timeGetTime()-g_Var.tWaitFPSTime-1;
@@ -642,6 +654,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
       {
          tLastFrame = timeGetTime();
          t5c::debug::CountWorldTick();
+         const auto perfStart=PerfClock::now();
          MousePos &mp = RootBoxUI::GetInstance()->GetRootScreenOffset();
          bool isMaximized = RootBoxUI::GetInstance()->IsMaximized();
          
@@ -652,6 +665,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
          World.UpdateView(Draw, false, mp.x, mp.y); // Draw2
          Objects.Unlock(1010);
          World.Unlock(119);
+         const auto perfWorldEnd=PerfClock::now();
 
 
          
@@ -971,7 +985,43 @@ UINT WINAPI DrawThread(LPVOID pParam)
             }
          }
 
+         const auto perfPresentStart=PerfClock::now();
          const bool canRefresh=lpDXDirectDraw->FlipWorldWithOverlay(finalSprites,retainedCursor,cursorX,cursorY);
+         const auto perfEnd=PerfClock::now();
+         if (!screenshot && g_Var.inGame && !NoDRAW && !WantPreGame && !g_Var.minimizeState) {
+             perfWorld+=micros(perfStart,perfWorldEnd);
+             perfUi+=micros(perfWorldEnd,perfPresentStart);
+             perfPresent+=micros(perfPresentStart,perfEnd);
+             ++perfSamples;
+             if(perfSamples>=120) {
+                 char message[224]={};
+                 sprintf_s(message,sizeof(message),
+                     "logical=%dx%d mean_us world=%llu ui=%llu present=%llu total=%llu samples=%u retained=%u budget_w=%d",
+                     g_Global.GetDisplayW(),g_Global.GetDisplayH(),perfWorld/perfSamples,perfUi/perfSamples,
+                     perfPresent/perfSamples,(perfWorld+perfUi+perfPresent)/perfSamples,perfSamples,
+                     canRefresh?1u:0u,viewBudget.WidthBudget());
+                 t5c::render::TraceRenderLaunch("frame-performance",message);
+                 perfSamples=0;perfWorld=perfUi=perfPresent=0;
+             }
+             if(dynamicView && performanceGuard && !nativeResizeFailed) {
+                 RECT client={};
+                 if(GetClientRect(siGethWnd(),&client)) {
+                     const t5c::render::FrameSize current={g_Global.GetDisplayW(),g_Global.GetDisplayH()};
+                     t5c::render::FrameSize reduced={};
+                     std::uint64_t averageUs=0;
+                     if(viewBudget.Observe(client.right-client.left,client.bottom-client.top,current,
+                         micros(perfStart,perfEnd),g_Var.tWaitFPSTime,reduced,averageUs)) {
+                         char message[176]={};
+                         sprintf_s(message,sizeof(message),
+                             "sustained mean_us=%llu; legacy_wait_ms=%lu; logical %dx%d -> %dx%d; keeping window filled",
+                             averageUs,static_cast<unsigned long>(g_Var.tWaitFPSTime),current.width,current.height,
+                             reduced.width,reduced.height);
+                         t5c::render::TraceRenderLaunch("view-performance",message);
+                         nativeResize.Reset();
+                     }
+                 }
+             }
+         } else viewBudget.ResetSamples();
          if(screenshot) {
             if(!cpuScreenshot && !capture.saved) {
                // Only if the optional GPU export was unavailable or failed:
