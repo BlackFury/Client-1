@@ -108,6 +108,17 @@ int main(int argc, char** argv) {
     assert(FitOutputViewport(1280,800,1281,800).x==0);
     assert(FitOutputViewport(0,800,100,100).width==0);
     assert(FitOutputViewport(1280,800,1,1).height==1);
+    // The output fills the actual window for tile-rounding differences;
+    // pick coordinates on both formerly black edges use the same viewport.
+    const auto filled=PresentOutputViewport(1920,1072,2560,1440);
+    assert(filled.x==0 && filled.y==0 && filled.width==2560 && filled.height==1440);
+    assert(MapOutputPoint(filled,1920,1072,0,0,vx,vy) && vx==0 && vy==0);
+    assert(MapOutputPoint(filled,1920,1072,2559,1439,vx,vy) && vx==1919 && vy==1071);
+    assert(PresentOutputViewport(1280,800,2560,1440).x==128);
+    assert(PresentOutputViewport(1280,800,1281,800).width==1281);
+    assert(PresentOutputViewport(100,100,102,100).width==102);
+    assert(PresentOutputViewport(100,100,103,100).width==100);
+    assert(PresentOutputViewport(1280,800,0,800).width==0);
     // Initial world loading: missing art has no delay, a redraw or second
     // phase does not restart the timer, and only the initial world frame ends it.
     WorldLoadingVisibility visibility;
@@ -238,7 +249,21 @@ int main(int argc, char** argv) {
     live=DynamicViewFrameSize(1280,800);
     assert(live.width==1280 && live.height==800);
     live=DynamicViewFrameSize(640,400);
-    assert(live.width==1280 && live.height==720);
+    assert(live.width==1280 && live.height==800);
+    live=DynamicViewFrameSize(1024,768);
+    assert(live.width==1280 && live.height==960);
+    live=DynamicViewFrameSize(3440,1440);
+    assert(live.width==1920 && live.height==800);
+    const int common[][2]={{1280,720},{1280,800},{1281,800},{1366,768},
+        {1600,900},{1920,1080},{1920,1200},{2560,1440},{3440,1440},
+        {3840,2160},{640,400},{1024,768},{1000,700}};
+    for(const auto& client:common) {
+        const auto f=DynamicViewFrameSize(client[0],client[1]);
+        const auto v=PresentOutputViewport(f.width,f.height,client[0],client[1]);
+        assert(v.x==0 && v.y==0 && v.width==client[0] && v.height==client[1]);
+        assert(f.width%32==0 && f.height%16==0);
+        assert(f.width>=1280 && f.height>=720 && f.width<=NativeViewMaxW && f.height<=NativeViewMaxH);
+    }
     assert(DynamicViewFrameSize(0,0).width==0);
     assert(NativeGridCapacity==61*76);
     DynamicViewDebounce resize;

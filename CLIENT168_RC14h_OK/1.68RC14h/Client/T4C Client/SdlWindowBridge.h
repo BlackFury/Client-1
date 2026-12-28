@@ -198,7 +198,7 @@ public:
         }
         borderless_ = true;
         char msg[128] = {};
-        sprintf_s(msg, sizeof(msg), "borderless fullscreen %ldx%ld at (%ld,%ld); logical frame unchanged",
+        sprintf_s(msg, sizeof(msg), "borderless fullscreen %ldx%ld at (%ld,%ld); logical frame follows window when dynamic view is enabled",
             r.right-r.left, r.bottom-r.top, r.left, r.top);
         Log(msg);
         return true;
@@ -362,7 +362,7 @@ private:
         const auto logical=logicalSize_.load(std::memory_order_acquire);
         const int logicalW=logical>>16, logicalH=logical&0xffff;
         if (logicalW > 0 && logicalH > 0) {
-            const auto v = t5c::render::FitOutputViewport(logicalW, logicalH, client.right, client.bottom);
+            const auto v = t5c::render::PresentOutputViewport(logicalW, logicalH, client.right, client.bottom);
             if (!v.Contains(clientPoint.x, clientPoint.y)) return false;
         }
         return OwnsSoftwareCursor(hwnd_, GetForegroundWindow(), WindowFromPoint(screen),

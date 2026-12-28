@@ -138,7 +138,7 @@ bool PresentRgb565WithGdi(HWND hwnd, LPDIRECTDRAWSURFACE surface) {
             info.masks[2] = format.dwBBitMask;
             HDC dc = ::GetDC(hwnd);
             if (dc) {
-                const auto v = t5c::render::FitOutputViewport(desc.dwWidth, desc.dwHeight, rect.right, rect.bottom);
+                const auto v = t5c::render::PresentOutputViewport(desc.dwWidth, desc.dwHeight, rect.right, rect.bottom);
                 if (v.width != rect.right || v.height != rect.bottom)
                     FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
                 int rows = StretchDIBits(dc, v.x, v.y, v.width, v.height, 0, 0,

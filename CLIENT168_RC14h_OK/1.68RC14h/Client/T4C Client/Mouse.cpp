@@ -214,7 +214,7 @@ UINT WINAPI QueryMouseEventThread(LPVOID pParam) {
       RECT client = {};
       int x=0,y=0;
       const bool valid = !IsIconic(hwnd) && ScreenToClient(hwnd,&point) && GetClientRect(hwnd,&client);
-      const auto viewport = t5c::render::FitOutputViewport(g_Global.GetDisplayW(),g_Global.GetDisplayH(),client.right,client.bottom);
+      const auto viewport = t5c::render::PresentOutputViewport(g_Global.GetDisplayW(),g_Global.GetDisplayH(),client.right,client.bottom);
       const bool inside = valid && t5c::render::MapOutputPoint(viewport,g_Global.GetDisplayW(),
           g_Global.GetDisplayH(),point.x,point.y,x,y);
       const bool InScreen = inside && snapshot.focused && !Custom.gWindowedSizing;

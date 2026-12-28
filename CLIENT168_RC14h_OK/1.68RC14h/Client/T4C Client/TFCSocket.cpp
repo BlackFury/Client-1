@@ -371,9 +371,11 @@ UINT WINAPI DrawThread(LPVOID pParam)
    t5c::render::FrameRefreshClock refreshClock;
    t5c::render::DynamicViewDebounce nativeResize;
    bool nativeResizeFailed=false;
+   t5c::render::FrameSize reportedResize={0,0};
    const bool dynamicView=t5c::render::DynamicViewEnabled();
-   if(dynamicView) t5c::render::TraceRenderLaunch("native-resize",
-       "live logical viewport enabled; min=1280x720 max=1920x1200; commits after 220ms; no device restart");
+   t5c::render::TraceRenderLaunch("native-resize", dynamicView ?
+       "live logical viewport enabled for wgpu; min=1280x720 max=1920x1200; commits after 220ms; no device restart" :
+       "live logical viewport explicitly disabled");
    const bool highRefresh = !t5c::render::EnvEquals("T5C_HIGH_REFRESH", "0");
    t5c::render::TraceRenderLaunch("frame-clock", highRefresh ?
        "independent GPU refresh enabled; legacy movement/animation cadence unchanged" :
@@ -431,7 +433,16 @@ UINT WINAPI DrawThread(LPVOID pParam)
           if (!IsIconic(siGethWnd()) && GetClientRect(siGethWnd(),&client)) {
               const auto target=t5c::render::DynamicViewFrameSize(client.right-client.left,client.bottom-client.top);
               const t5c::render::FrameSize current={g_Global.GetDisplayW(),g_Global.GetDisplayH()};
-              if (nativeResize.Ready(target,current,timeGetTime()) && !NeedRedraw && !DrawLastMoving &&
+              const bool ready=nativeResize.Ready(target,current,timeGetTime());
+              if(t5c::render::SameFrameSize(target,current)) reportedResize={0,0};
+              if(ready && !t5c::render::SameFrameSize(target,reportedResize)) {
+                  reportedResize=target;
+                  char msg[160]={};
+                  sprintf_s(msg,sizeof(msg),"stable client %ldx%ld; current %dx%d; target %dx%d; waiting for idle frame",
+                      client.right-client.left,client.bottom-client.top,current.width,current.height,target.width,target.height);
+                  t5c::render::TraceRenderLaunch("native-resize",msg);
+              }
+              if (ready && !NeedRedraw && !DrawLastMoving &&
                   !World.Done && !World.Done2 && !(GetAsyncKeyState(VK_LBUTTON)&0x8000) &&
                   !(GetAsyncKeyState(VK_RBUTTON)&0x8000) && !(GetAsyncKeyState(VK_MBUTTON)&0x8000)) {
                   // Try, never wait for the maintenance/mouse worker to finish.
@@ -451,7 +462,7 @@ UINT WINAPI DrawThread(LPVOID pParam)
                                   // the user pointer or replaying an old click after resize.
                                   POINT point={}; int mx=0,my=0;
                                   if(GetCursorPos(&point) && ScreenToClient(siGethWnd(),&point)) {
-                                      const auto viewport=t5c::render::FitOutputViewport(target.width,target.height,
+                                      const auto viewport=t5c::render::PresentOutputViewport(target.width,target.height,
                                           client.right-client.left,client.bottom-client.top);
                                       if(t5c::render::MapOutputPoint(viewport,target.width,target.height,
                                           point.x,point.y,mx,my)) {

@@ -113,8 +113,20 @@ inline OutputViewport FitOutputViewport(int sw, int sh, int dw, int dh) {
     return {(dw-w)/2, (dh-h)/2, w, h};
 }
 
-// Match the GPU's pixel-center UV sampling rather than stretching input
-// across the black bars. Reject outside positions instead of clamping clicks.
+// Full output coverage when the mismatch is only tile rounding (at most
+// 2% in aspect ratio). Materially different aspect ratios still letterbox.
+// Keep the presentation and input paths on the same integer policy.
+inline OutputViewport PresentOutputViewport(int sw, int sh, int dw, int dh) {
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return {0,0,0,0};
+    const auto a=static_cast<std::int64_t>(sw)*dh;
+    const auto b=static_cast<std::int64_t>(dw)*sh;
+    const auto lo=a<b?a:b, hi=a<b?b:a;
+    if (hi-lo<=lo/50) return {0,0,dw,dh};
+    return FitOutputViewport(sw,sh,dw,dh);
+}
+
+// Match the GPU's pixel-center UV sampling. Reject outside positions in
+// the letterboxed case instead of clamping clicks.
 inline bool MapOutputPoint(const OutputViewport& v, int sw, int sh,
                            int px, int py, int& x, int& y) {
     if (sw <= 0 || sh <= 0 || !v.Contains(px,py)) return false;
@@ -175,8 +187,23 @@ inline FrameSize DynamicViewFrameSize(int width,int height) {
     const int maxW=width<NativeViewMaxW?width:NativeViewMaxW;
     const int maxH=height<NativeViewMaxH?height:NativeViewMaxH;
     const auto fit=FitOutputViewport(width,height,maxW,maxH);
-    const int w=fit.width/32*32, h=fit.height/16*16;
-    return {w<1280?1280:w,h<720?720:h};
+    // If the window is smaller than the HUD minimum, scale the desired
+    // geometry up at its own ratio instead of clamping each axis separately.
+    std::int64_t desiredW=fit.width;
+    if (fit.width<1280 || fit.height<720) {
+        const auto minForHeight=(static_cast<std::int64_t>(width)*720+height-1)/height;
+        desiredW=minForHeight>1280?minForHeight:1280;
+    }
+    const auto roundTile=[](std::int64_t value,int tile,int minimum,int maximum) {
+        if(value<=minimum) return minimum;
+        if(value>=maximum) return maximum;
+        return static_cast<int>((value+(tile-1)/2)/tile*tile);
+    };
+    const int w=roundTile(desiredW,32,1280,NativeViewMaxW);
+    // Derive the second axis from the quantized first axis to avoid two
+    // independent rounding errors. Tie goes down, keeping the previous cap.
+    const std::int64_t h=(static_cast<std::int64_t>(w)*height+width/2)/width;
+    return {w,roundTile(h,16,720,NativeViewMaxH)};
 }
 inline bool SameFrameSize(FrameSize a,FrameSize b) {
     return a.width==b.width && a.height==b.height;

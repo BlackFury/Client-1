@@ -13,8 +13,8 @@ mod world_resident;
 #[cfg(target_os = "windows")]
 mod world_motion;
 
-// Same integer aspect fit as RenderBackend.h; all GPU layers and the
-// screenshot use this viewport. Black bars are outside the scissor.
+// Same integer aspect fit as RenderBackend.h. All GPU layers and the
+// screenshot share the presentation viewport below.
 #[cfg(any(target_os = "windows",test))]
 fn fit_viewport(sw:u32,sh:u32,dw:u32,dh:u32)->[u32;4] {
     if sw==0 || sh==0 || dw==0 || dh==0 {return [0;4];}
@@ -24,6 +24,31 @@ fn fit_viewport(sw:u32,sh:u32,dw:u32,dh:u32)->[u32;4] {
         (dw,((u64::from(dw)*u64::from(sh)/u64::from(sw)) as u32).max(1))
     };
     [(dw-w)/2,(dh-h)/2,w,h]
+}
+
+// Correct at most 2% of aspect mismatch from quantizing logical tiles;
+// preserve letterboxing for materially different aspect ratios. Keep the
+// same integer comparison as PresentOutputViewport in RenderBackend.h.
+#[cfg(any(target_os = "windows",test))]
+fn present_viewport(sw:u32,sh:u32,dw:u32,dh:u32)->[u32;4] {
+    if sw==0 || sh==0 || dw==0 || dh==0 {return [0;4];}
+    let a=u64::from(sw)*u64::from(dh);
+    let b=u64::from(dw)*u64::from(sh);
+    if a.max(b)-a.min(b)<=a.min(b)/50 {return [0,0,dw,dh];}
+    fit_viewport(sw,sh,dw,dh)
+}
+
+#[cfg(test)]
+#[test]
+fn presentation_covers_rounding_but_preserves_large_aspect_changes() {
+    assert_eq!(present_viewport(1920,1072,2560,1440),[0,0,2560,1440]);
+    assert_eq!(present_viewport(1600,896,1600,900),[0,0,1600,900]);
+    assert_eq!(present_viewport(1280,800,640,400),[0,0,640,400]);
+    assert_eq!(present_viewport(1280,800,1281,800),[0,0,1281,800]);
+    assert_eq!(present_viewport(1280,800,2560,1440),[128,0,2304,1440]);
+    assert_eq!(present_viewport(1280,800,0,800),[0;4]);
+    assert_eq!(present_viewport(100,100,102,100),[0,0,102,100]);
+    assert_eq!(present_viewport(100,100,103,100),[1,0,100,100]);
 }
 
 #[cfg(test)]
@@ -401,7 +426,7 @@ mod windows_presenter {
                 return Err("device failed or invalid output size".into());
             }
             let frame = self.frame.as_ref().ok_or("frame not uploaded")?;
-            let viewport=super::fit_viewport(frame.width,frame.height,width,height);
+            let viewport=super::present_viewport(frame.width,frame.height,width,height);
             let [vx,vy,vw,vh]=viewport;
             if (self.config.width, self.config.height) != (width, height) {
                 // Outdated swap-chain images while the user is dragging are
@@ -589,7 +614,7 @@ mod windows_presenter {
                     ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
                 let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {label:Some("T5C cached world refresh"),
                     color_attachments:&attachments,depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
-                let viewport=super::fit_viewport(frame.width,frame.height,width,height);
+                let viewport=super::present_viewport(frame.width,frame.height,width,height);
                 let [vx,vy,vw,vh]=viewport;
                 pass.set_viewport(vx as f32,vy as f32,vw as f32,vh as f32,0.0,1.0);
                 pass.set_scissor_rect(vx,vy,vw,vh);
