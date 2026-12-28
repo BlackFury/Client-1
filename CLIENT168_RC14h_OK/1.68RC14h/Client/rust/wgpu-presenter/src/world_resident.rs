@@ -1,6 +1,8 @@
 // True GPU-resident world lighting and final composition. No runtime
 // readback. CPU reference retained only until all post-light draws migrate.
 use crate::native_frame;
+use crate::delta_upload::{self,TextureDelta,BufferDelta,UploadStats};
+use std::cell::Cell;
 
 const LIT_FORMAT:wgpu::TextureFormat=wgpu::TextureFormat::Rgba8Unorm;
 const MAX_SIDE:u32=2048;
@@ -115,6 +117,7 @@ struct Targets {
     dims:[u32;2], light_dims:[u32;2],
     source:wgpu::Texture, light:wgpu::Texture, reference:wgpu::Texture, owners:wgpu::Texture,shadow:wgpu::Texture,
     _lit:wgpu::Texture, lit_view:wgpu::TextureView, light_bind:wgpu::BindGroup,
+    source_delta:TextureDelta,light_delta:TextureDelta,reference_delta:TextureDelta,owners_delta:TextureDelta,shadow_delta:TextureDelta,
 }
 // GPU byte ranges are reused only between distinct world stages. The
 // active draw headers (including retained cursor/motion presents) pin every
@@ -168,6 +171,8 @@ pub struct ResidentWorld {
     params:wgpu::Buffer, sprite_draws:wgpu::Buffer, sprite_pixels:wgpu::Buffer,
     hd:wgpu::Buffer,hd_cache:HdCache,
     current_draws:Vec<SpriteDraw>,
+    draws_delta:BufferDelta,pixels_delta:BufferDelta,upload_stats:UploadStats,
+    light_dirty:Cell<bool>,light_params:Cell<[u8;CROP_AT]>,last_light_params:Cell<Option<[u8;CROP_AT]>>,light_reused:Cell<u64>,
     targets:Option<Targets>, compose_bind:Option<wgpu::BindGroup>, target_epoch:u64, draw_count:usize,
 }
 fn texture_entry(binding:u32,sample_type:wgpu::TextureSampleType)->wgpu::BindGroupLayoutEntry {
@@ -225,7 +230,7 @@ impl ResidentWorld {
         let hd=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C native RGBA8 artwork cache"),
             size:hd_size as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("resident world pipeline validation: {e}"));}
-        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_cache:Default::default(),current_draws:Vec::new(),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
+        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_cache:Default::default(),current_draws:Vec::new(),draws_delta:Default::default(),pixels_delta:Default::default(),upload_stats:Default::default(),light_dirty:Cell::new(true),light_params:Cell::new([0;CROP_AT]),last_light_params:Cell::new(None),light_reused:Cell::new(0),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
     }
     pub fn stage_with_sprites(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
         light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<SpriteStats,String> {
@@ -263,12 +268,17 @@ impl ResidentWorld {
                 wgpu::BindGroupEntry {binding:5,resource:self.sprite_pixels.as_entire_binding()},
                     wgpu::BindGroupEntry {binding:6,resource:wgpu::BindingResource::TextureView(&sh)}]});
             self.target_epoch=self.target_epoch.wrapping_add(1);
-            self.targets=Some(Targets {dims,light_dims:ld,source,light,reference,owners,shadow,_lit:lit,lit_view,light_bind});
+            self.light_dirty.set(true);
+            self.targets=Some(Targets {dims,light_dims:ld,source,light,reference,owners,shadow,_lit:lit,lit_view,light_bind,
+                source_delta:Default::default(),light_delta:Default::default(),reference_delta:Default::default(),
+                owners_delta:Default::default(),shadow_delta:Default::default()});
         }
-        let t=self.targets.as_ref().ok_or("resident world targets missing")?;
-        native_frame::upload(queue,&t.source,source,dims[0],dims[1],dims[0] as usize*2)?;
-        native_frame::upload(queue,&t.light,light,ld[0],ld[1],ld[0] as usize*2)?;
-        native_frame::upload(queue,&t.reference,reference,dims[0],dims[1],dims[0] as usize*2)?;
+        let t=self.targets.as_mut().ok_or("resident world targets missing")?;
+        let source_stats=t.source_delta.upload(queue,&t.source,source,2,dims[0] as usize*2)?;
+        let light_stats=t.light_delta.upload(queue,&t.light,light,2,ld[0] as usize*2)?;
+        if source_stats.writes!=0 || light_stats.writes!=0 {self.light_dirty.set(true);}
+        self.upload_stats.add(source_stats);self.upload_stats.add(light_stats);
+        self.upload_stats.add(t.reference_delta.upload(queue,&t.reference,reference,2,dims[0] as usize*2)?);
         let sprite_count=if let Some(s)=sprites {
             self.current_draws.extend_from_slice(s.draws);
             let mut draw_bytes=[0u8;MAX_SPRITES*36];
@@ -277,11 +287,11 @@ impl ResidentWorld {
                     field.copy_from_slice(&v.to_le_bytes());
                 }
             }
-            queue.write_buffer(&self.sprite_draws,0,&draw_bytes[..36*s.draws.len()]);
-            queue.write_buffer(&self.sprite_pixels,0,s.pixels);
-            queue.write_texture(wgpu::ImageCopyTexture {texture:&t.owners,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
-                s.owners,wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(dims[0]),rows_per_image:Some(dims[1])},
-                wgpu::Extent3d {width:dims[0],height:dims[1],depth_or_array_layers:1});
+            let draws=self.draws_delta.upload(queue,&self.sprite_draws,&draw_bytes[..36*s.draws.len()]);
+            let pixels=self.pixels_delta.upload(queue,&self.sprite_pixels,s.pixels);
+            let owners=t.owners_delta.upload(queue,&t.owners,s.owners,1,dims[0] as usize)?;
+            if draws.writes!=0 || pixels.writes!=0 || owners.writes!=0 {self.light_dirty.set(true);}
+            self.upload_stats.add(draws);self.upload_stats.add(pixels);self.upload_stats.add(owners);
             s.draws.len() as u32
         } else {0};
         self.draw_count=sprite_count as usize;
@@ -291,6 +301,7 @@ impl ResidentWorld {
             bytes[CROP_AT+i*4..CROP_AT+i*4+4].copy_from_slice(&v.to_le_bytes());
         }
         queue.write_buffer(&self.params,0,&bytes);
+        self.light_params.set(bytes[..CROP_AT].try_into().expect("light parameter layout"));
         let rv=t.reference.create_view(&Default::default());let fv=final_texture.create_view(&Default::default());
         let ov=t.owners.create_view(&Default::default());let lv=t.light.create_view(&Default::default());
         let sv=t.source.create_view(&Default::default());let sh=t.shadow.create_view(&Default::default());
@@ -318,16 +329,19 @@ impl ResidentWorld {
         queue.write_buffer(&self.params,CROP_AT as u64,&bytes);
         Ok(())
     }
-    pub fn stage_common_shadows(&self,queue:&wgpu::Queue,pixels:&[u8])->Result<(),String> {
-        let t=self.targets.as_ref().ok_or("common shadow targets")?;
+    pub fn stage_common_shadows(&mut self,queue:&wgpu::Queue,pixels:&[u8])->Result<(),String> {
+        let t=self.targets.as_mut().ok_or("common shadow targets")?;
         if self.compose_bind.is_none() || pixels.len()!=t.dims[0] as usize*t.dims[1] as usize*4 {
             return Err("invalid common shadow dimensions".into());
         }
-        queue.write_texture(wgpu::ImageCopyTexture {texture:&t.shadow,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
-            pixels,wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(t.dims[0]*4),rows_per_image:Some(t.dims[1])},
-            wgpu::Extent3d {width:t.dims[0],height:t.dims[1],depth_or_array_layers:1});
+        let stats=t.shadow_delta.upload(queue,&t.shadow,pixels,4,t.dims[0] as usize*4)?;
+        if stats.writes!=0 {self.light_dirty.set(true);}
+        self.upload_stats.add(stats);
         // Each normal world stage zeroes the flag; no stale texture use.
         queue.write_buffer(&self.params,SHADOW_FLAG_AT as u64,&1u32.to_le_bytes());
+        let mut params=self.light_params.get();
+        params[SHADOW_FLAG_AT..SHADOW_FLAG_AT+4].copy_from_slice(&1u32.to_le_bytes());
+        self.light_params.set(params);
         Ok(())
     }
     // old ABI: immutable process-lifetime pointer from the previous client.
@@ -363,6 +377,9 @@ impl ResidentWorld {
             if *tag<=128 {bytes[i*4..i*4+4].copy_from_slice(&tag.to_le_bytes());}
         }
         queue.write_buffer(&self.params,16,&bytes);
+        let mut params=self.light_params.get();
+        params[16..SHADOW_FLAG_AT].copy_from_slice(&bytes);
+        self.light_params.set(params);
     }
     pub(crate) fn actor_geometry(&self)->Option<ActorGeometry<'_>> {
         let t=self.targets.as_ref()?;
@@ -379,6 +396,15 @@ impl ResidentWorld {
     pub fn encode_light(&self,encoder:&mut wgpu::CommandEncoder)->bool {
         let Some(t)=self.targets.as_ref() else {return false;};
         if self.compose_bind.is_none() {return false;}
+        // RGB and actor-ID alpha depend on all source textures, ordered masks,
+        // light mode, shadow flag and actor tags. Never reuse based on camera
+        // position or a probabilistic hash. Crop, HD and reference only affect
+        // composition; they do not occur in world_light.wgsl.
+        if delta_upload::enabled() && !self.light_dirty.get() &&
+            self.last_light_params.get()==Some(self.light_params.get()) {
+            self.light_reused.set(self.light_reused.get()+1);
+            return true;
+        }
         let attachments=[Some(wgpu::RenderPassColorAttachment {view:&t.lit_view,resolve_target:None,
             ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
         let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {label:Some("T5C GPU-resident lighting"),
@@ -386,6 +412,13 @@ impl ResidentWorld {
         pass.set_pipeline(&self.light_pipeline);pass.set_bind_group(0,&t.light_bind,&[]);pass.draw(0..3,0..1);
         true
     }
+    // A discarded encoder must never mark the result valid. Only call this
+    // after submitting a command buffer containing encode_light.
+    pub fn mark_light_submitted(&self) {
+        self.light_dirty.set(false);
+        self.last_light_params.set(Some(self.light_params.get()));
+    }
+    pub fn upload_totals(&self)->(UploadStats,u64) {(self.upload_stats,self.light_reused.get())}
     pub fn draw<'a>(&'a self,pass:&mut wgpu::RenderPass<'a>)->bool {
         let Some(bind)=self.compose_bind.as_ref() else {return false;};
         pass.set_pipeline(&self.compose_pipeline);pass.set_bind_group(0,bind,&[]);pass.draw(0..3,0..1);
@@ -446,6 +479,7 @@ mod tests {
             wgpu::ImageCopyBuffer {buffer:&buffer,layout:wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(row),rows_per_image:Some(dims[1])}},
             wgpu::Extent3d {width:dims[0],height:dims[1],depth_or_array_layers:1});
         queue.submit(Some(encoder.finish()));
+        r.mark_light_submitted();
         let slice=buffer.slice(..);
         let (tx,rx)=std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read,move |v|{let _=tx.send(v);});
@@ -481,6 +515,13 @@ mod tests {
         assert!((i16::from(out[0])-96).abs()<=1,"single 160/256 opacity, not double");
         assert!((i16::from(out[8])-128).abs()<=1);
         assert_eq!(&out[12..16],&rgb(0x07e0),"post-light overlay remains opaque");
+        // Identical light inputs, including the re-enabled shadow layer,
+        // preserve the rendered texture. Then test that removing the shadow
+        // still invalidates it even when every texture is byte-identical.
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,None).unwrap();
+        r.stage_common_shadows(&queue,&shadow).unwrap();
+        assert_eq!(render_output(&device,&queue,&r,[4,2],format),out);
+        if delta_upload::enabled() {assert_eq!(r.upload_totals().1,1);}
         r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,None).unwrap();
         let out=render_output(&device,&queue,&r,[4,2],format);
         assert_eq!(&out[..4],&rgb(0));assert_eq!(&out[4..8],&rgb(0x7bef));

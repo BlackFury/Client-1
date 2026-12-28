@@ -5,6 +5,8 @@ mod sprite_layer;
 #[cfg(target_os = "windows")]
 mod native_frame;
 #[cfg(target_os = "windows")]
+mod delta_upload;
+#[cfg(target_os = "windows")]
 mod sprite_gpu;
 #[cfg(target_os = "windows")]
 mod world_probe;
@@ -134,6 +136,7 @@ mod windows_presenter {
         width: u32,
         height: u32,
         packed: bool,
+        delta:super::delta_upload::TextureDelta,
     }
 
     struct Presenter {
@@ -153,6 +156,7 @@ mod windows_presenter {
         debug_frame: [u32;2],
         debug_drawn: bool,
         presented_count: u64,
+        upload_stats: super::delta_upload::UploadStats,
         replay: Option<(bool,usize)>,
         world_probe: Option<super::world_probe::WorldProbe>,
         resident: Option<super::world_resident::ResidentWorld>,
@@ -299,7 +303,7 @@ mod windows_presenter {
             };
             log(&format!("initialized {:?}, surface {}x{}, format {:?}", info.backend, w, h, config.format));
             Ok(Self { surface, device, queue, config, bind_layout, pipeline, native_pipeline,
-                presented_native_frame: false, frame: None, sprites, debug_layer:None, debug_frame:[0,0], debug_drawn:false, presented_count:0, replay:None, world_probe: None, resident:None, resident_ready:false, motion:None, motion_pending:None, motion_failed:false, resident_presented:0, resident_sprite_ready:Default::default(), resident_nck_presented:0, resident_nck_total_pixels:0, resident_raw_presented:0, resident_raw_total_pixels:0, resident_mixed_presented:0,
+                presented_native_frame: false, frame: None, sprites, debug_layer:None, debug_frame:[0,0], debug_drawn:false, presented_count:0, upload_stats:Default::default(), replay:None, world_probe: None, resident:None, resident_ready:false, motion:None, motion_pending:None, motion_failed:false, resident_presented:0, resident_sprite_ready:Default::default(), resident_nck_presented:0, resident_nck_total_pixels:0, resident_raw_presented:0, resident_raw_total_pixels:0, resident_mixed_presented:0,
                 presented_sprite: false, presented_rgba_sprite: false, presented_packed_sprite: false, presented_ui_sprite: false, presented_sprite_batch: false, rgba: Vec::new(), failed, missed_frames: 0, presented_first: false, _instance: instance })
         }
 
@@ -340,20 +344,17 @@ mod windows_presenter {
                     layout: bind_layout,
                     entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
                 });
-                self.frame = Some(FrameTexture { texture, bind_group, width, height, packed });
+                self.frame = Some(FrameTexture { texture, bind_group, width, height, packed, delta:Default::default() });
                 let path = if packed {"native GPU RGB565"} else {"CPU conversion to RGBA"};
                 log(&format!("source frame {width}x{height}, {} bpp, {path}", fmt.bits));
             }
-            let frame = self.frame.as_ref().ok_or("frame missing")?;
-            if packed {
-                return native_frame::upload(&self.queue, &frame.texture, input, width, height, pitch);
-            }
-            self.queue.write_texture(
-                wgpu::ImageCopyTexture { texture: &frame.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                &self.rgba,
-                wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
-                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            );
+            let frame = self.frame.as_mut().ok_or("frame missing")?;
+            let stats=if packed {
+                frame.delta.upload(&self.queue,&frame.texture,input,2,pitch)?
+            } else {
+                frame.delta.upload(&self.queue,&frame.texture,&self.rgba,4,width as usize*4)?
+            };
+            self.upload_stats.add(stats);
             Ok(())
         }
 
@@ -513,6 +514,7 @@ mod windows_presenter {
             }
             if let Some(c)=&capture { c.encode(&mut encoder,&output.texture,width,height); }
             self.queue.submit(Some(encoder.finish()));
+            if let Some(r)=resident {r.mark_light_submitted();}
             output.present();
             self.presented_count=self.presented_count.wrapping_add(1);
             let saved=match (capture_dir,capture.as_ref()) {
@@ -560,6 +562,10 @@ mod windows_presenter {
                 if self.resident_presented==1 || self.resident_presented%150==0 {
                     log(&format!("world-resident: presented={} logical={}x{} GPU lighting + post-light composition; no GPU readback",
                         self.resident_presented,frame.width,frame.height));
+                    let (world,reused)=resident.unwrap().upload_totals();
+                    let mut totals=self.upload_stats;totals.add(world);
+                    log(&format!("gpu-upload: enabled={} frames={} requested_bytes={} uploaded_bytes={} writes={} full={} partial={} skipped={} reused_light_passes={}",
+                        super::delta_upload::enabled(),self.resident_presented,totals.requested,totals.uploaded,totals.writes,totals.full,totals.partial,totals.skipped,reused));
                 }
             }
             if frame.packed && !self.presented_native_frame {
@@ -1024,7 +1030,7 @@ mod windows_presenter {
         let result=catch_unwind(AssertUnwindSafe(|| {
             let p=unsafe {&mut *handle.cast::<Presenter>()};
             if !p.resident_ready {return false;}
-            p.resident.as_ref().map_or(false,|r|r.stage_common_shadows(&p.queue,unsafe {std::slice::from_raw_parts(pixels,len)}).is_ok())
+            p.resident.as_mut().map_or(false,|r|r.stage_common_shadows(&p.queue,unsafe {std::slice::from_raw_parts(pixels,len)}).is_ok())
         }));
         i32::from(result.unwrap_or(false))
     }
