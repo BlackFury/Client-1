@@ -26,6 +26,7 @@
 #include "Icon3D.h"
 #include "IDirectXDraw.h"
 #include "RenderLaunch.h"
+#include "BenchReference.h"
 #include "SdlWindowBridge.h"
 #include "ShutdownLifecycle.h"
 #include "RenderBackend.h"
@@ -1123,6 +1124,7 @@ int WINAPI WinMain
 	Path[len] = 0;
 	SetCurrentDirectory(Path); 
 	t5c::render::TraceStartupRenderer();
+    t5c::bench_reference::Startup();
 	T5CAudioOwnerLifetime audioOwnerLifetime;
 	t5c::platform::WindowHostLifetime sdlWindowLifetime;
     // Fail before the launcher connects to the server if the required runtime

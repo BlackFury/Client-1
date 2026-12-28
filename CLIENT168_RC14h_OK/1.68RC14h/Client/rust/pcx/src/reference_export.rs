@@ -146,9 +146,58 @@ pub unsafe extern "C" fn t5c_armor_reference_runtime(session:*const u8,session_l
     i32::from(write_runtime(unsafe {slice::from_raw_parts(data,len)},w,h,pitch,keyed,low,high,&dir,&stem).is_some())
 }
 
+// Source IDs are deliberately not HD stems; take those from actual inventories.
+fn bench_directory(session:&[u8])->Option<std::path::PathBuf> {
+    if session.is_empty() || session.len()>64 || !session[0].is_ascii_alphanumeric() ||
+        !session.iter().all(|b|b.is_ascii_alphanumeric() || *b==b'-') {return None;}
+    Some(Path::new("T5C-reference-bancs").join(format!("session-{}",std::str::from_utf8(session).ok()?)))
+}
+fn bench_stem(id:u32,w:u32,h:u32,kind:&str)->Option<String> {
+    if !(1..=32).contains(&id) || w!=84 || h!=60 {return None;}
+    Some(format!("bench-{kind}-{id:03}"))
+}
+#[no_mangle]
+pub unsafe extern "C" fn t5c_bench_reference_source(session:*const u8,session_len:usize,id:u32,
+    data:*const u8,len:usize,palette:*const u8,mode:u32,w:u32,h:u32,stride:u32,transparent:i32)->i32 {
+    if session.is_null() || session_len==0 || session_len>64 || data.is_null() || palette.is_null() ||
+        len==0 || len>1024*1024 || stride>512 || !(-1..=255).contains(&transparent) {return 0;}
+    let Some(stem)=bench_stem(id,w,h,"source") else {return 0;};
+    let Some(dir)=bench_directory(unsafe {slice::from_raw_parts(session,session_len)}) else {return 0;};
+    let p=unsafe {slice::from_raw_parts(palette,768)};
+    let b=unsafe {slice::from_raw_parts(data,len)};
+    let Some(r)=decode(b,p,mode,w as usize,h as usize,stride as usize,transparent) else {return 0;};
+    if write_reference(&r,p,w,h,&dir,&stem).is_none() {return 0;}
+    let color:Vec<_>=r.rgba.chunks_exact(4).map(|p|p[3]).collect();
+    i32::from(png_file(&dir.join(format!("{stem}-color-coverage.png")),w,h,&color,png::ColorType::Grayscale).is_some())
+}
+#[no_mangle]
+pub unsafe extern "C" fn t5c_bench_reference_runtime(session:*const u8,session_len:usize,id:u32,
+    data:*const u8,len:usize,w:u32,h:u32,pitch:u32,keyed:u32,low:u32,high:u32)->i32 {
+    if session.is_null() || session_len==0 || session_len>64 || data.is_null() ||
+        pitch<w.saturating_mul(2) || pitch>8192 || keyed>1 || low>high {return 0;}
+    let Some(stem)=bench_stem(id,w,h,"runtime") else {return 0;};
+    if len!=(h as usize-1)*pitch as usize+w as usize*2 {return 0;}
+    let Some(dir)=bench_directory(unsafe {slice::from_raw_parts(session,session_len)}) else {return 0;};
+    i32::from(write_runtime(unsafe {slice::from_raw_parts(data,len)},w,h,pitch,keyed,low,high,&dir,&stem).is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bench_exact_geometry_session_and_source_alpha() {
+        assert_eq!(bench_stem(1,84,60,"source").as_deref(),Some("bench-source-001"));
+        assert!(bench_stem(1,83,60,"source").is_none());
+        assert!(bench_stem(33,84,60,"source").is_none());
+        assert!(bench_directory(b"../bad").is_none());
+        let mut palette=[0;768];palette[3..6].copy_from_slice(&[80,100,120]);
+        let mut pixels=vec![0;84*60];pixels[84*59+83]=1;
+        let r=decode(&pixels,&palette,1,84,60,84,0).unwrap();
+        assert_eq!(&r.rgba[..4],&[0,0,0,0]);
+        assert_eq!(&r.rgba[r.rgba.len()-4..],&[80,100,120,255]);
+        assert_eq!(r.coverage.iter().filter(|v|**v!=0).count(),1);
+    }
+
     #[test]
     fn armor_seventeen_exact_canvases_unique_paths_and_masks() {
         let root=std::env::temp_dir().join(format!("t5c-armor-reference-{}",std::process::id()));

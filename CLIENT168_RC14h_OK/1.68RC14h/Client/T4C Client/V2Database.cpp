@@ -19,6 +19,7 @@
 #include "RenderLaunch.h"
 #include "SpriteReferenceDiagnostic.h"
 #include "ArmorSignReference.h"
+#include "BenchReference.h"
 #include <new>
 #include <limits.h>
 
@@ -401,6 +402,14 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
         if(m_resourceIndex.Get(ordinal,armorEntry)) memcpy(armorActual,armorEntry.name,sizeof(armorEntry.name));
     }
     t5c::armor_reference::ResolutionScope armorResolution(lpszID,armorActual[0]?armorActual:nullptr);
+    char benchActual[65]={};unsigned benchFile=0,benchOffset=0;
+    if(t5c::bench_reference::Enabled() && t5c::bench_reference::Target(lpszID) &&
+        ordinal!=static_cast<size_t>(-1)) {
+        T5cSpriteIndexEntry e={};if(m_resourceIndex.Get(ordinal,e)) {
+            memcpy(benchActual,e.name,sizeof(e.name));benchFile=e.file;benchOffset=e.offset;
+        }
+    }
+    t5c::bench_reference::ResolutionScope benchResolution(lpszID,benchActual[0]?benchActual:nullptr,benchFile,benchOffset);
     void* current = NULL;
     if (ordinal == static_cast<size_t>(-1) || !m_nativeCache.Acquire(ordinal, current))
     {
@@ -431,6 +440,11 @@ DWORD CV2Database::LoadSprite(LPCTSTR lpszID, LPV2SPRITEINFO *lplpSpriteInfo, DW
         nativeMetadata.dwFileOffset = entry.offset;
         nativeMetadata.dwDataFileIndex = entry.file;
         SetNativeHeader(sprite->Header, decoded);
+        if(t5c::bench_reference::WantsSource(lpszID) && decoded.packed && decoded.packed<=1024*1024) {
+            std::vector<BYTE> record(decoded.packed);
+            if(m_pDataBuffer[entry.file].TryRead(record.data(),record.size(),entry.offset+sizeof(wire)))
+                t5c::bench_reference::Record(wire,sizeof(wire),record.data(),record.size());
+        }
         static volatile LONG traced = 0;
         if (InterlockedCompareExchange(&traced, 1, 0) == 0)
             t5c::render::TraceRenderLaunch("sprite", "Rust DDA sprite header decoder active");
@@ -485,10 +499,11 @@ bool CV2Database::LoadSprite_NCK(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
             sprite.Header.ushTransColor <= 255)) &&
         ReadOuterSprite(m_pDataBuffer[ii->dwDataFileIndex], sprite, dwDataCompIndex);
 
-    if (ok && ((t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) || t5c::armor_reference::WantsSource(lpszID))) {
+    if (ok && ((t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) || t5c::armor_reference::WantsSource(lpszID) || t5c::bench_reference::WantsSource(lpszID))) {
         const BYTE* actualPal=lpPal?lpPal:CV2PalManager::GetInstance()->GetPal(lpszID,1);
         t5c::sprite_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,actualPal,COMP_NCK,0);
         t5c::armor_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,actualPal,COMP_NCK,0);
+        t5c::bench_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,actualPal,COMP_NCK,0);
     }
 	if (ok && expand)
 	{
@@ -563,10 +578,11 @@ bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 
 		// on dois construire la surface directX et changer le type
 		// pour dire que maintenant il est non compresser...
-        if((t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) || t5c::armor_reference::WantsSource(lpszID)) {
+        if((t5c::sprite_reference::Enabled() && strcmp(lpszID,"RockDoor1")==0) || t5c::armor_reference::WantsSource(lpszID) || t5c::bench_reference::WantsSource(lpszID)) {
             const BYTE* actualPal=lpPal?lpPal:CV2PalManager::GetInstance()->GetPal(lpszID,1);
             t5c::sprite_reference::Source(lpszID,sprite,pchUnpack,dwTailleUnc,actualPal,COMP_ZIP,static_cast<unsigned>(stride));
             t5c::armor_reference::Source(lpszID,sprite,pchUnpack,dwTailleUnc,actualPal,COMP_ZIP,static_cast<unsigned>(stride));
+            t5c::bench_reference::Source(lpszID,sprite,pchUnpack,dwTailleUnc,actualPal,COMP_ZIP,static_cast<unsigned>(stride));
         }
 		LoadSpriteUnpack_DD(lplpSpriteInfo, ii, pchUnpack, dwTailleUnc, lpszID, lpPal);
 
@@ -582,7 +598,7 @@ bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
 			(*lplpSpriteInfo)->Data.lpbChunck = NULL;
 		}
 	}
-    else if(t5c::armor_reference::WantsSource(lpszID)) {
+    else if(t5c::armor_reference::WantsSource(lpszID) || t5c::bench_reference::WantsSource(lpszID)) {
         const size_t stride=(static_cast<size_t>(sprite.Header.dwWidth)+3)&~static_cast<size_t>(3);
         const size_t capacity=t5c_sprite_zip_capacity(sprite.Data.lpbChunck,sprite.Header.dwDataUnpack);
         BYTE* pixels=(capacity && capacity<=1024*1024 && stride<=512)?new(std::nothrow) BYTE[capacity]:nullptr;
@@ -591,6 +607,7 @@ bool CV2Database::LoadSprite_ZIP(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii
             sprite.Header.dwWidth,sprite.Header.dwHeight,&written);
         const BYTE* pal=lpPal?lpPal:CV2PalManager::GetInstance()->GetPal(lpszID,1);
         t5c::armor_reference::Source(lpszID,sprite,ok?pixels:nullptr,ok?written:0,pal,COMP_ZIP,static_cast<unsigned>(stride));
+        t5c::bench_reference::Source(lpszID,sprite,ok?pixels:nullptr,ok?written:0,pal,COMP_ZIP,static_cast<unsigned>(stride));
         delete[] pixels;
     }
 
@@ -640,6 +657,8 @@ bool CV2Database::LoadSprite_DD(LPV2SPRITEINFO *lplpSpriteInfo, LPDATAHEADER ii,
         t5c::sprite_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,lpPal,COMP_DD,wWidth);
     if(t5c::armor_reference::WantsSource(lpszID))
         t5c::armor_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,lpPal,COMP_DD,wWidth);
+    if(t5c::bench_reference::WantsSource(lpszID))
+        t5c::bench_reference::Source(lpszID,sprite,sprite.Data.lpbChunck,sprite.Header.dwDataUnpack,lpPal,COMP_DD,wWidth);
 	BlitIndexedSprite((*lplpSpriteInfo)->Data.lpDDSurface,
 		(*lplpSpriteInfo)->Data.lpbChunck, (*lplpSpriteInfo)->Header.dwDataUnpack,
 		lpPal, wWidth, wHeight);

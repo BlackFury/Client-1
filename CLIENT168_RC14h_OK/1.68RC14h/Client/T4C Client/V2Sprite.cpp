@@ -9,6 +9,7 @@
 #include "WorldCapture.h"
 #include "SpriteReferenceDiagnostic.h"
 #include "ArmorSignReference.h"
+#include "BenchReference.h"
 #include "WarningBox.h"
 #include "IDirectXDraw.h"
 #include "V2Database.h"
@@ -241,6 +242,7 @@ DWORD CV2Sprite::CreateSprite(LPCTSTR lpszID,DWORD dwRelativeIndex,int iPalID)
    }
    t5c::sprite_reference::Loaded(lpszID,*this);
    t5c::armor_reference::Loaded(lpszID,*this);
+   t5c::bench_reference::Loaded(lpszID,*this);
    return dwIdxPos;
 }
 
@@ -289,6 +291,7 @@ DWORD CV2Sprite::CreateSpriteByPal(LPCTSTR lpszID,DWORD dwRelativeIndex,LPBYTE i
    
    t5c::sprite_reference::Loaded(lpszID,*this);
    t5c::armor_reference::Loaded(lpszID,*this);
+   t5c::bench_reference::Loaded(lpszID,*this);
    return dwIdxPos;
 }
 
@@ -752,6 +755,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
       }
    }
    
+   if (!Wrap) t5c::bench_reference::Placement(m_strName,destRect,sourceRect,FX->dwFX);
    if (!Wrap && t5c::sprite_reference::Enabled() && t5c::sprite_reference::Door(m_strName,m_lpV2SpriteInfo->Header.dwWidth,m_lpV2SpriteInfo->Header.dwHeight))
        t5c::world_capture::FrameScope::ReferencePlacement(ToBlit,destRect,sourceRect,FX2==1,FX->dwFX);
    if (!Wrap && t5c::armor_reference::Enabled() && t5c::armor_reference::Index(m_strName.c_str())>=0)
@@ -919,6 +923,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                Dest[i].top    = Top  + ((Bottom-Top)*(100+Format)/200); 
                Dest[i].bottom = Top  + ((Bottom-Top)*(100+Format)*3/200);
             }
+            t5c::bench_reference::Placement(m_strName,Dest[i],Source[i],FX->dwFX);
             ToBlit->Blt(&Dest[i], lpNewSurface, &Source[i], DDBLT_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLT_KEYSRC : NULL), NULL);
          }
          
@@ -940,6 +945,7 @@ HRESULT CV2Sprite::DrawDDSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX,BOOL bSemiTr
                Dest[i].bottom = Top  + ((Bottom-Top)*(100+Format)*3/200);
             }
             
+            t5c::bench_reference::Placement(m_strName,Dest[i],Source[i],FX->dwFX);
             ToBlit->Blt(&Dest[i], lpSpriteSurface, &Source[i], DDBLT_WAIT | (m_lpV2SpriteInfo->Header.ushTransparency ? DDBLT_KEYSRC : NULL), NULL);
          } 
       }
@@ -1717,6 +1723,7 @@ HRESULT CV2Sprite::DrawNCKNormalSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
    } // End FX
    
    
+   t5c::bench_reference::Placement(m_strName,destRect,sourceRect,FX?FX->dwFX:0);
    const NckDrawParams params = {
       static_cast<int32_t>(xPos), static_cast<int32_t>(yPos),
       static_cast<int32_t>(wClipXl), static_cast<int32_t>(wClipXr),
@@ -2025,6 +2032,7 @@ HRESULT CV2Sprite::DrawNCKMirrorSprite(LONG xPos,LONG yPos,LPV2SPRITEFX FX)
       }
    }
 	
+   t5c::bench_reference::Placement(m_strName,destRect,sourceRect,FX?FX->dwFX:0);
    const NckDrawParams params = {
       static_cast<int32_t>(xPos), static_cast<int32_t>(yPos),
       static_cast<int32_t>(wClipXr), static_cast<int32_t>(wClipXl),

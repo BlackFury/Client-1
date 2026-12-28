@@ -106,6 +106,12 @@ jobs:
           $client = 'CLIENT168_RC14h_OK/1.68RC14h/Client'
           & (Join-Path $client 'tests/armor_reference_collect_test.ps1') -Collector (Join-Path $client 'T5C-Releve-Armurerie.ps1')
           if (!$?) { exit 1 }
+      - name: Test bench reference collector (partial inventory and archive)
+        shell: powershell
+        run: |
+          $client = 'CLIENT168_RC14h_OK/1.68RC14h/Client'
+          & (Join-Path $client 'tests/bench_reference_collect_test.ps1') -Collector (Join-Path $client 'T5C-Releve-Bancs.ps1')
+          if (!$?) { exit 1 }
       - name: Test ordered world sprite capture through actual Rust C ABI
         shell: cmd
         run: |
@@ -600,6 +606,9 @@ jobs:
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/Lancer-T5C-debug.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/T5C-Releve-Armurerie.cmd' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/T5C-Releve-Armurerie.ps1' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/T5C-Releve-Bancs.cmd' package/
+          cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/T5C-Releve-Bancs.ps1' package/
+          printf '%s\n' "$GITHUB_SHA" > package/T5C-build-commit.txt
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/rust/wgpu-presenter/README.md' package/README-wgpu.md
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-audio-T5C.py' package/
           cp 'CLIENT168_RC14h_OK/1.68RC14h/Client/tools/Convertir-musiques-T5C.cmd' package/

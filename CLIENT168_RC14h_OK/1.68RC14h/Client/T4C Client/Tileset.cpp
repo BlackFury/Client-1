@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include "TileSet.h"
 #include "WorldCapture.h"
+#include "BenchReference.h"
 #include "RenderBackend.h"
 #include "Bitmap.h"
 #include <utility>
@@ -4137,6 +4138,7 @@ void TileSet::LoadVirtualMap(int xLoad, int yLoad, int World) {
       }
    }
 
+   t5c::bench_reference::Base(World,xLoad,yLoad);
 	XM = YM = 1;
 	if (xLoad < 0) {
       DX = -xLoad;
@@ -4903,6 +4905,7 @@ void TileSet::SetPosition(int NewX, int NewY, int NewWorld, BOOL F,BOOL ForceNam
 }
 
 void TileSet::RebuildCurrentTerrain(BOOL F) {
+    t5c::bench_reference::BeginMap(wPos,xPos,yPos,ViewWidth,ViewHeight,TileWidth,TileHeight);
     int i,j,xScreen,yScreen;
     RECT Clip;
 	// Initialise 
@@ -5031,7 +5034,8 @@ void TileSet::RebuildCurrentTerrain(BOOL F) {
 		SourceRect[3].top    = 0;
 		SourceRect[3].right  = SepX;
 		SourceRect[3].bottom = SepY;
-	lpSmoothSurface2->Blt(&SurfaceDest, lpFractalSurface, &SurfaceSource, DDBLT_WAIT, NULL);
+	const HRESULT benchCopy=lpSmoothSurface2->Blt(&SurfaceDest, lpFractalSurface, &SurfaceSource, DDBLT_WAIT, NULL);
+    t5c::bench_reference::FinishMap(benchCopy,SurfaceSource,SurfaceDest);
 
 	Objects.Lock(1011);
 	INFO *Return = Objects.VObject3D[Objects.Set]->GetCurrentVSF(Objects.GetMainObject()->Direction, 0, Objects.GetMainObject()->Standing);
@@ -8724,14 +8728,18 @@ bool TileSet::DrawTileSet (int xScreen, int yScreen, int TileSet, RECT *Clip, RE
 			Object[45].DrawSprite(xScreen-1, yScreen-13, Clip, OutBound, Wrap, lpSurface); 
 		break;
 
-		case SPEC_MARBLE_BANC: 
+		case SPEC_MARBLE_BANC:{ 
+            t5c::bench_reference::TileScope bench(Object[48],"SPEC_MARBLE_BANC",TileSet,lpSurface==lpFractalSurface?"lpFractalSurface":lpSurface==lpSmoothSurface2?"lpSmoothSurface2":lpSurface==lpPreLightSurface?"lpPreLightSurface":"other",xScreen,yScreen,true,Wrap!=NULL,Chk);
             t5c::sprite_reference::BenchTile(Object[48],lpSurface==lpFractalSurface?"lpFractalSurface":lpSurface==lpSmoothSurface2?"lpSmoothSurface2":lpSurface==lpPreLightSurface?"lpPreLightSurface":"other",xScreen,yScreen,true,Wrap!=NULL);
 			Object[48].DrawSprite(xScreen, yScreen, Clip, OutBound, Wrap, lpSurface, 1);
+        }
 		break;
 
-		case SPEC_MARBLE_BANC_I:
+		case SPEC_MARBLE_BANC_I:{
+            t5c::bench_reference::TileScope bench(Object[48],"SPEC_MARBLE_BANC_I",TileSet,lpSurface==lpFractalSurface?"lpFractalSurface":lpSurface==lpSmoothSurface2?"lpSmoothSurface2":lpSurface==lpPreLightSurface?"lpPreLightSurface":"other",xScreen-1,yScreen-13,false,Wrap!=NULL,Chk);
             t5c::sprite_reference::BenchTile(Object[48],lpSurface==lpFractalSurface?"lpFractalSurface":lpSurface==lpSmoothSurface2?"lpSmoothSurface2":lpSurface==lpPreLightSurface?"lpPreLightSurface":"other",xScreen-1,yScreen-13,false,Wrap!=NULL);
 			Object[48].DrawSprite(xScreen-1, yScreen-13, Clip, OutBound, Wrap, lpSurface); 
+        }
 		break;
 
 		case SPEC_WOODEN_BANC: 
@@ -11785,6 +11793,7 @@ void TileSet::UpdateView(bool Draw, bool bNewInt, int xPos, int yPos)
           static_cast<int>(Player.yPos)*16-MovY2*Done2*TileSet::GetInstance()->GetMOVY());
       const HRESULT terrainResult=lpPreLightSurface->Blt(&ScreenDest, lpSmoothSurface2, &SmoothSource2, DDBLT_WAIT, NULL);
       capture.TerrainInitialized(terrainResult,ScreenDest);
+      t5c::bench_reference::View(terrainResult,SmoothSource2,ScreenDest,Player.World,Player.xPos,Player.yPos);
    }
 
 
@@ -12392,6 +12401,7 @@ void TileSet::DrawWaterLevel(bool bOffset, int XCor, int YCor,LPDIRECTDRAWSURFAC
 };
 
 void TileSet::CompileView(int Direction) {
+    t5c::bench_reference::Scroll();
 /* This fucntion draw all the land type.
  * Time critical function.
  */

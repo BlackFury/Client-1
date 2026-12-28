@@ -21,6 +21,7 @@
 #include "IDirectXDraw.h"
 #include "SdlKeyboardInput.h"
 #include "RenderLaunch.h"
+#include "BenchReference.h"
 #include "Disp.h"
 #include <eh.h>
 #include "ExpFltr.h"
@@ -974,6 +975,13 @@ UINT WINAPI DrawThread(LPVOID pParam)
          if(screenshot) {
             ClientConfig *pConfig = g_Global.GetClientConfig();
             sprintf_s(strScreenShotPath,sizeof(strScreenShotPath),"%s\\ScreenShot",pConfig->strSavePath);
+            if(t5c::bench_reference::Enabled()) {
+               RECT client={};GetClientRect(siGethWnd(),&client);
+               auto dir=t5c::bench_reference::Capture(g_Global.GetDisplayW(),g_Global.GetDisplayH(),
+                   client.right-client.left,client.bottom-client.top,g_Global.GetZoomStatus());
+               if(!dir.empty() && dir.size()<sizeof(strScreenShotPath))
+                   strcpy_s(strScreenShotPath,sizeof(strScreenShotPath),dir.c_str());
+            }
             CreateDirectory(strScreenShotPath,NULL);
             if (!cpuScreenshot) {
                wchar_t directory[1024]={};
