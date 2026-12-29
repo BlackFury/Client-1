@@ -41,7 +41,8 @@ struct ResidentWorldFrame {
         if(!preparePending) return;
         preparePending=false;
         const auto started=std::chrono::steady_clock::now();
-        sprites.Prepare(source,width,height);
+        static const bool contours=EnvEquals("T5C_WORLD_HD_V11_CONTOURS","1") && EnvEquals("T5C_WORLD_HD","1");
+        sprites.Prepare(source,width,height,contours);
         sprites.prepareUs=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-started).count());
     }

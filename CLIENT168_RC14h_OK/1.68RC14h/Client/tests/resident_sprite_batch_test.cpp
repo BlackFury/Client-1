@@ -198,4 +198,33 @@ int main() {
     batch.Reset(6,2);assert(batch.hdEffects==0 && batch.hdOccluded==0);
     std::puts("HD focus contour, truthful actor underlay, nearest-writer barrier and reset PASS");
 
+    // V11: reverse exact same-actor layers down to the captured backdrop.
+    // Red body, green clothing on top. Blue backdrop is preserved.
+    const unsigned char blueBackdrop[]={31,0,31,0};
+    const unsigned char redLayer[]={0,248,255,255};
+    const unsigned char greenLayer[]={224,7,255,255};
+    const unsigned char redBefore[]={0,248,31,0};
+    auto chain=[&](unsigned actor2,bool corrupt,bool enable) {
+        batch.Reset(4,2);
+        batch.backdrop.assign(16,0);
+        std::copy(blueBackdrop,blueBackdrop+4,batch.backdrop.data());
+        batch.MarkBackdrop();
+        assert(batch.BeginRawAttempt() && batch.AppendRaw(redLayer,4,0,0,2,1,true,65535,65535,{7,1},blueBackdrop,4));
+        batch.SetLastAsset("body",2,1,0,0,false);
+        const unsigned char wrong[]={0,0,31,0};
+        assert(batch.BeginRawAttempt() && batch.AppendRaw(greenLayer,4,0,0,2,1,true,65535,65535,{actor2,1},corrupt?wrong:redBefore,4));
+        batch.SetLastAsset("clothing",2,1,0,0,false);
+        std::vector<unsigned char> live(16,0);live[0]=224;live[1]=7;live[2]=31;
+        assert(batch.Prepare(live,4,2,enable));
+        assert(batch.owners[1]==ResidentSpriteBatch::CleanLayer);
+        if(actor2==7 && !corrupt && enable) {
+            assert(batch.owners[0]==(2|ResidentSpriteBatch::ActorLayer));
+            assert(live[0]==31 && live[1]==0 && batch.actorChainPixels==1);
+        } else {
+            assert(batch.owners[0]==2 && live[0]==0 && live[1]==0 && batch.actorChainPixels==0);
+        }
+    };
+    chain(7,false,true);chain(8,false,true);chain(7,true,true);chain(7,false,false);
+    std::puts("V11 exact same-actor chain, foreign writer, mismatch and opt-out PASS");
+
 }

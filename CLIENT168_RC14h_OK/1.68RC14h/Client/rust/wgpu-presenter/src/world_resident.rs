@@ -68,7 +68,7 @@ impl SpriteInput<'_> {
         // count every nontrivial byte exactly as before (including tails).
         let mut count_byte=|encoded:u8|->Option<()> {
             if encoded==CPU_CONFLICT {return Some(());}
-            if encoded&!(CLEAN_LAYER|DRAW_MASK)!=0 {return None;}
+            if encoded&128!=0 && (encoded&CLEAN_LAYER!=0 || encoded&DRAW_MASK==0) {return None;}
             let id=encoded&DRAW_MASK;
             if id!=0 {
                 if id as usize>self.draws.len() {return None;}
@@ -169,7 +169,7 @@ pub struct ResidentWorld {
     light_pipeline:wgpu::RenderPipeline, light_layout:wgpu::BindGroupLayout,
     compose_pipeline:wgpu::RenderPipeline, compose_layout:wgpu::BindGroupLayout,
     params:wgpu::Buffer, sprite_draws:wgpu::Buffer, sprite_pixels:wgpu::Buffer,
-    hd:wgpu::Buffer,hd_cache:HdCache,
+    hd:wgpu::Buffer,hd_cache:HdCache,actor_hd_active:bool,
     current_draws:Vec<SpriteDraw>,
     draws_delta:BufferDelta,pixels_delta:BufferDelta,upload_stats:UploadStats,
     light_dirty:Cell<bool>,light_params:Cell<[u8;CROP_AT]>,last_light_params:Cell<Option<[u8;CROP_AT]>>,light_reused:Cell<u64>,
@@ -230,12 +230,12 @@ impl ResidentWorld {
         let hd=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C native RGBA8 artwork cache"),
             size:hd_size as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("resident world pipeline validation: {e}"));}
-        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_cache:Default::default(),current_draws:Vec::new(),draws_delta:Default::default(),pixels_delta:Default::default(),upload_stats:Default::default(),light_dirty:Cell::new(true),light_params:Cell::new([0;CROP_AT]),last_light_params:Cell::new(None),light_reused:Cell::new(0),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
+        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_cache:Default::default(),actor_hd_active:false,current_draws:Vec::new(),draws_delta:Default::default(),pixels_delta:Default::default(),upload_stats:Default::default(),light_dirty:Cell::new(true),light_params:Cell::new([0;CROP_AT]),last_light_params:Cell::new(None),light_reused:Cell::new(0),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
     }
     pub fn stage_with_sprites(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
         light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<SpriteStats,String> {
         self.compose_bind=None;self.draw_count=0;self.current_draws.clear();
-        self.hd_cache.begin();
+        self.hd_cache.begin();self.actor_hd_active=false;
         queue.write_buffer(&self.hd,0,&[0u8;HD_HEADER]);
         let (n,l)=desc.lengths().ok_or("invalid resident world dimensions/mode")?;
         let dims=[desc.width,desc.height]; let ld=desc.light_size();
@@ -346,14 +346,26 @@ impl ResidentWorld {
     }
     // old ABI: immutable process-lifetime pointer from the previous client.
     pub fn stage_hd(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32)->Result<(),String> {
-        self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(false,pixels.as_ptr() as usize,w,h))
+        self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(false,pixels.as_ptr() as usize,w,h),0)
     }
     // New ABI uses a monotonic decoder generation, never a recycled address.
     pub fn stage_hd_id(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,id:u32)->Result<(),String> {
         if id==0 {return Err("HD asset identity".into());}
-        self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(true,id as usize,w,h))
+        self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(true,id as usize,w,h),0)
     }
-    fn stage_hd_key(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,key:HdKey)->Result<(),String> {
+    // Only the native client can assign an exact frame-local actor group.
+    // The old ABI is unchanged. The new one does not change texture identity.
+    pub fn stage_hd_actor(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,id:u32,group:u32)->Result<(),String> {
+        if id==0 || group&255==0 || (group&255) as usize>MAX_SPRITES || group&!511!=0 || scale!=4 ||
+            self.current_draws.get(index).map_or(true,|d|d.format==HD_RAW) {return Err("HD actor group".into());}
+        self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(true,id as usize,w,h),group)?;
+        if !self.actor_hd_active {
+            queue.write_buffer(&self.params,(SHADOW_FLAG_AT+4) as u64,&1u32.to_le_bytes());
+            self.actor_hd_active=true;
+        }
+        Ok(())
+    }
+    fn stage_hd_key(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,key:HdKey,group:u32)->Result<(),String> {
         let d=self.current_draws.get(index).ok_or("HD draw index")?;
         if !matches!(scale,1|2|4) || w==0 || h==0 || w>2048 || h>2048 ||
             w%scale!=0 || h%scale!=0 || w/scale>512 || h/scale>512 || mirror>1 ||
@@ -364,7 +376,7 @@ impl ResidentWorld {
         if upload {queue.write_buffer(&self.hd,offset as u64,pixels);}
         let offset=(offset/4) as u32;
         let mut bytes=[0u8;32];
-        for (f,v) in bytes.chunks_exact_mut(4).zip([offset,w,h,scale,crop_x,crop_y,mirror,0]) {f.copy_from_slice(&v.to_le_bytes());}
+        for (f,v) in bytes.chunks_exact_mut(4).zip([offset,w,h,scale,crop_x,crop_y,mirror,group]) {f.copy_from_slice(&v.to_le_bytes());}
         queue.write_buffer(&self.hd,(index*32) as u64,&bytes);
         Ok(())
     }
@@ -587,6 +599,56 @@ mod tests {
         let out=render_output(&device,&queue,&r,[4,4],format);
         assert_eq!(&out[0..4],&rgb(0xffff));assert_eq!(&out[4..8],&rgb(0xffff));
         eprintln!("GPU world HD native RGBA8 subpixels, mirroring, cache and legacy reset PASS ({:?})",adapter.get_info().backend);
+    }
+
+    #[test]
+    fn headless_v11_independent_contours_and_actor_layers() {
+        let instance=wgpu::Instance::default();
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("V11 actor GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("V11 contours test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let format=wgpu::TextureFormat::Rgba8Unorm;
+        let mut r=ResidentWorld::new(&device,format).unwrap();
+        let desc=LightDesc {width:4,height:2,mode:1,mask:65535,step:0};
+        let source=words(&[0x001f,0x001f,0x001f,0x001f,0,0,0,0]);
+        let reference=words(&[0x07e0,0x001f,0x001f,0x001f,0,0,0,0]);
+        let final_texture=texture(&device,"V11 final",[4,2],native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
+        native_frame::upload(&queue,&final_texture,&reference,4,2,8).unwrap();
+        let draws=[SpriteDraw {width:3,height:1,format:RAW,keyed:1,low:65535,high:65535,..Default::default()},
+            SpriteDraw {offset_words:2,width:3,height:1,format:RAW,keyed:1,low:65535,high:65535,..Default::default()}];
+        let packed=words(&[0xf800,65535,65535,0,0x07e0,65535,65535,0]);
+        let sprites=SpriteInput {owners:&[130,64,255,0,0,0,0,0],draws:&draws,pixels:&packed,owned:1};
+        let mut body=vec![0u8;12*4*4];let mut top=body.clone();
+        for y in 0..4 {for x in 0..12 {
+            let at=(y*12+x)*4;
+            body[at..at+4].copy_from_slice(&[255,0,0,255]);
+            if x<4 {top[at..at+4].copy_from_slice(&[0,255,0,128]);}
+        }}
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        r.stage_hd_actor(&queue,0,&body,12,4,4,0,0,0,1,1).unwrap();
+        r.stage_hd_actor(&queue,1,&top,12,4,4,0,0,0,2,1).unwrap();
+        let out=render_output(&device,&queue,&r,[16,8],format);
+        assert!((i16::from(out[0])-127).abs()<=1 && (i16::from(out[1])-128).abs()<=1 && out[2]==0);
+        assert_eq!(&out[16..20],&[255,0,0,255]); // outside historical key, certified bare backdrop
+        assert_eq!(&out[32..36],&rgb(0x001f)); // conflict untouched
+        // Different actors cannot be merged, even if they share images.
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        r.stage_hd_actor(&queue,0,&body,12,4,4,0,0,0,1,2).unwrap();
+        r.stage_hd_actor(&queue,1,&top,12,4,4,0,0,0,2,1).unwrap();
+        let out=render_output(&device,&queue,&r,[16,8],format);
+        assert_eq!(&out[..4],&rgb(0x07e0));
+        // Saturated batches cannot claim a multilayer or expanded cell.
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        r.stage_hd_actor(&queue,0,&body,12,4,4,0,0,0,1,257).unwrap();
+        r.stage_hd_actor(&queue,1,&top,12,4,4,0,0,0,2,257).unwrap();
+        let out=render_output(&device,&queue,&r,[16,8],format);
+        assert_eq!(&out[..4],&rgb(0x07e0));assert_eq!(&out[16..20],&rgb(0x001f));
+        // No V11 stage on next frame, no stale actor flag or header.
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        assert_eq!(&render_output(&device,&queue,&r,[16,8],format)[16..20],&rgb(0x001f));
+        eprintln!("GPU V11 independent alpha, ordered layers, conflicts, saturation and reset PASS");
     }
 
     #[test]

@@ -62,6 +62,7 @@ class WgpuBridge {
         const t5c::render::ResidentSpriteDraw*,unsigned,const unsigned char*,size_t,unsigned);
     typedef int (__cdecl *CommonShadowsFn)(void*,const unsigned char*,size_t);
     typedef int (__cdecl *WorldHdFn)(void*,unsigned,const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
+    typedef int (__cdecl *WorldHdActorFn)(void*,unsigned,const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
     typedef void (__cdecl *DestroyFn)(void*);
 
     struct Guard {
@@ -104,6 +105,7 @@ class WgpuBridge {
     ResidentWorldFn residentWorld_=nullptr;
     ResidentSpritesFn residentSprites_=nullptr;
     WorldHdFn worldHd_=nullptr;
+    WorldHdActorFn worldHdActor_=nullptr;
     CommonShadowsFn commonShadows_=nullptr;
     unsigned long long commonShadowFrames_=0;
     bool residentWorldFailed_=false;
@@ -182,6 +184,7 @@ class WgpuBridge {
         residentWorld_ = reinterpret_cast<ResidentWorldFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world"));
         commonShadows_ = reinterpret_cast<CommonShadowsFn>(GetProcAddress(dll_, "t5c_wgpu_world_common_shadows"));
         worldHd_ = reinterpret_cast<WorldHdFn>(GetProcAddress(dll_, "t5c_wgpu_world_hd_sprite_v2"));
+        worldHdActor_ = reinterpret_cast<WorldHdActorFn>(GetProcAddress(dll_, "t5c_wgpu_world_hd_actor_v1"));
         residentSprites_ = reinterpret_cast<ResidentSpritesFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world_mixed"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
@@ -259,21 +262,78 @@ class WgpuBridge {
                         if (nck.owned && worldHd_ && (t5c::render::EnvEquals("T5C_WORLD_HD","1") ||
                             t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1"))) {
                             unsigned accepted=0;
-                            // Opt-in V10 diagnostics only. A matching name is
-                            // not sufficient: ask the actual resolved lease.
-                            static const bool v10Diagnostics=t5c::render::EnvEquals("T5C_WORLD_HD_V10_DIAGNOSTICS","1");
-                            unsigned v10Found=0,v10Staged=0;
-                            std::array<bool,t5c::render::ResidentSpriteBatch::MaxDraws> v10StagedDraws={};
+                            // Existing V10 diagnostics and new exact V11 provider.
+                            static const bool diagnostics=t5c::render::EnvEquals("T5C_WORLD_HD_V10_DIAGNOSTICS","1") ||
+                                t5c::render::EnvEquals("T5C_WORLD_HD_V11_DIAGNOSTICS","1");
+                            static const bool contours=t5c::render::EnvEquals("T5C_WORLD_HD_V11_CONTOURS","1");
+                            using Batch=t5c::render::ResidentSpriteBatch;
+                            const bool saturated=nck.draws.size()>=Batch::MaxDraws ||
+                                nck.normal+nck.mirror>=Batch::MaxPerKind || nck.raw>=Batch::MaxPerKind ||
+                                nck.attempts>=Batch::MaxAttempts || nck.rawAttempts>=Batch::MaxAttempts;
+                            // On a possibly truncated batch, do not claim new background or multilayer cells.
+                            const bool actorPilot=contours && worldHdActor_ && !nck.hdEffects && !nck.hdOccluded;
+                            struct PackStats {unsigned found=0,staged=0,grouped=0,owned=0,clean=0,chain=0,
+                                partialCertified=0,partialFallback=0,expandCells=0,shadowCells=0;};
+                            std::array<PackStats,2> pack={};
+                            static thread_local unsigned long long next=0;
+                            static thread_local unsigned frames=0,withPack[2]={},peakFound[2]={},peakStaged[2]={};
+                            static thread_local bool seen[2]={};
+                            const auto now=GetTickCount64();
+                            const bool scheduledSample=diagnostics && now>=next;
+                            // Per-frame group identities are deliberately distinct even
+                            // when actors share the same texture, palette or pose.
+                            std::array<t5c::render::SpriteActorKey,Batch::MaxDraws> groups={};
+                            unsigned groupCount=0;
                             for(unsigned i=0;i<nck.draws.size();++i) {
                                 const auto& a=nck.drawAssets[i]; if(a.name.empty()) continue;
                                 const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height);
                                 const auto& v=asset.view;
                                 const bool found=static_cast<bool>(asset);
-                                const bool uploaded=found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror,v.id)!=0;
+                                const unsigned provider=found?t5c_world_sprite_character_provider(v.lease):0;
+                                unsigned group=0;
+                                const auto& d=nck.draws[i];
+                                const auto actor=nck.drawActors[i];
+                                if(actorPilot && provider==11 && actor.id && v.scale==4 && d.format!=Batch::HdRaw) {
+                                    unsigned k=0;
+                                    for(;k<groupCount;++k) if(groups[k].id==actor.id && groups[k].kind==actor.kind) break;
+                                    if(k==groupCount && groupCount<groups.size()) groups[groupCount++]=actor;
+                                    if(k<groupCount) group=(k+1)|(saturated?256u:0u);
+                                }
+                                const bool grouped=group && worldHdActor_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,
+                                    a.cropX,a.cropY,a.mirror,v.id,group)!=0;
+                                const bool uploaded=grouped || (found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror,v.id)!=0);
                                 if(uploaded) ++accepted;
-                                if(v10Diagnostics && found && t5c_world_sprite_is_v10(v.lease)) {
-                                    ++v10Found;
-                                    if(uploaded) {++v10Staged;v10StagedDraws[i]=true;}
+                                if(diagnostics && provider>=10 && provider<=11) {
+                                    auto& stats=pack[provider-10];
+                                    ++stats.found;if(uploaded) ++stats.staged;if(grouped) ++stats.grouped;
+                                    // The CPU sample counts candidates, not a GPU readback.
+                                    // Count partial texels only on a bounded diagnostic sample.
+                                    if((scheduledSample || !seen[provider-10]) && uploaded) for(unsigned yy=0;yy<d.height;++yy) for(unsigned xx=0;xx<d.width;++xx) {
+                                        const size_t at=static_cast<size_t>(d.y+yy)*world.width+d.x+xx;
+                                        const auto o=nck.owners[at];
+                                        if(o==Batch::Conflict) continue;
+                                        const bool owns=(o&Batch::DrawMask)==i+1;
+                                        const bool bare=o==Batch::CleanLayer;
+                                        if(!owns && !(bare && grouped && !saturated)) continue;
+                                        const bool shadowed=shadow.visible && shadow.packed.size()>at*4+2 && shadow.packed[at*4+2]!=0;
+                                        const bool clean=!shadowed && (o&Batch::CleanLayer)!=0;
+                                        const bool chain=!shadowed && (o&Batch::ActorLayer)!=0;
+                                        if(owns) {++stats.owned;if(clean) ++stats.clean;if(chain) ++stats.chain;if(shadowed) ++stats.shadowCells;}
+                                        unsigned translucent=0,ink=0;
+                                        for(unsigned sy=0;sy<v.scale;++sy) for(unsigned sx=0;sx<v.scale;++sx) {
+                                            const auto tx=(a.cropX+xx)*v.scale+sx,ty=(a.cropY+yy)*v.scale+sy;
+                                            if(tx>=v.width || ty>=v.height) continue;
+                                            const auto alpha=v.pixels[(static_cast<size_t>(ty)*v.width+(a.mirror?v.width-1-tx:tx))*4+3];
+                                            if(alpha) ++ink;if(alpha<255) ++translucent;
+                                        }
+                                        if(bare && ink && !shadowed) ++stats.expandCells;
+                                        if(owns && translucent) {
+                                            const bool explicitBackdrop=d.format==Batch::HdRaw &&
+                                                (nck.pixels[4u*d.offsetWords+8u*(static_cast<size_t>(yy)*d.width+xx)+4]&3u)==Batch::HdInk;
+                                            if(!shadowed && (clean || explicitBackdrop || (chain && grouped && !saturated))) stats.partialCertified+=translucent;
+                                            else stats.partialFallback+=translucent;
+                                        }
+                                    }
                                 }
                                 if(a.name=="Chairs 1" && a.width==84 && a.height==60) {
                                     const auto& d=nck.draws[i];
@@ -312,51 +372,32 @@ class WgpuBridge {
                                     }
                                 }
                             }
-                            if(v10Diagnostics) {
-                                // Sample first appearance and then at most once
-                                // per five seconds; never scan all pixels or
-                                // log one event for each piece on every frame.
-                                static thread_local unsigned long long next=0;
-                                static thread_local bool seen=false;
-                                static thread_local unsigned frames=0,framesV10=0,peakFound=0,peakStaged=0;
-                                ++frames;if(v10Found) ++framesV10;
-                                peakFound=(std::max)(peakFound,v10Found);peakStaged=(std::max)(peakStaged,v10Staged);
-                                const auto now=GetTickCount64();
-                                if(now>=next || (v10Found && !seen)) {
-                                    unsigned pixels=0,ownedDraws=0,actors=0;
-                                    std::array<t5c::render::SpriteActorKey,t5c::render::ResidentSpriteBatch::MaxDraws> actorIds={};
-                                    for(unsigned i=0;i<nck.draws.size();++i) if(v10StagedDraws[i]) {
-                                        const auto& d=nck.draws[i];
-                                        unsigned owned=0;
-                                        for(unsigned y=0;y<d.height;++y) for(unsigned x=0;x<d.width;++x) {
-                                            const auto o=nck.owners[static_cast<size_t>(d.y+y)*world.width+d.x+x];
-                                            if(o!=t5c::render::ResidentSpriteBatch::Conflict &&
-                                                (o&t5c::render::ResidentSpriteBatch::DrawMask)==i+1) ++owned;
-                                        }
-                                        pixels+=owned;
-                                        if(owned) {
-                                            ++ownedDraws;
-                                            const auto actor=nck.drawActors[i];
-                                            if(actor.id && std::none_of(actorIds.begin(),actorIds.begin()+actors,[&](const t5c::render::SpriteActorKey& other) {
-                                                return other.id==actor.id && other.kind==actor.kind;
-                                            })) actorIds[actors++]=actor;
-                                        }
-                                    }
-                                    char line[512]={};
-                                    sprintf_s(line,sizeof(line),"world-hd-v10: provider=t5c-personnages-v10 frames=%u frames_with_pack=%u peak_found=%u peak_staged=%u sample_found=%u sample_staged=%u stage_rejected=%u owned_draws=%u owned_pixels=%u tracked_actors=%u total_draws=%u capacity=%u logical=%ux%u presented=unverified",
-                                        frames,framesV10,peakFound,peakStaged,v10Found,v10Staged,v10Found-v10Staged,
-                                        ownedDraws,pixels,actors,static_cast<unsigned>(nck.draws.size()),
-                                        static_cast<unsigned>(t5c::render::ResidentSpriteBatch::MaxDraws),world.width,world.height);
-                                    Log(line);
-                                    T5CWorldV10CacheStats stats={};
-                                    if(t5c_world_v10_cache_stats(&stats)) {
-                                        sprintf_s(line,sizeof(line),"world-hd-v10-cache: hits=%llu loads=%llu rejected=%llu evictions=%llu bytes=%llu entries=%llu load_total_us=%llu load_max_us=%llu cache_total_bytes=%llu cache_total_entries=%llu",
-                                            stats.hits,stats.loads,stats.rejected,stats.evictions,stats.bytes,stats.entries,
-                                            stats.load_us,stats.load_max_us,stats.total_bytes,stats.total_entries);
+                            if(diagnostics) {
+                                ++frames;
+                                bool report=now>=next;
+                                for(unsigned p=0;p<2;++p) {
+                                    const auto& a=pack[p];if(a.found) ++withPack[p];
+                                    peakFound[p]=(std::max)(peakFound[p],a.found);peakStaged[p]=(std::max)(peakStaged[p],a.staged);
+                                    if(a.found && !seen[p]) report=true;
+                                }
+                                if(report) {
+                                    char line[768]={};
+                                    for(unsigned p=0;p<2;++p) {
+                                        const auto& a=pack[p];
+                                        sprintf_s(line,sizeof(line),"world-hd-v%u: provider=t5c-personnages-v%u frames=%u frames_with_pack=%u peak_found=%u peak_staged=%u sample_found=%u sample_staged=%u stage_rejected=%u owned_pixels=%u clean_pixels=%u chain_pixels=%u partial_certified_texels=%u partial_legacy_fallback_texels=%u expansion_candidate_cells=%u shadow_cells=%u grouped_draws=%u actor_groups=%u saturated=%u total_draws=%u capacity=%u logical=%ux%u presented=unverified",
+                                            p+10,p+10,frames,withPack[p],peakFound[p],peakStaged[p],a.found,a.staged,a.found-a.staged,a.owned,a.clean,a.chain,a.partialCertified,a.partialFallback,a.expandCells,a.shadowCells,a.grouped,groupCount,saturated?1u:0u,
+                                            static_cast<unsigned>(nck.draws.size()),static_cast<unsigned>(Batch::MaxDraws),world.width,world.height);
                                         Log(line);
+                                        T5CWorldV10CacheStats stats={};
+                                        if(t5c_world_character_cache_stats(p+10,&stats)) {
+                                            sprintf_s(line,sizeof(line),"world-hd-v%u-cache: hits=%llu loads=%llu rejected=%llu evictions=%llu bytes=%llu entries=%llu load_total_us=%llu load_max_us=%llu cache_total_bytes=%llu cache_total_entries=%llu",
+                                                p+10,stats.hits,stats.loads,stats.rejected,stats.evictions,stats.bytes,stats.entries,
+                                                stats.load_us,stats.load_max_us,stats.total_bytes,stats.total_entries);Log(line);
+                                        }
+                                        if(a.found) seen[p]=true;
+                                        withPack[p]=peakFound[p]=peakStaged[p]=0;
                                     }
-                                    if(v10Found) seen=true;
-                                    next=now+5000;frames=framesV10=peakFound=peakStaged=0;
+                                    next=now+5000;frames=0;
                                 }
                             }
                             if(accepted && (residentStaged_==0 || residentStaged_%150==0)) {

@@ -168,7 +168,7 @@ const MAX_WORLD_BYTES:usize=64*1024*1024;
 const MAX_WORLD_ENTRIES:usize=16384;
 const MAX_INVENTORY:usize=65536;
 type WorldKey=(Vec<u8>,u32,u32);
-struct WorldAsset { image:RgbaImage, scale:u32, id:u32, v10:bool }
+struct WorldAsset { image:RgbaImage, scale:u32, id:u32, provider:u32 }
 // Pack-specific counters, unaffected by décor and inventory-only lookups.
 // The ABI uses only 64-bit counters; the old RGBA lease layout stays intact.
 #[repr(C)]
@@ -182,7 +182,7 @@ struct WorldEntry { asset:Option<std::sync::Arc<WorldAsset>>, touch:u64 }
 #[derive(Default)]
 struct WorldCache {
     entries:std::collections::HashMap<WorldKey,WorldEntry>,
-    bytes:usize, clock:u64, next_id:u32, v10:WorldV10CacheStats,
+    bytes:usize, clock:u64, next_id:u32, characters:[WorldV10CacheStats;2],
 }
 impl WorldCache {
     // A view pins the Arc: do not evict its bytes while native code borrows
@@ -197,10 +197,10 @@ impl WorldCache {
         if let Some(e)=self.entries.remove(&key) {
             if let Some(a)=e.asset {
                 self.bytes-=a.image.pixels.len();
-                if a.v10 {
-                    self.v10.evictions=self.v10.evictions.saturating_add(1);
-                    self.v10.bytes-=a.image.pixels.len() as u64;
-                    self.v10.entries-=1;
+                if let Some(stats)=self.characters.get_mut(a.provider.wrapping_sub(10) as usize) {
+                    stats.evictions=stats.evictions.saturating_add(1);
+                    stats.bytes-=a.image.pixels.len() as u64;
+                    stats.entries-=1;
                 }
             }
         }
@@ -211,53 +211,53 @@ impl WorldCache {
         self.clock=self.clock.saturating_add(1);
         if let Some(e)=self.entries.get_mut(&key) {
             e.touch=self.clock;
-            if e.asset.as_ref().is_some_and(|a|a.v10) {
-                self.v10.hits=self.v10.hits.saturating_add(1);
+            if let Some(stats)=e.asset.as_ref().and_then(|a|self.characters.get_mut(a.provider.wrapping_sub(10) as usize)) {
+                stats.hits=stats.hits.saturating_add(1);
             }
             return e.asset.clone();
         }
         // The resolver and decode still run in exactly the same order with
         // the same cache limits. Only the opt-in timer adds work on a miss.
-        let start=world_v10_diagnostics().then(std::time::Instant::now);
+        let start=world_character_diagnostics().then(std::time::Instant::now);
         let candidate=load();
         let size=candidate.as_ref().map_or(0,|a|a.image.pixels.len());
-        let v10=candidate.as_ref().is_some_and(|a|a.v10);
-        if v10 {
+        let provider=candidate.as_ref().map_or(0,|a|a.provider);
+        if let Some(stats)=self.characters.get_mut(provider.wrapping_sub(10) as usize) {
             if let Some(start)=start {
                 let elapsed=start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-                self.v10.load_us=self.v10.load_us.saturating_add(elapsed);
-                self.v10.load_max_us=self.v10.load_max_us.max(elapsed);
+                stats.load_us=stats.load_us.saturating_add(elapsed);
+                stats.load_max_us=stats.load_max_us.max(elapsed);
             }
         }
         if size>budget || max_entries==0 {
-            self.reject_v10(v10);return None;
+            self.reject_character(provider);return None;
         }
         while size>budget-self.bytes {
-            if !self.evict_one(true) {self.reject_v10(v10);return None;}
+            if !self.evict_one(true) {self.reject_character(provider);return None;}
         }
         while self.entries.len()>=max_entries {
-            if !self.evict_one(false) {self.reject_v10(v10);return None;}
+            if !self.evict_one(false) {self.reject_character(provider);return None;}
         }
         let asset=if let Some(mut a)=candidate {
-            let Some(id)=self.next_id.checked_add(1) else {self.reject_v10(v10);return None;};
+            let Some(id)=self.next_id.checked_add(1) else {self.reject_character(provider);return None;};
             self.next_id=id;
             a.id=self.next_id;
             self.bytes+=size;
-            if v10 {
-                self.v10.loads=self.v10.loads.saturating_add(1);
-                self.v10.bytes+=size as u64;
-                self.v10.entries+=1;
+            if let Some(stats)=self.characters.get_mut(provider.wrapping_sub(10) as usize) {
+                stats.loads=stats.loads.saturating_add(1);
+                stats.bytes+=size as u64;
+                stats.entries+=1;
             }
             Some(std::sync::Arc::new(a))
         } else {None};
         self.entries.insert(key,WorldEntry {asset:asset.clone(),touch:self.clock});
         asset
     }
-    fn reject_v10(&mut self,v10:bool) {
-        if v10 {self.v10.rejected=self.v10.rejected.saturating_add(1);}
+    fn reject_character(&mut self,provider:u32) {
+        if let Some(stats)=self.characters.get_mut(provider.wrapping_sub(10) as usize) {stats.rejected=stats.rejected.saturating_add(1);}
     }
-    fn v10_snapshot(&self)->WorldV10CacheStats {
-        WorldV10CacheStats {total_bytes:self.bytes as u64,total_entries:self.entries.len() as u64,..self.v10}
+    fn character_snapshot(&self,provider:u32)->Option<WorldV10CacheStats> {
+        Some(WorldV10CacheStats {total_bytes:self.bytes as u64,total_entries:self.entries.len() as u64,..*self.characters.get(provider.wrapping_sub(10) as usize)?})
     }
 }
 static WORLD:OnceLock<std::sync::Mutex<WorldCache>>=OnceLock::new();
@@ -279,15 +279,17 @@ fn load_world(resolver:&Resolver,root:&Path,stem:&str,w:u32,h:u32)->Option<World
                 !image.pixels.chunks_exact(4).any(|p|p[3]!=0) {continue;}
             // Identify the actual provider which won the existing priority
             // search, not a guessed sprite prefix or a requested key.
-            let v10=resolver.packs.get(ordinal).is_some_and(|p|p=="t5c-personnages-v10");
-            return Some(WorldAsset {image,scale,id:0,v10});
+            let provider=match resolver.packs.get(ordinal).map(String::as_str) {
+                Some("t5c-personnages-v10")=>10,Some("t5c-personnages-v11")=>11,_=>0,
+            };
+            return Some(WorldAsset {image,scale,id:0,provider});
         }
     }
     None
 }
-fn world_v10_diagnostics()->bool {
+fn world_character_diagnostics()->bool {
     static ENABLED:OnceLock<bool>=OnceLock::new();
-    *ENABLED.get_or_init(||std::env::var("T5C_WORLD_HD_V10_DIAGNOSTICS").ok().as_deref()==Some("1"))
+    *ENABLED.get_or_init(||["T5C_WORLD_HD_V10_DIAGNOSTICS","T5C_WORLD_HD_V11_DIAGNOSTICS"].iter().any(|key|std::env::var(key).ok().as_deref()==Some("1")))
 }
 fn world_flags()->(bool,bool) {
     static FLAGS:OnceLock<(bool,bool)>=OnceLock::new();
@@ -370,15 +372,25 @@ pub unsafe extern "C" fn t5c_world_sprite_acquire(name:*const u8,len:usize,w:u32
 #[no_mangle]
 pub unsafe extern "C" fn t5c_world_sprite_is_v10(lease:*const std::ffi::c_void)->i32 {
     if lease.is_null() {return 0;}
-    i32::from(unsafe {&*lease.cast::<WorldAsset>()}.v10)
+    i32::from(unsafe {&*lease.cast::<WorldAsset>()}.provider==10)
+}
+#[no_mangle]
+pub unsafe extern "C" fn t5c_world_sprite_character_provider(lease:*const std::ffi::c_void)->u32 {
+    if lease.is_null() {return 0;}
+    unsafe {&*lease.cast::<WorldAsset>()}.provider
 }
 #[no_mangle]
 pub unsafe extern "C" fn t5c_world_v10_cache_stats(out:*mut WorldV10CacheStats)->i32 {
+    unsafe {t5c_world_character_cache_stats(10,out)}
+}
+#[no_mangle]
+pub unsafe extern "C" fn t5c_world_character_cache_stats(provider:u32,out:*mut WorldV10CacheStats)->i32 {
     if out.is_null() || out as usize%std::mem::align_of::<WorldV10CacheStats>()!=0 {return 0;}
     let Some(cache)=WORLD.get() else {return 0;};
     // Diagnostic snapshot must never wait for the gameplay's decoder lock.
     let Ok(c)=cache.try_lock() else {return 0;};
-    unsafe {out.write(c.v10_snapshot());}
+    let Some(stats)=c.character_snapshot(provider) else {return 0;};
+    unsafe {out.write(stats);}
     1
 }
 // Exactly one release per successful acquire. No borrowed pointer survives
@@ -395,7 +407,7 @@ mod tests {
     fn world_cache_evicts_lru_and_pins_native_views() {
         let mut c=WorldCache::default();
         let key=|n:u8| (vec![n],1,1);
-        let load=||Some(WorldAsset {image:RgbaImage {width:1,height:1,pixels:vec![255;4]},scale:1,id:0,v10:false});
+        let load=||Some(WorldAsset {image:RgbaImage {width:1,height:1,pixels:vec![255;4]},scale:1,id:0,provider:0});
         let a=c.acquire(key(1),8,3,load).unwrap();
         let b=c.acquire(key(2),8,3,load).unwrap();let b_id=b.id;
         // Both views are pinned. A miss does not become a permanent negative.
@@ -419,24 +431,24 @@ mod tests {
     fn v10_stats_count_only_actual_provider_and_preserve_eviction() {
         let mut c=WorldCache::default();
         let key=|n:u8| (vec![n],1,1);
-        let load=|v10|Some(WorldAsset {image:RgbaImage {width:1,height:1,pixels:vec![255;4]},scale:1,id:0,v10});
-        let a=c.acquire(key(1),8,4,||load(true)).unwrap();
-        let b=c.acquire(key(2),8,4,||load(false)).unwrap();
-        assert_eq!(c.v10_snapshot().loads,1);
-        assert_eq!(c.v10_snapshot().bytes,4);
-        assert_eq!(c.v10_snapshot().total_bytes,8);
+        let load=|provider|Some(WorldAsset {image:RgbaImage {width:1,height:1,pixels:vec![255;4]},scale:1,id:0,provider});
+        let a=c.acquire(key(1),8,4,||load(10)).unwrap();
+        let b=c.acquire(key(2),8,4,||load(0)).unwrap();
+        assert_eq!(c.character_snapshot(10).unwrap().loads,1);
+        assert_eq!(c.character_snapshot(10).unwrap().bytes,4);
+        assert_eq!(c.character_snapshot(10).unwrap().total_bytes,8);
         let h=c.acquire(key(1),8,4,||panic!("cache miss")).unwrap();
-        assert_eq!(c.v10_snapshot().hits,1);
+        assert_eq!(c.character_snapshot(10).unwrap().hits,1);
         assert_eq!(unsafe {t5c_world_sprite_is_v10(std::sync::Arc::as_ptr(&h).cast())},1);
         assert_eq!(unsafe {t5c_world_sprite_is_v10(std::sync::Arc::as_ptr(&b).cast())},0);
-        assert!(c.acquire(key(3),8,4,||load(true)).is_none());
-        assert_eq!(c.v10_snapshot().rejected,1);
+        assert!(c.acquire(key(3),8,4,||load(10)).is_none());
+        assert_eq!(c.character_snapshot(10).unwrap().rejected,1);
         drop(h);drop(a);
-        let d=c.acquire(key(3),8,4,||load(true)).unwrap();
-        assert_eq!(c.v10_snapshot().evictions,1);
-        assert_eq!(c.v10_snapshot().loads,2);
-        assert_eq!(c.v10_snapshot().entries,1);
-        assert_eq!(c.v10_snapshot().bytes,4);
+        let d=c.acquire(key(3),8,4,||load(10)).unwrap();
+        assert_eq!(c.character_snapshot(10).unwrap().evictions,1);
+        assert_eq!(c.character_snapshot(10).unwrap().loads,2);
+        assert_eq!(c.character_snapshot(10).unwrap().entries,1);
+        assert_eq!(c.character_snapshot(10).unwrap().bytes,4);
         drop(d);drop(b);
     }
     #[test]
@@ -459,7 +471,7 @@ mod tests {
         assert!(world_stem(b"x",0,16).is_none());
         assert!(world_stem(&[0;97],32,16).is_none());
         let root=std::env::temp_dir().join(format!("t5c-world-pack-{}",std::process::id()));
-        for dir in ["mods/high/world","mods/low/world","mods/t5c-personnages-v10/world","assets/world"] {std::fs::create_dir_all(root.join(dir)).unwrap();}
+        for dir in ["mods/high/world","mods/low/world","mods/t5c-personnages-v10/world","mods/t5c-personnages-v11/world","assets/world"] {std::fs::create_dir_all(root.join(dir)).unwrap();}
         let png=|w:u32,h:u32| {
             let mut out=Vec::new();
             {let mut e=png::Encoder::new(&mut out,w,h);e.set_color(png::ColorType::Rgba);e.set_depth(png::BitDepth::Eight);
@@ -476,10 +488,19 @@ mod tests {
         assert_eq!(load_world(&r,&root,&stem,2,3).unwrap().scale,1);
         std::fs::write(root.join(format!("mods/t5c-personnages-v10/world/{stem}-4x.png")),png(8,12)).unwrap();
         let r=Resolver::parse(b"high\nt5c-personnages-v10");
-        assert!(!load_world(&r,&root,&stem,2,3).unwrap().v10);
+        assert_eq!(load_world(&r,&root,&stem,2,3).unwrap().provider,0);
         std::fs::remove_file(root.join(format!("mods/high/world/{stem}-1x.png"))).unwrap();
         let a=load_world(&r,&root,&stem,2,3).unwrap();
-        assert_eq!(a.scale,4);assert!(a.v10);
+        assert_eq!(a.scale,4);assert_eq!(a.provider,10);
+        std::fs::write(root.join(format!("mods/t5c-personnages-v11/world/{stem}-4x.png")),png(8,12)).unwrap();
+        let r=Resolver::parse(b"t5c-personnages-v11\nt5c-personnages-v10");
+        let v11=load_world(&r,&root,&stem,2,3).unwrap();
+        assert_eq!(v11.provider,11);
+        let mut c=WorldCache::default();
+        let lease=c.acquire((b"x".to_vec(),2,3),1024,4,||Some(v11)).unwrap();
+        assert_eq!(unsafe {t5c_world_sprite_character_provider(std::sync::Arc::as_ptr(&lease).cast())},11);
+        assert_eq!(c.character_snapshot(11).unwrap().loads,1);
+        assert_eq!(c.character_snapshot(10).unwrap().loads,0);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

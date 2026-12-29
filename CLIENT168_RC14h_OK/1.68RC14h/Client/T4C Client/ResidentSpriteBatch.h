@@ -24,13 +24,13 @@ class ResidentSpriteBatch {
 public:
     enum : unsigned { Nck=0, Raw=1, HdRaw=2, MaxPerKind=16, MaxDraws=32, MaxAttempts=24,
                       MaxSide=2048, MaxSprite=512, MaxNckBytes=4*1024*1024,
-                      MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255, CleanLayer=64, DrawMask=63, ShadowGap=128, ShadowPainted=129 };
+                      MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255, CleanLayer=64, ActorLayer=128, DrawMask=63, ShadowGap=128, ShadowPainted=129 };
     void Reset(unsigned w=0,unsigned h=0) {
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();commonShadows.Reset();
         for(auto& a:drawAssets) a.name.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
         backdrop.clear();backdropStart_=0;terrainRecords_=0;for(auto& u:underlays_) u.clear();
-        layerActors=layerShadows=0;
+        layerActors=layerShadows=actorChainPixels=0;
         hdEffects=hdOccluded=0;sealed_=false;nckFused=nckFallback=shadowDraws=shadowOwned=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
     }
     bool BackdropReady() const {return width_ && height_ && backdrop.size()==static_cast<std::size_t>(width_)*height_*2;}
@@ -136,9 +136,9 @@ public:
     // Only the copied prelight upload is cleared; the live CPU surface, its
     // lighting reference, and the complete final fallback remain untouched.
     void Seal() {sealed_=true;}
-    bool Prepare(std::vector<unsigned char>& source,unsigned w,unsigned h) {
+    bool Prepare(std::vector<unsigned char>& source,unsigned w,unsigned h,bool actorLayers=false) {
         commonShadows.Finish(source,w,h);
-        sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=shadowOwned=layerActors=layerShadows=0;owners.clear();
+        sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=shadowOwned=layerActors=layerShadows=actorChainPixels=0;owners.clear();
         if (draws.empty() || w!=width_ || h!=height_ ||
             source.size()!=static_cast<std::size_t>(w)*h*2) return false;
         try { owners.assign(static_cast<std::size_t>(w)*h,0); }
@@ -193,6 +193,23 @@ public:
                             }
                         }
                     }
+                    // Optional V11 actor chain: peel exact same-actor writes
+                    // in reverse order. A different actor, unknown before sample,
+                    // special effect or mismatching RGB565 breaks certification.
+                    if(actorLayers && encoded!=Conflict && (encoded&ActorLayer) && j>backdropStart_) {
+                        const auto a=drawActors[id-1],b=drawActors[j-1];
+                        const auto& before=underlays_[j-1];
+                        const bool same=a.id && a.id==b.id && a.kind==b.kind;
+                        const bool exact=same && !shadow && d.format!=HdRaw &&
+                            before.size()==static_cast<size_t>(d.width)*d.height*2 &&
+                            Read16(source.data()+at*2)==expected;
+                        if(encoded&CleanLayer) --layerActors;
+                        owners[at]=static_cast<unsigned char>(id|(exact?static_cast<unsigned>(ActorLayer):0u));
+                        if(exact) {
+                            source[at*2]=before[i*2];source[at*2+1]=before[i*2+1];
+                        } else source[at*2]=source[at*2+1]=0;
+                        continue;
+                    }
                     // Any overlapping recorded write after the clean backdrop
                     // makes a single-layer translation ambiguous. Keep the
                     // existing ordered reconstruction; do not reveal it.
@@ -230,6 +247,9 @@ public:
                 if (BackdropReady() && j>backdropStart_ && drawActors[j-1].id) {
                     const auto& before=underlays_[j-1];
                     const auto* u=shadow?shadow:(before.size()==static_cast<size_t>(d.width)*d.height*2?before.data()+i*2:nullptr);
+                    if(actorLayers && !shadow && d.format!=HdRaw && u && !drawAssets[j-1].name.empty()) {
+                        owners[at]|=ActorLayer;source[at*2]=u[0];source[at*2+1]=u[1];
+                    }
                     if (u && u[0]==backdrop[at*2] && u[1]==backdrop[at*2+1]) {
                         owners[at]|=CleanLayer;source[at*2]=u[0];source[at*2+1]=u[1];
                         if(shadow) ++layerShadows;else ++layerActors;
@@ -250,6 +270,18 @@ public:
             const unsigned r=d.x+d.width+18<w?d.x+d.width+18:w,b=d.y+d.height+18<h?d.y+d.height+18:h;
             for(unsigned y=t;y<b;++y) for(unsigned x=l;x<r;++x) {
                 const auto at=static_cast<size_t>(y)*w+x;
+                if(actorLayers && owners[at]!=Conflict && (owners[at]&ActorLayer) && (owners[at]&DrawMask)==j+1) {
+                    const bool certified=source[at*2]==backdrop[at*2] && source[at*2+1]==backdrop[at*2+1];
+                    if(!certified) {
+                        owners[at]&=DrawMask;source[at*2]=source[at*2+1]=0;
+                    } else if(owners[at]&CleanLayer) {
+                        owners[at]&=static_cast<unsigned char>(~ActorLayer);
+                    } else {
+                        // This remains distinct from CleanLayer: motion must
+                        // not treat a multilayer actor as one legacy draw.
+                        ++actorChainPixels;
+                    }
+                }
                 if(!owners[at] && source[at*2]==backdrop[at*2] && source[at*2+1]==backdrop[at*2+1])
                     owners[at]=CleanLayer; // zero draw index: confirmed bare backdrop
             }
@@ -271,7 +303,7 @@ public:
     std::vector<unsigned char> pixels,owners,backdrop;
     unsigned attempts=0,normal=0,mirror=0,rawAttempts=0,raw=0,rawKeyed=0,rawBytes=0,nckBytes=0,
         owned=0,nckOwned=0,rawOwned=0,conflicts=0,overlaps=0;
-    unsigned nckFused=0,nckFallback=0,shadowDraws=0,shadowOwned=0,layerActors=0,layerShadows=0,hdEffects=0,hdOccluded=0;
+    unsigned nckFused=0,nckFallback=0,shadowDraws=0,shadowOwned=0,layerActors=0,layerShadows=0,actorChainPixels=0,hdEffects=0,hdOccluded=0;
     unsigned long long decodeUs=0,rawCopyUs=0,prepareUs=0,fusedUs=0,fallbackUs=0;
 private:
     static unsigned Read16(const unsigned char* p) {return p[0]|(static_cast<unsigned>(p[1])<<8);}
