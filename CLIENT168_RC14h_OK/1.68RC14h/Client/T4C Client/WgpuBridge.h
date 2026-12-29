@@ -259,6 +259,7 @@ class WgpuBridge {
                                     commonShadowFrames_,shadow.visible,shadow.softPixels,shadow.nckPixels,shadow.overlaps,shadow.conflicts);Log(msg);
                             }
                         }
+                        bool actorContoursStaged=false;
                         if (nck.owned && worldHd_ && (t5c::render::EnvEquals("T5C_WORLD_HD","1") ||
                             t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1"))) {
                             unsigned accepted=0;
@@ -301,6 +302,7 @@ class WgpuBridge {
                                 }
                                 const bool grouped=group && worldHdActor_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,
                                     a.cropX,a.cropY,a.mirror,v.id,group)!=0;
+                                if(grouped) actorContoursStaged=true;
                                 const bool uploaded=grouped || (found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror,v.id)!=0);
                                 if(uploaded) ++accepted;
                                 if(diagnostics && provider>=10 && provider<=11) {
@@ -415,7 +417,9 @@ class WgpuBridge {
                         }
                         // Stage only complete, unzoomed resident world updates.
                         // Async replay can interpolate even without a movable cursor.
-                        if (retainCursor && !world.Zoomed() && !nck.hdEffects && !nck.hdOccluded && motion_ && motion.ready) {
+                        // V11 pilot keeps independent GPU refresh but does not interpolate
+                        // its changed silhouettes through the old motion masks.
+                        if (retainCursor && !actorContoursStaged && !world.Zoomed() && !nck.hdEffects && !nck.hdOccluded && motion_ && motion.ready) {
                             static const bool actorIds=!t5c::render::EnvEquals("T5C_WORLD_GPU_ACTOR_IDS","0");
                             const bool tagged=actorIds && motionTagged_ && nck.owned &&
                                 motionTagged_(presenter_,motion.sequence,motion.world,motion.cameraX,motion.cameraY,

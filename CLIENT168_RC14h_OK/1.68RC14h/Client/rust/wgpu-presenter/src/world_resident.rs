@@ -68,7 +68,7 @@ impl SpriteInput<'_> {
         // count every nontrivial byte exactly as before (including tails).
         let mut count_byte=|encoded:u8|->Option<()> {
             if encoded==CPU_CONFLICT {return Some(());}
-            if encoded&128!=0 && (encoded&CLEAN_LAYER!=0 || encoded&DRAW_MASK==0) {return None;}
+            if encoded&128!=0 && (encoded&CLEAN_LAYER!=0 || encoded&DRAW_MASK<2) {return None;}
             let id=encoded&DRAW_MASK;
             if id!=0 {
                 if id as usize>self.draws.len() {return None;}
@@ -631,7 +631,8 @@ mod tests {
         r.stage_hd_actor(&queue,1,&top,12,4,4,0,0,0,2,1).unwrap();
         let out=render_output(&device,&queue,&r,[16,8],format);
         assert!((i16::from(out[0])-127).abs()<=1 && (i16::from(out[1])-128).abs()<=1 && out[2]==0);
-        assert_eq!(&out[16..20],&[255,0,0,255]); // outside historical key, certified bare backdrop
+        assert!(out[16]>0 && out[16]<255 && out[18]>0); // narrow feather outside historical key
+        assert_eq!(&out[28..32],&rgb(0x001f)); // opaque padding cannot fill the bounding rectangle
         assert_eq!(&out[32..36],&rgb(0x001f)); // conflict untouched
         // Different actors cannot be merged, even if they share images.
         r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
@@ -778,6 +779,11 @@ mod tests {
         assert!(valid.stats([2,2]).is_some());
         assert!(SpriteInput {owners:&[65,64,255,0],..valid}.stats([2,2]).is_some());
         assert!(!SpriteInput {owners:&[129,64,0,0],..valid}.stats([2,2]).is_some());
+        assert!(!SpriteInput {owners:&[128,64,0,0],..valid}.stats([2,2]).is_some());
+        let chain_draws=[d[0],SpriteDraw {offset_words:2,..d[0]}];
+        let chain=SpriteInput {owners:&[130,64,0,0],draws:&chain_draws,pixels:&[0;16],owned:1};
+        assert!(chain.stats([2,2]).is_some());
+        assert!(!SpriteInput {owners:&[194,64,0,0],..chain}.stats([2,2]).is_some());
         assert!(!SpriteInput {owners:&[66,64,0,0],..valid}.stats([2,2]).is_some());
         assert!(!SpriteInput {owners:&[2,0,0,0],..valid}.stats([2,2]).is_some());
         assert!(!SpriteInput {owned:2,..valid}.stats([2,2]).is_some());
