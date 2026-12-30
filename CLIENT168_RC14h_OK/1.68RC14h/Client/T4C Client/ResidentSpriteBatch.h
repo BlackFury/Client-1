@@ -22,14 +22,17 @@ static_assert(sizeof(SpriteActorKey)==8,"resident draw actor ABI");
 struct WorldAssetMeta {std::string name; unsigned width=0,height=0,cropX=0,cropY=0,mirror=0;};
 class ResidentSpriteBatch {
 public:
-    enum : unsigned { Nck=0, Raw=1, HdRaw=2, MaxPerKind=16, MaxDraws=32, MaxAttempts=24,
+    enum : unsigned { Nck=0, Raw=1, HdRaw=2, MaxPerKind=16, MaxDynamicDraws=2*MaxPerKind, MaxTerrainDraws=4,
+                      MaxDraws=MaxDynamicDraws+MaxTerrainDraws, MaxAttempts=24,
                       MaxSide=2048, MaxSprite=512, MaxNckBytes=4*1024*1024,
-                      MaxRawBytes=1024*1024, MaxBytes=MaxNckBytes+MaxRawBytes, Conflict=255, CleanLayer=64, ActorLayer=128, DrawMask=63, ShadowGap=128, ShadowPainted=129 };
+                      MaxRawBytes=1024*1024, MaxTerrainBytes=MaxTerrainDraws*84*60*4,
+                      MaxBytes=MaxNckBytes+MaxRawBytes+MaxTerrainBytes, Conflict=255, CleanLayer=64, ActorLayer=128, DrawMask=63, ShadowGap=128, ShadowPainted=129 };
+    static_assert(MaxDraws<DrawMask,"draw indices must fit ownership bits");
     void Reset(unsigned w=0,unsigned h=0) {
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();commonShadows.Reset();
         for(auto& a:drawAssets) a.name.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
-        backdrop.clear();backdropStart_=0;terrainRecords_=0;for(auto& u:underlays_) u.clear();
+        backdrop.clear();backdropStart_=0;terrainRecords_=terrainBytes_=0;for(auto& u:underlays_) u.clear();
         layerActors=layerShadows=actorChainPixels=0;
         hdEffects=hdOccluded=0;sealed_=false;nckFused=nckFallback=shadowDraws=shadowOwned=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
     }
@@ -51,13 +54,13 @@ public:
         if (mirrored) ++mirror;else ++normal;
         return true;
     }
-    // Terrain records precede actor draws but do not consume their NCK
-    // per-kind attempt budget. Global frame/byte limits remain unchanged.
+    // Terrain has a separate, bounded reservation in the same ordered batch.
+    // Dynamic RAW/NCK slots and byte quotas are not borrowed or reduced.
     bool AppendTerrain(const unsigned char* mask,size_t len,unsigned x,unsigned y,unsigned w,unsigned h) {
-        if(draws.size()>=MaxDraws || draws.size()!=terrainRecords_ || !ValidRect(mask,x,y,w,h) || len!=static_cast<size_t>(w)*h*4 ||
-            len>MaxNckBytes-nckBytes) return false;
+        if(terrainRecords_>=MaxTerrainDraws || draws.size()!=terrainRecords_ || !ValidRect(mask,x,y,w,h) ||
+            w>84 || h>60 || len!=static_cast<size_t>(w)*h*4 || len>MaxTerrainBytes-terrainBytes_) return false;
         if(!AppendBytes(mask,len,len,x,y,w,h,Nck,0,0,0,{},nullptr,0)) return false;
-        nckBytes+=static_cast<unsigned>(len);++terrainRecords_;return true;
+        terrainBytes_+=len;++terrainRecords_;return true;
     }
     bool AppendRaw(const unsigned char* packed,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,
                    bool keyed,unsigned low,unsigned high,SpriteActorKey actor={},const unsigned char* underlay=nullptr,size_t underlayLen=0) {
@@ -309,7 +312,7 @@ private:
     static unsigned Read16(const unsigned char* p) {return p[0]|(static_cast<unsigned>(p[1])<<8);}
     bool CanCapture() const {
         return !sealed_ && width_ && height_ && width_<=MaxSide && height_<=MaxSide &&
-            (draws.size()<MaxDraws || terrainRecords_) && pixels.size()<MaxBytes;
+            draws.size()<MaxDraws && pixels.size()<MaxBytes;
     }
     bool ValidRect(const unsigned char* data,unsigned x,unsigned y,unsigned w,unsigned h) const {
         return CanCapture() && data && w && h && w<=MaxSprite && h<=MaxSprite &&
@@ -317,24 +320,6 @@ private:
     }
     bool AppendBytes(const unsigned char* data,std::size_t len,std::size_t padded,
                      unsigned x,unsigned y,unsigned w,unsigned h,unsigned format,unsigned keyed,unsigned low,unsigned high,SpriteActorKey actor,const unsigned char* underlay,size_t underlayLen) {
-        // Preserve the pre-existing dynamic capture capacity: drop the
-        // earliest optional terrain record before rejecting a normal draw.
-        if(draws.size()>=MaxDraws && terrainRecords_) {
-            const auto d=draws.front();
-            const auto bytes=static_cast<size_t>(d.width)*d.height*4;
-            if(d.offsetWords || bytes>pixels.size()) return false;
-            pixels.erase(pixels.begin(),pixels.begin()+bytes);
-            draws.erase(draws.begin());--terrainRecords_;
-            nckBytes-=static_cast<unsigned>(bytes);
-            if(backdropStart_) --backdropStart_;
-            for(size_t i=0;i<draws.size();++i) {
-                draws[i].offsetWords-=static_cast<unsigned>(bytes/4);
-                drawAssets[i]=std::move(drawAssets[i+1]);
-                drawActors[i]=drawActors[i+1];
-                underlays_[i]=std::move(underlays_[i+1]);
-            }
-            drawAssets[draws.size()].name.clear();
-        }
         const auto old=pixels.size();
         if (padded>MaxBytes-old || draws.size()>=MaxDraws) return false;
         try {
@@ -352,7 +337,7 @@ private:
         }
         return true;
     }
-    std::size_t backdropStart_=0,terrainRecords_=0;
+    std::size_t backdropStart_=0,terrainRecords_=0,terrainBytes_=0;
     std::array<std::vector<unsigned char>,MaxDraws> underlays_;
     unsigned width_=0,height_=0;
     bool sealed_=false;

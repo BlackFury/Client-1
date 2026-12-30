@@ -100,22 +100,38 @@ int main() {
     std::vector<unsigned char> rawFrame(4*4*2,0);
     std::copy(pair,pair+4,rawFrame.data()+10);
     assert(rawBatch.Prepare(rawFrame,4,4) && rawBatch.owned==2);
-    // Terrain records never evict existing dynamic draws at saturation.
+    // Four terrain records must survive a fully occupied dynamic batch.
     t5c::render::ResidentSpriteBatch batch;
     batch.Reset(100,100);
-    assert(batch.AppendTerrain(red,4,0,0,1,1));
-    batch.SetLastAsset("Chairs 1",84,60,2,1,false);
+    for(unsigned i=0;i<4;++i) {
+        assert(batch.AppendTerrain(red,4,i,0,1,1));
+        batch.SetLastAsset("Chairs 1",84,60,2+i,1,false);
+    }
+    assert(!batch.AppendTerrain(red,4,4,0,1,1));
     batch.MarkBackdrop();
     for(unsigned i=0;i<16;++i) {
-        assert(batch.BeginAttempt() && batch.Append(red,4,i+1,0,1,1,false));
+        assert(batch.BeginAttempt() && batch.Append(red,4,i+4,0,1,1,false));
     }
     const unsigned char raw[]={0,248};
     for(unsigned i=0;i<16;++i) {
-        assert(batch.BeginRawAttempt() && batch.AppendRaw(raw,2,i+1,1,1,1,false,0,0));
+        assert(batch.BeginRawAttempt() && batch.AppendRaw(raw,2,i,1,1,1,false,0,0));
     }
-    assert(batch.draws.size()==32 && batch.drawAssets[0].name.empty() && batch.draws[0].offsetWords==0);
+    assert(batch.draws.size()==36);
+    assert(batch.normal==16 && batch.raw==16);
+    for(unsigned i=0;i<4;++i) {
+        assert(batch.drawAssets[i].name=="Chairs 1" && batch.drawAssets[i].cropX==2+i && batch.draws[i].offsetWords==i);
+    }
     std::vector<unsigned char> source(100*100*2,0);
-    for(unsigned i=0;i<16;++i) {source[2*(i+1)+1]=248;source[2*(100+i+1)+1]=248;}
-    assert(batch.Prepare(source,100,100) && batch.owned==32);
+    for(unsigned i=0;i<20;++i) source[2*i+1]=248;
+    for(unsigned i=0;i<16;++i) source[2*(100+i)+1]=248;
+    assert(batch.Prepare(source,100,100) && batch.owned==36);
+    for(unsigned i=0;i<20;++i) assert(batch.owners[i]==i+1);
+    for(unsigned i=0;i<16;++i) assert(batch.owners[100+i]==21+i);
+    batch.Reset(100,100);
+    assert(batch.AppendTerrain(red,4,0,0,1,1));
+    // A later visible object must still take precedence over a bench.
+    assert(batch.AppendRaw(raw,2,0,0,1,1,false,0,0));
+    std::vector<unsigned char> overlap(100*100*2,0);overlap[1]=248;
+    assert(batch.Prepare(overlap,100,100) && batch.owners[0]==2);
     std::cout<<"terrain bench cache, crop, mirror, wrap, coverage, occlusion and dynamic budget OK\n";
 }

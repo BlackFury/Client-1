@@ -25,7 +25,7 @@ struct GeoDraw {
 }
 struct GeoLight {
     mode:u32, mask:u32, step:u32, sprite_count:u32,
-    actor_tags:array<vec4<u32>,8>,
+    actor_tags:array<vec4<u32>,9>,
     common_active:vec4<u32>,
     crop:vec4<u32>,
 }
@@ -52,7 +52,7 @@ fn actor_hd_sample(index:u32,pos:vec2<i32>,sub:vec2<f32>)->vec4<f32> {
     let xy=pos-vec2<i32>(i32(d.x),i32(d.y));
     if any(xy<vec2<i32>(0)) || any(xy>=vec2<i32>(i32(d.width),i32(d.height))) {return vec4<f32>(0.0);}
     let offset=hd_data[rec];let w=hd_data[rec+1u];let h=hd_data[rec+2u];let scale=hd_data[rec+3u];
-    if offset<256u || scale!=4u || hd_data[rec+7u]==0u {return vec4<f32>(0.0);}
+    if offset<288u || scale!=4u || hd_data[rec+7u]==0u {return vec4<f32>(0.0);}
     let uv=(vec2<u32>(xy)+vec2<u32>(hd_data[rec+4u],hd_data[rec+5u]))*scale+
         min(vec2<u32>(sub*f32(scale)),vec2<u32>(scale-1u));
     if uv.x>=w || uv.y>=h {return vec4<f32>(0.0);}
@@ -149,7 +149,7 @@ fn actor_hd_composite(pos:vec2<i32>,sub:vec2<f32>,encoded:u32)->vec4<f32> {
 }
 
 fn hd_scene_color(pos:vec2<i32>,sub:vec2<f32>,legacy:vec3<f32>)->vec3<f32> {
-    if geo_light.common_active.y!=0u && arrayLength(&hd_data)>256u &&
+    if geo_light.common_active.y!=0u && arrayLength(&hd_data)>288u &&
         (geo_light.common_active.x==0u || textureLoad(geo_common_shadow,pos,0).b==0u) {
         let encoded=textureLoad(geo_owners,pos,0).r;
         if (encoded&192u)!=0u {

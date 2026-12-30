@@ -8,14 +8,16 @@ const LIT_FORMAT:wgpu::TextureFormat=wgpu::TextureFormat::Rgba8Unorm;
 const MAX_SIDE:u32=2048;
 pub const MAX_LEGACY_SPRITES:usize=16;
 pub const MAX_LEGACY_BYTES:usize=4*1024*1024;
-pub const MAX_SPRITES:usize=32;
+pub const MAX_DYNAMIC_SPRITES:usize=32;
+pub const MAX_TERRAIN_SPRITES:usize=4;
+pub const MAX_SPRITES:usize=MAX_DYNAMIC_SPRITES+MAX_TERRAIN_SPRITES;
 const HD_HEADER:usize=MAX_SPRITES*32;
 const HD_BYTES:usize=32*1024*1024+HD_HEADER;
 const MAX_HD_ENTRIES:usize=16384;
 const SHADOW_FLAG_AT:usize=16+MAX_SPRITES*4;
 const CROP_AT:usize=SHADOW_FLAG_AT+16;
 pub(crate) const LIGHT_PARAM_BYTES:usize=CROP_AT+16;
-pub const MAX_SPRITE_BYTES:usize=5*1024*1024;
+pub const MAX_SPRITE_BYTES:usize=5*1024*1024+MAX_TERRAIN_SPRITES*84*60*4;
 pub const NCK:u32=0;
 pub const RAW:u32=1;
 pub const HD_RAW:u32=2;
@@ -599,6 +601,49 @@ mod tests {
         let out=render_output(&device,&queue,&r,[4,4],format);
         assert_eq!(&out[0..4],&rgb(0xffff));assert_eq!(&out[4..8],&rgb(0xffff));
         eprintln!("GPU world HD native RGBA8 subpixels, mirroring, cache and legacy reset PASS ({:?})",adapter.get_info().backend);
+    }
+
+    #[test]
+    fn headless_full_dynamic_budget_retains_hd_terrain() {
+        let instance=wgpu::Instance::default();
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("HD terrain budget GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {label:Some("HD terrain budget test"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let format=wgpu::TextureFormat::Rgba8Unorm;
+        let mut r=ResidentWorld::new(&device,format).unwrap();
+        let width=MAX_SPRITES as u32;
+        let desc=LightDesc {width,height:2,mode:1,mask:65535,step:0};
+        let source=words(&vec![0;2*MAX_SPRITES]);
+        let mut reference_words=vec![0;2*MAX_SPRITES];
+        reference_words[..MAX_SPRITES].fill(0xffff);
+        let reference=words(&reference_words);
+        let final_texture=texture(&device,"budget final",[width,2],native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
+        native_frame::upload(&queue,&final_texture,&reference,width,2,(width*2) as usize).unwrap();
+        let draws:Vec<SpriteDraw>=(0..MAX_SPRITES).map(|i|SpriteDraw {offset_words:i as u32,x:i as u32,width:1,height:1,
+            format:if i<MAX_TERRAIN_SPRITES+16 {NCK}else{RAW},..Default::default()}).collect();
+        let mut pixels=vec![255u8;MAX_SPRITES*4];
+        for p in pixels.chunks_exact_mut(4).skip(MAX_TERRAIN_SPRITES+16) {p[2]=0;p[3]=0;}
+        let mut owners=vec![0;2*MAX_SPRITES];
+        for (i,p) in owners[..MAX_SPRITES].iter_mut().enumerate() {*p=(i+1) as u8;}
+        let sprites=SpriteInput {owners:&owners,draws:&draws,pixels:&pixels,owned:MAX_SPRITES as u32};
+        let hd=[22,71,134,255].repeat(16);
+        let last=[191,44,58,255].repeat(16);
+        // Two successive full frames must keep the four reserved HD records,
+        // and the highest dynamic index must still select its own HD texture.
+        for _ in 0..2 {
+            r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+            for i in 0..MAX_TERRAIN_SPRITES {r.stage_hd_id(&queue,i,&hd,4,4,4,0,0,0,1).unwrap();}
+            r.stage_hd_id(&queue,MAX_SPRITES-1,&last,4,4,4,0,0,0,2).unwrap();
+            let mut tags=[0;MAX_SPRITES];tags[MAX_SPRITES-1]=42;
+            r.set_actor_slots(&queue,&tags);
+            let out=render_output(&device,&queue,&r,[width,2],format);
+            for i in 0..MAX_TERRAIN_SPRITES {assert_eq!(&out[i*4..i*4+4],&hd[..4]);}
+            assert_eq!(&out[MAX_TERRAIN_SPRITES*4..MAX_TERRAIN_SPRITES*4+4],&rgb(0xffff));
+            assert_eq!(&out[(MAX_SPRITES-1)*4..MAX_SPRITES*4],&last[..4]);
+        }
+        eprintln!("GPU HD terrain reserved slots + full dynamic budget PASS ({:?})",adapter.get_info().backend);
     }
 
     #[test]

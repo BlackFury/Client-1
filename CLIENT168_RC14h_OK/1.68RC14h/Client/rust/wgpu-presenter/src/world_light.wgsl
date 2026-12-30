@@ -17,8 +17,8 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> VertexOut {
 }
 struct LightParams {
     mode: u32, mask: u32, step: u32, sprite_count: u32,
-    // Small parallel table of 32 actor tags, padded as vec4 uniforms.
-    actor_tags: array<vec4<u32>,8>,
+    // Small parallel table of 36 actor tags, padded as vec4 uniforms.
+    actor_tags: array<vec4<u32>,9>,
     common_active: vec4<u32>,
 }
 @group(0) @binding(0) var source: texture_2d<u32>;

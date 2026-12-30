@@ -33,7 +33,7 @@ struct GeoDraw {
 }
 struct GeoLight {
     mode:u32, mask:u32, step:u32, sprite_count:u32,
-    actor_tags:array<vec4<u32>,8>,
+    actor_tags:array<vec4<u32>,9>,
     common_active:vec4<u32>,
 }
 @group(0) @binding(6) var geo_owners:texture_2d<u32>;

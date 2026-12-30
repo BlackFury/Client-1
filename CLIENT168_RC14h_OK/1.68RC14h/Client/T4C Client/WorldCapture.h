@@ -171,7 +171,7 @@ public:
                     r=t5c::terrain_bench::Intersection(frame,{r.l+dx,r.t+dy,r.r+dx,r.b+dy});
                     if(!r.valid()) continue;
                     // Bound the pilot and reserve the historical dynamic draw budget.
-                    if(staged>=4) break;
+                    if(staged>=t5c::render::ResidentSpriteBatch::MaxTerrainDraws) break;
                     const unsigned w=r.r-r.l,h=r.b-r.t;
                     std::vector<unsigned char> mask(static_cast<size_t>(w)*h*4);
                     unsigned count=0;
@@ -187,8 +187,9 @@ public:
                 }
             }
             static thread_local unsigned previous=0;
-            if(staged && staged!=previous) {
-                char msg[160]={};sprintf_s(msg,sizeof(msg),"bench-terrain: visible_records=%u reference_pixels=%u (GPU staging separately reported)",staged,pixels);
+            static thread_local t5c::reference_log::WindowBudget<8> reports;
+            if(staged!=previous && reports.Accept(GetTickCount64(),staged)) {
+                char msg[192]={};sprintf_s(msg,sizeof(msg),"bench-terrain: visible_records=%u previous=%u reference_pixels=%u reserved=%u (GPU staging separately reported)",staged,previous,pixels,t5c::render::ResidentSpriteBatch::MaxTerrainDraws);
                 t5c::render::TraceRenderLaunch("world-hd",msg);
             }
             previous=staged;
