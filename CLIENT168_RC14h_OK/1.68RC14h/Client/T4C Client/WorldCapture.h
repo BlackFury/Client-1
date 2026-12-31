@@ -6,6 +6,7 @@
 #include "ResidentWorldFrame.h"
 #include <vector>
 #include <chrono>
+#include <array>
 
 #include "WorldProbeAbi.h"
 #include "WorldBatchCapture.h"
@@ -63,6 +64,8 @@ public:
         // Nested passes do not leak into the outer sample.
         Active()=nullptr;
         if (previous_ || !normalWorld) return;
+        phaseWidth_=width;phaseHeight_=height;
+        phaseStart_=PhaseClock::now();phaseTiming_=true;
         // A live scope spans every normal UpdateView; diagnostic sampling
         // still uses the original five-second interval and original CPU draw.
         live_=LiveEnabled() && preLight && width && height &&
@@ -119,6 +122,10 @@ public:
     FrameScope(const FrameScope&)=delete;
     FrameScope& operator=(const FrameScope&)=delete;
     void Enter(Phase phase) {
+        if(phaseTiming_) {
+            if(phase!=static_cast<Phase>(static_cast<unsigned>(referencePhase_)+1)) phaseTiming_=false;
+            else RecordPhase();
+        }
         referencePhase_=phase;
         if(handle_) t5c_world_capture_phase(handle_,phase);
         inShadowPass_=phase==Shadow;
@@ -270,6 +277,7 @@ public:
     void Complete() {
         complete_=true;
         if (motion_) t5c::render::WorldMotion().Complete();
+        if(phaseTiming_ && referencePhase_==PostLight) {RecordPhase();ReportPhases();phaseTiming_=false;}
     }
 
     static void Observe(const CV2Sprite& sprite,LONG x,LONG y,const V2SPRITEFX* fx,bool semi,unsigned char alpha) {
@@ -440,6 +448,10 @@ public:
             return result;
         }
         auto* current=Active();
+        // The mixed RAW capture may already own the exact packed source.
+        // Reuse it for shadow occlusion rather than locking/copying it twice.
+        const std::vector<unsigned char>* capturedSource=nullptr;
+        DDCOLORKEY capturedKey={};
         auto rawDraw=[&]() {
             auto& layer=t5c::render::ResidentFrame().sprites.commonShadows;
             const auto w=destination.right-destination.left,h=destination.bottom-destination.top;
@@ -447,11 +459,17 @@ public:
                 w>0 && h>0 && layer.Intersects(destination.left,destination.top,w,h);
             static thread_local std::vector<unsigned char> occluder;
             DDCOLORKEY k={};
-            const bool got=touches && source && (!keyed || source->GetColorKey(DDCKEY_SRCBLT,&k)==DD_OK) &&
-                CopyRegion(source,sourceRect,occluder,BatchCapture::MaxSprite);
+            const std::vector<unsigned char>* ink=nullptr;
+            // Opaque draws hide the entire rectangle, independent of source
+            // colors; only a keyed draw needs the exact visible-pixel mask.
+            if(touches && keyed && source) {
+                if(capturedSource) {ink=capturedSource;k=capturedKey;}
+                else if(source->GetColorKey(DDCKEY_SRCBLT,&k)==DD_OK &&
+                        CopyRegion(source,sourceRect,occluder,BatchCapture::MaxSprite)) ink=&occluder;
+            }
             const HRESULT result=target->BltFast(destination.left,destination.top,source,&sourceRect,flags);
             if(touches && result==DD_OK) layer.Occlude(destination.left,destination.top,w,h,
-                got?occluder.data():nullptr,got?occluder.size():0,keyed,k.dwColorSpaceLowValue,k.dwColorSpaceHighValue);
+                ink?ink->data():nullptr,ink?ink->size():0,keyed,k.dwColorSpaceLowValue,k.dwColorSpaceHighValue);
             return result;
         };
         if(simple && source && HasHdRaw(target,name,logicalW,logicalH)) {
@@ -481,6 +499,7 @@ public:
                 const bool underlay=captured && actor.id && batch.BackdropReady() &&
                     CopyRegion(target,destination,before,BatchCapture::MaxSprite);
                 const auto capturedAt=std::chrono::steady_clock::now();
+                if(captured) {capturedSource=&packed;capturedKey=key;}
                 const HRESULT result=rawDraw();
                 const auto appendAt=std::chrono::steady_clock::now();
                 if (captured && result==DD_OK &&
@@ -646,8 +665,12 @@ public:
                 }
                 if (fusedEnabled) {
                     try {
-                        mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*(capture.wantUnderlay?6:4));
-                        capture.output=mask.data();capture.capacity=mask.size();
+                        // Keep the maximum already allocated. Alternating static and
+                        // actor draws otherwise shrinks/regrows (zeroes) 512 KiB
+                        // of scratch for every transition in the same frame.
+                        const size_t needed=BatchCapture::MaxSprite*BatchCapture::MaxSprite*(capture.wantUnderlay?6:4);
+                        if(mask.size()<needed) mask.resize(needed);
+                        capture.output=mask.data();capture.capacity=needed;
                     } catch (...) {} // normal renderer remains available
                 }
                 NckSurfaceLayout layout={};
@@ -685,10 +708,11 @@ public:
                     ++batch.nckFallback;
                     const auto decodedAt=std::chrono::steady_clock::now();
                     try {
-                        mask.resize(BatchCapture::MaxSprite*BatchCapture::MaxSprite*4);
+                        const size_t needed=BatchCapture::MaxSprite*BatchCapture::MaxSprite*4;
+                        if(mask.size()<needed) mask.resize(needed);
                         NckGpuSprite meta={};
                         const int decoded=t5c_nck_mask_rgba(data,dataLen,palette,256*3,&layout,&params,
-                            mask.data(),mask.size(),&meta);
+                            mask.data(),needed,&meta);
                         if (decoded==2 && !meta.shadowWrites &&
                             batch.Append(mask.data(),static_cast<size_t>(meta.width)*meta.height*4,
                                 meta.x,meta.y,meta.width,meta.height,(params.flags&NckMirror)!=0,CurrentActor())) asset(batch,meta);
@@ -761,6 +785,36 @@ public:
     }
 
 private:
+    using PhaseClock=std::chrono::steady_clock;
+    void RecordPhase() {
+        const auto now=PhaseClock::now();
+        if(referencePhase_<PhaseCount) phaseUs_[referencePhase_]=static_cast<unsigned long long>(
+            std::chrono::duration_cast<std::chrono::microseconds>(now-phaseStart_).count());
+        phaseStart_=now;
+    }
+    void ReportPhases() {
+        struct Rolling {
+            unsigned width=0,height=0,samples=0;
+            std::array<unsigned long long,PhaseCount> totals={};
+            unsigned long long maxTotal=0;
+        };
+        static thread_local Rolling r;
+        if(r.width!=phaseWidth_ || r.height!=phaseHeight_) {
+            r=Rolling{};r.width=phaseWidth_;r.height=phaseHeight_;
+        }
+        unsigned long long total=0;
+        for(unsigned i=0;i<PhaseCount;++i) {r.totals[i]+=phaseUs_[i];total+=phaseUs_[i];}
+        if(total>r.maxTotal) r.maxTotal=total;
+        if(++r.samples<120) return;
+        char msg[512]={};
+        sprintf_s(msg,sizeof(msg),"logical=%ux%u samples=%u mean_us terrain=%llu water_sort=%llu animated=%llu selection=%llu shadow=%llu objects=%llu overlap=%llu weather=%llu lighting=%llu postlight=%llu max_total=%llu",
+            r.width,r.height,r.samples,r.totals[Terrain]/r.samples,r.totals[Water]/r.samples,
+            r.totals[Animated]/r.samples,r.totals[Selection]/r.samples,r.totals[Shadow]/r.samples,
+            r.totals[Objects]/r.samples,r.totals[Overlap]/r.samples,r.totals[Weather]/r.samples,
+            r.totals[Lighting]/r.samples,r.totals[PostLight]/r.samples,r.maxTotal);
+        t5c::render::TraceRenderLaunch("world-phases",msg);
+        r=Rolling{};
+    }
     enum LiveStatus { LiveRejected,LiveShadow,LiveGpuFailed,LiveBusy,LivePending,LiveConflict,LiveLockError,LiveApplied };
     struct LiveStats {
         unsigned long long frames=0,attempts=0,applied=0,normal=0,mirror=0,shadows=0,rejected=0,
@@ -965,6 +1019,10 @@ private:
     bool live_=false,liveDone_=false,resident_=false;
     unsigned liveCandidates_=0;
     Phase referencePhase_=Terrain;
+    bool phaseTiming_=false;
+    unsigned phaseWidth_=0,phaseHeight_=0;
+    PhaseClock::time_point phaseStart_{};
+    std::array<unsigned long long,PhaseCount> phaseUs_={};
     unsigned referenceWorld_=0; int referenceX_=0,referenceY_=0;
     unsigned initializedWidth_=0,initializedHeight_=0;
     bool inShadowPass_=false;

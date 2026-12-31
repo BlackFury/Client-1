@@ -157,6 +157,27 @@ fn draw(src: &[u8], sv: SurfaceView, dest: &mut [u8], dv: SurfaceView,
         }
         return;
     }
+    // RAW color-key sprites are normally unscaled and already clipped by
+    // the caller. Clip both surfaces once, then walk contiguous rows.
+    // Avoid per-pixel coordinate conversions, physical bounds checks and
+    // mirror/stretch branches. The inclusive key is unchanged.
+    if p.flags == SOURCE_KEY && sr.width() == dr.width() && sr.height() == dr.height() {
+        if let Some((sx,sy,dx,dy,w,h)) = plain_region(sv,dv,sr,dr) {
+            for y in 0..h {
+                let so=(sy+y)*sv.pitch+sx*2;
+                let de=(dy+y)*dv.pitch+dx*2;
+                let a=&src[so..so+w*2];
+                let b=&mut dest[de..de+w*2];
+                for (ink,out) in a.chunks_exact(2).zip(b.chunks_exact_mut(2)) {
+                    let col=u32::from(u16::from_le_bytes([ink[0],ink[1]]));
+                    if col < p.key_low || col > p.key_high {
+                        out.copy_from_slice(ink);
+                    }
+                }
+            }
+        }
+        return;
+    }
     let (l,t,r,b)=dr.visible(dv.width,dv.height);
     if l >= r || t >= b { return; }
     let sw=sr.width() as u64;
@@ -341,4 +362,28 @@ mod tests {
             assert_eq!(b,expected);
         }}}}
     }
+    #[test]
+    fn differential_unscaled_keyed_copy_clipping_and_padding() {
+        let mut src=[0x55u8;56];let sv=view(&mut src,5,4,14);
+        for y in 0..4 {for x in 0..5 {put(&mut src,14,x,y,((y*5+x)*4095) as u16);}}
+        for &(low,high) in &[(0,0),(4095,8190),(0,65535),(32768,65535),(65535,0),(65536,70000)] {
+            let key=SurfaceBlit{flags:SOURCE_KEY,key_low:low,key_high:high};
+            for sx in -2..=5 {for sy in -2..=4 {for dx in -2..=6 {for dy in -2..=5 {
+                let mut b=[0xaau8;80];let dv=view(&mut b,6,5,16);
+                let mut expected=b;
+                for y in 0..3 {for x in 0..4 {
+                    if (0..5).contains(&(sx+x))&&(0..4).contains(&(sy+y))&&
+                        (0..6).contains(&(dx+x))&&(0..5).contains(&(dy+y)) {
+                        let c=pixel(&src,14,(sx+x) as usize,(sy+y) as usize);
+                        if u32::from(c)<low || u32::from(c)>high {
+                            put(&mut expected,16,(dx+x) as usize,(dy+y) as usize,c);
+                        }
+                    }
+                }}
+                assert_eq!(unsafe{t5c_surface_blit_rgb565(&sv,&dv,&rect(sx,sy,sx+4,sy+3),&rect(dx,dy,dx+4,dy+3),&key)},1);
+                assert_eq!(b,expected);
+            }}}}
+        }
+    }
+
 }

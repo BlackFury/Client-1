@@ -172,6 +172,22 @@ void LightMap::MergeLightMap(int x, int y)
    LPWORD lpwM = (lpwMap + xCut + yCut*wWidth);
 
    int dwWDiv2 = g_Global.GetScreenWDiv2();
+   // Preserve the original clipping and pitches. On modern CPUs merge
+   // eight independent RGB555 samples at a time instead of the branched
+   // scalar inline assembly. Only this valid rectangle enters the fast path.
+   static const bool fastMerge=IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE)!=FALSE &&
+       !t5c::render::EnvEquals("T5C_FAST_LIGHT_MERGE","0");
+   if(!dwW || wH-yEnd-yCut<=0) return;
+   if(fastMerge) {
+       static bool reported=false;
+       if(!reported) {reported=true;t5c::render::TraceRenderLaunch("lighting","SSE2 RGB555 local light merge active; exact per-channel maximum");}
+       for(int row=0;row<wH-yEnd-yCut;++row) {
+           t5c::render::MergeRgb555LightRow(lpwM,lpwL,dwW,true);
+           lpwM+=wWidth;
+           lpwL+=dwWDiv2;
+       }
+       return;
+   }
    for (j = 0; j < wH-yEnd-yCut; j++) 
    {
          // Get MiniBuffer Color
