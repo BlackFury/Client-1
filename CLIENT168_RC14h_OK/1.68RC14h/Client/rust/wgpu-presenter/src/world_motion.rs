@@ -500,7 +500,7 @@ mod tests {
             let (rx,rw,nx,raw_color,nck_color) = if second {
                 (5u32,8u32,10u32,0xffe0u16,[0u8,255,0,255])
             } else {(4,4,14,0xf800,[0,0,255,255])};
-            let mut owners=vec![0u8;64*16];
+            let mut owners=vec![0u16;64*16];
             let mut source=vec![bg;64*16];
             let mut reference=source.clone();
             for x in rx..rx+rw {let i=(4*64+x) as usize;owners[i]=1;source[i]=0;reference[i]=raw_color;}
@@ -591,11 +591,11 @@ mod tests {
             let (rx,rw,nx,raw_color,nck_color) = if second {
                 (8u32,4u32,10u32,0xffe0u16,[8u8,0x42,0,128])
             } else {(4,4,14,0xf800,[0x1f,0,0,128])};
-            let mut owners=vec![64u8;64*16];
+            let mut owners=vec![16384u16;64*16];
             let mut source=vec![if second {bg} else {0x001f};64*16];
             let mut reference=source.clone();
-            for x in rx..rx+rw {let i=(4*64+x) as usize;owners[i]=65;reference[i]=raw_color;}
-            for x in nx..nx+4 {let i=(12*64+x) as usize;owners[i]=66; /* shadow gap: unchanged CPU reference, full alpha on GPU */}
+            for x in rx..rx+rw {let i=(4*64+x) as usize;owners[i]=16385;reference[i]=raw_color;}
+            for x in nx..nx+4 {let i=(12*64+x) as usize;owners[i]=16386; /* shadow gap: unchanged CPU reference, full alpha on GPU */}
             let mut pixels=words(&vec![raw_color;rw as usize]);
             let nck_offset=(pixels.len()/4) as u32;
             for _ in 0..4 {pixels.extend_from_slice(&nck_color);}
@@ -603,7 +603,7 @@ mod tests {
                 SpriteDraw {offset_words:0,x:rx,y:4,width:rw,height:1,format:RAW,..Default::default()},
                 SpriteDraw {offset_words:nck_offset,x:nx,y:12,width:4,height:1,format:NCK,..Default::default()}
             ];
-            if second {let i=12*64+15;owners[i]=255;source[i]=0xf800;reference[i]=0xf800;}
+            if second {let i=12*64+15;owners[i]=65535;source[i]=0xf800;reference[i]=0xf800;}
             let mut final_words=reference.clone();
             final_words[64+7]=0xf81f;
             queue.write_texture(image(&final_frame),&words(&final_words),wgpu::ImageDataLayout {

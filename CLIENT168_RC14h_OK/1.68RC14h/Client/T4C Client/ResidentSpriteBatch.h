@@ -22,11 +22,11 @@ static_assert(sizeof(SpriteActorKey)==8,"resident draw actor ABI");
 struct WorldAssetMeta {std::string name; unsigned width=0,height=0,cropX=0,cropY=0,mirror=0;};
 class ResidentSpriteBatch {
 public:
-    enum : unsigned { Nck=0, Raw=1, HdRaw=2, MaxPerKind=16, MaxDynamicDraws=2*MaxPerKind, MaxTerrainDraws=4,
+    enum : unsigned { Nck=0, Raw=1, HdRaw=2, Terrain=3, MaxPerKind=16, MaxDynamicDraws=2*MaxPerKind, MaxTerrainDraws=224,
                       MaxDraws=MaxDynamicDraws+MaxTerrainDraws, MaxAttempts=24,
                       MaxSide=2048, MaxSprite=512, MaxNckBytes=4*1024*1024,
-                      MaxRawBytes=1024*1024, MaxTerrainBytes=MaxTerrainDraws*84*60*4,
-                      MaxBytes=MaxNckBytes+MaxRawBytes+MaxTerrainBytes, Conflict=255, CleanLayer=64, ActorLayer=128, DrawMask=63, ShadowGap=128, ShadowPainted=129 };
+                      MaxRawBytes=1024*1024, MaxTerrainBytes=16*1024*1024,
+                      MaxBytes=MaxNckBytes+MaxRawBytes+MaxTerrainBytes, Conflict=65535, CleanLayer=16384, ActorLayer=32768, DrawMask=16383, ShadowGap=128, ShadowPainted=129 };
     static_assert(MaxDraws<DrawMask,"draw indices must fit ownership bits");
     void Reset(unsigned w=0,unsigned h=0) {
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();commonShadows.Reset();
@@ -58,8 +58,8 @@ public:
     // Dynamic RAW/NCK slots and byte quotas are not borrowed or reduced.
     bool AppendTerrain(const unsigned char* mask,size_t len,unsigned x,unsigned y,unsigned w,unsigned h) {
         if(terrainRecords_>=MaxTerrainDraws || draws.size()!=terrainRecords_ || !ValidRect(mask,x,y,w,h) ||
-            w>84 || h>60 || len!=static_cast<size_t>(w)*h*4 || len>MaxTerrainBytes-terrainBytes_) return false;
-        if(!AppendBytes(mask,len,len,x,y,w,h,Nck,0,0,0,{},nullptr,0)) return false;
+            len!=static_cast<size_t>(w)*h*4 || len>MaxTerrainBytes-terrainBytes_) return false;
+        if(!AppendBytes(mask,len,len,x,y,w,h,Terrain,0,0,0,{},nullptr,0)) return false;
         terrainBytes_+=len;++terrainRecords_;return true;
     }
     bool AppendRaw(const unsigned char* packed,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,
@@ -134,7 +134,7 @@ public:
 
     // Work back-to-front to preserve the last selected write. A subsequent
     // unobserved CPU writer may have changed a pixel: leave that pixel intact.
-    // 255 is an explicit CPU conflict (not a sprite ID); the mixed GPU ABI
+    // 65535 is an explicit CPU conflict (not a sprite ID); the mixed GPU ABI
     // reads it as base, so no additional full-frame conflict cleanup is needed.
     // Only the copied prelight upload is cleared; the live CPU surface, its
     // lighting reference, and the complete final fallback remain untouched.
@@ -207,7 +207,7 @@ public:
                             before.size()==static_cast<size_t>(d.width)*d.height*2 &&
                             Read16(source.data()+at*2)==expected;
                         if(encoded&CleanLayer) --layerActors;
-                        owners[at]=static_cast<unsigned char>(id|(exact?static_cast<unsigned>(ActorLayer):0u));
+                        owners[at]=static_cast<std::uint16_t>(id|(exact?static_cast<unsigned>(ActorLayer):0u));
                         if(exact) {
                             source[at*2]=before[i*2];source[at*2+1]=before[i*2+1];
                         } else source[at*2]=source[at*2+1]=0;
@@ -225,7 +225,7 @@ public:
                             lastShadow=coverage==ShadowGap || coverage==ShadowPainted;
                         }
                         if(lastShadow) --layerShadows;else --layerActors;
-                        owners[at]=static_cast<unsigned char>(id);
+                        owners[at]=static_cast<std::uint16_t>(id);
                         source[at*2]=source[at*2+1]=0;
                     }
                     if (id!=Conflict && draws[id-1].format==Nck) {
@@ -240,9 +240,12 @@ public:
                     }
                     continue;
                 }
-                const unsigned actual=source[at*2]|(static_cast<unsigned>(source[at*2+1])<<8);
+                unsigned actual=source[at*2]|(static_cast<unsigned>(source[at*2+1])<<8);
+                // The independent common shadow layer certifies the original terrain color.
+                if(d.format==Terrain && commonShadows.packed.size()>at*4+2 && commonShadows.packed[at*4+2])
+                    actual=Read16(commonShadows.packed.data()+at*4);
                 if (actual!=expected) {owners[at]=Conflict;++conflicts;continue;}
-                owners[at]=static_cast<unsigned char>(j);
+                owners[at]=static_cast<std::uint16_t>(j);
                 source[at*2]=source[at*2+1]=0;
                 // Separate the actual pre-object backdrop only where the
                 // immediate before-draw sample agrees byte-for-byte. The
@@ -278,7 +281,7 @@ public:
                     if(!certified) {
                         owners[at]&=DrawMask;source[at*2]=source[at*2+1]=0;
                     } else if(owners[at]&CleanLayer) {
-                        owners[at]&=static_cast<unsigned char>(~ActorLayer);
+                        owners[at]&=static_cast<std::uint16_t>(~ActorLayer);
                     } else {
                         // This remains distinct from CleanLayer: motion must
                         // not treat a multilayer actor as one legacy draw.
@@ -303,7 +306,8 @@ public:
     std::array<WorldAssetMeta,MaxDraws> drawAssets={};
     std::vector<ResidentSpriteDraw> draws;
     std::array<SpriteActorKey,MaxDraws> drawActors={};
-    std::vector<unsigned char> pixels,owners,backdrop;
+    std::vector<unsigned char> pixels,backdrop;
+    std::vector<std::uint16_t> owners;
     unsigned attempts=0,normal=0,mirror=0,rawAttempts=0,raw=0,rawKeyed=0,rawBytes=0,nckBytes=0,
         owned=0,nckOwned=0,rawOwned=0,conflicts=0,overlaps=0;
     unsigned nckFused=0,nckFallback=0,shadowDraws=0,shadowOwned=0,layerActors=0,layerShadows=0,actorChainPixels=0,hdEffects=0,hdOccluded=0;

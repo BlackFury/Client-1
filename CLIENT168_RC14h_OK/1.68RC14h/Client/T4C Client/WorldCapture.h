@@ -44,7 +44,7 @@ public:
     }
     static bool BenchEnabled() {
         static const bool enabled=t5c::render::EnvEquals("T5C_WORLD_HD","1") &&
-            t5c::render::ResidentNckEnabled() && !t5c::render::EnvEquals("T5C_WORLD_HD_BENCH","0");
+            t5c::render::ResidentSpritesEnabled();
         return enabled;
     }
     static bool BenchTarget(LPDIRECTDRAWSURFACE target) {return BenchEnabled() && target && target==Target();}
@@ -177,7 +177,7 @@ public:
                     if(!r.valid()) continue;
                     r=t5c::terrain_bench::Intersection(frame,{r.l+dx,r.t+dy,r.r+dx,r.b+dy});
                     if(!r.valid()) continue;
-                    // Bound the pilot and reserve the historical dynamic draw budget.
+                    // Bound terrain records and reserve the historical dynamic draw budget.
                     if(staged>=t5c::render::ResidentSpriteBatch::MaxTerrainDraws) break;
                     const unsigned w=r.r-r.l,h=r.b-r.t;
                     std::vector<unsigned char> mask(static_cast<size_t>(w)*h*4);
@@ -188,7 +188,7 @@ public:
                         std::copy(px,px+4,mask.data()+4*((y-r.t)*w+x-r.l));++count;
                     }
                     if(count && batch.AppendTerrain(mask.data(),mask.size(),r.l,r.t,w,h)) {
-                        batch.SetLastAsset("Chairs 1",84,60,r.l-dx-patch.x,r.t-dy-patch.y,patch.mirror);
+                        batch.SetLastAsset(patch.name,patch.width,patch.height,r.l-dx-patch.x,r.t-dy-patch.y,patch.mirror);
                         ++staged;pixels+=count;
                     }
                 }
@@ -196,7 +196,7 @@ public:
             static thread_local unsigned previous=0;
             static thread_local t5c::reference_log::WindowBudget<8> reports;
             if(staged!=previous && reports.Accept(GetTickCount64(),staged)) {
-                char msg[192]={};sprintf_s(msg,sizeof(msg),"bench-terrain: visible_records=%u previous=%u reference_pixels=%u reserved=%u (GPU staging separately reported)",staged,previous,pixels,t5c::render::ResidentSpriteBatch::MaxTerrainDraws);
+                char msg[192]={};sprintf_s(msg,sizeof(msg),"terrain-hd: visible_records=%u previous=%u reference_pixels=%u reserved=%u (GPU staging separately reported)",staged,previous,pixels,t5c::render::ResidentSpriteBatch::MaxTerrainDraws);
                 t5c::render::TraceRenderLaunch("world-hd",msg);
             }
             previous=staged;
@@ -207,60 +207,49 @@ public:
         auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
         state.fractal.Erase(BenchRect(dst));
     }
-    // Called after the real RAW blit (including each circular fragment).
-    // Only the confirmed bench resource creates a new HD terrain record.
-    // Other RAW sprites still invalidate exact covered pixels.
+    static bool TerrainAssetValid(const T5CWorldRgbaLease& asset,unsigned w,unsigned h) {
+        const auto& v=asset.view;
+        return asset && w && h && w<=BatchCapture::MaxSprite && h<=BatchCapture::MaxSprite &&
+            (v.scale==1 || v.scale==2 || v.scale==4) && v.width==w*v.scale && v.height==h*v.scale &&
+            v.len==static_cast<size_t>(v.width)*v.height*4;
+    }
+    static void TerrainReport(const std::string& name,unsigned w,unsigned h,bool found,bool valid,unsigned mismatch,const char* path) {
+        static thread_local t5c::reference_log::WindowBudget<64> samples;
+        unsigned hash=2166136261u;
+        for(unsigned char c:name) hash=t5c::reference_log::Mix(hash,c);
+        for(unsigned v:{w,h,found?1u:0u,valid?1u:0u,mismatch?1u:0u}) hash=t5c::reference_log::Mix(hash,v);
+        if(samples.Accept(GetTickCount64(),hash)) {
+            char msg[256]={};sprintf_s(msg,sizeof(msg),"terrain-hd: %s name=%.96s logical=%ux%u found=%u certified_write=%u mask_mismatches=%u; CPU reference retained",
+                path,name.c_str(),w,h,found?1u:0u,valid?1u:0u,mismatch);
+            t5c::render::TraceRenderLaunch("world-hd",msg);
+        }
+    }
+    // Called after each real RAW blit, including circular fragments.
     static void TerrainRawWrite(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
                                 const RECT& dst,const RECT& src,bool keyed,HRESULT hr,
                                 const std::string& name,unsigned logicalW,unsigned logicalH,bool mirrored) {
         if(!TerrainInventoryScope::BenchTarget(target)) return;
         const auto r=BenchRect(dst),sourceRect=BenchRect(src);
         if(!r.valid()) return;
-        const bool bench=name=="Chairs 1" && logicalW==84 && logicalH==60;
         auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
-        if(!bench && !state.fractal.Intersects(r)) return;
-        if(hr!=DD_OK || (!keyed && !bench)) {state.fractal.Erase(r);return;}
-        DDCOLORKEY key={};std::vector<unsigned char> pixels;
-        if(!source || r.r-r.l!=src.right-src.left || r.b-r.t!=src.bottom-src.top ||
-            (keyed && (source->GetColorKey(DDCKEY_SRCBLT,&key)!=DD_OK || key.dwColorSpaceLowValue>key.dwColorSpaceHighValue ||
-                key.dwColorSpaceHighValue>65535)) || !CopyRegion(source,src,pixels,BatchCapture::MaxSprite)) {
-            state.fractal.Erase(r);
-            if(bench) {
-                static bool reported=false;
-                if(!reported) {reported=true;t5c::render::TraceRenderLaunch("world-hd",
-                    "bench-terrain: RAW Chairs 1 detected; RGB565 capture/key/geometry failed; historical pixels retained");}
-            }
-            return;
-        }
-        state.fractal.Occlude(r,[&](int x,int y) {
-            const size_t i=2*(static_cast<size_t>(y-r.t)*(r.r-r.l)+x-r.l);
-            const unsigned v=pixels[i]|(static_cast<unsigned>(pixels[i+1])<<8);
-            return !keyed || v<key.dwColorSpaceLowValue || v>key.dwColorSpaceHighValue;
-        });
-        if(!bench) return;
+        if(hr!=DD_OK) {state.fractal.Erase(r);return;}
         try {
-            const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(name.data()),name.size(),logicalW,logicalH);
+            const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(name.data()),name.size(),logicalW,logicalH,true);
+            const bool found=TerrainAssetValid(asset,logicalW,logicalH);
+            static const bool terrainDiagnostics=t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1");
+            if(!found && terrainDiagnostics) TerrainReport(name,logicalW,logicalH,false,false,0,"RAW");
+            if(!found && !state.fractal.Intersects(r)) return;
+            if(!found && !keyed) {state.fractal.Erase(r);return;}
+            DDCOLORKEY key={};std::vector<unsigned char> pixels;
+            if(!source || (keyed && (source->GetColorKey(DDCKEY_SRCBLT,&key)!=DD_OK || key.dwColorSpaceLowValue>key.dwColorSpaceHighValue ||
+                key.dwColorSpaceHighValue>65535)) || !CopyRegion(source,src,pixels,BatchCapture::MaxSprite)) {
+                state.fractal.Erase(r);if(found) TerrainReport(name,logicalW,logicalH,true,false,0,"RAW");return;
+            }
             const auto& v=asset.view;
-            if(!asset || v.scale!=4 || v.width!=336 || v.height!=240 || v.len!=336u*240u*4u) {
-                static bool missing=false;
-                if(!missing) {missing=true;t5c::render::TraceRenderLaunch("world-hd",
-                    "bench-terrain: RAW Chairs 1 detected, missing/invalid 336x240 4x replacement; CPU fallback");}
-                return;
-            }
-            const auto result=state.fractal.RecordRaw(sourceRect,r,mirrored,pixels.data(),pixels.size(),
-                keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,v.pixels,v.scale);
-            static t5c::reference_log::WindowBudget<8> samples;
-            auto hash=t5c::reference_log::Mix(2166136261u,result.valid?1u:0u);
-            for(const auto q:{static_cast<unsigned>(r.l),static_cast<unsigned>(r.t),static_cast<unsigned>(r.r),
-                static_cast<unsigned>(r.b),static_cast<unsigned>(src.left),static_cast<unsigned>(src.top),
-                mirrored?1u:0u,result.opaque,result.mismatches}) hash=t5c::reference_log::Mix(hash,q);
-            if(samples.Accept(GetTickCount64(),hash)) {
-                char msg[320]={};sprintf_s(msg,sizeof(msg),
-                    "bench-terrain: RAW Chairs 1 loaded=1 recorded=%u mirror=%u dest=(%d,%d,%d,%d) crop=(%ld,%ld) keyed=%u key=%lu..%lu opaque_pixels=%u mask_mismatches=%u; CPU reference retained",
-                    result.valid?1u:0u,mirrored?1u:0u,r.l,r.t,r.r,r.b,src.left,src.top,keyed?1u:0u,
-                    key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,result.opaque,result.mismatches);
-                t5c::render::TraceRenderLaunch("world-hd",msg);
-            }
+            const auto result=state.fractal.RecordRaw(name,logicalW,logicalH,sourceRect,r,mirrored,pixels.data(),pixels.size(),
+                keyed,key.dwColorSpaceLowValue,key.dwColorSpaceHighValue,found?v.pixels:nullptr,found?v.scale:0);
+            if(!result.valid) state.fractal.Erase(r);
+            if(found) TerrainReport(name,logicalW,logicalH,true,result.valid,result.mismatches,"RAW");
         } catch(...) {state.fractal.Erase(r);}
     }
     void TerrainInitialized(HRESULT result,const RECT& rect) {
@@ -560,7 +549,10 @@ public:
                           const BYTE* palette,const NckDrawParams& params,const std::string& name,unsigned logicalW) {
         const bool mirror=(params.flags&NckMirror)!=0;
         if(TerrainInventoryScope::BenchTarget(target)) {
-            const bool bench=name=="Chairs 1" && logicalW==84 && params.spriteHeight==60;
+            const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(name.data()),name.size(),logicalW,params.spriteHeight,true);
+            const bool found=TerrainAssetValid(asset,logicalW,params.spriteHeight);
+            static const bool terrainDiagnostics=t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1");
+            if(!found && terrainDiagnostics) TerrainReport(name,logicalW,params.spriteHeight,false,false,0,"NCK");
             const int span=params.clipEnd-params.clipStart;
             const t5c::terrain_bench::Rect rect={mirror?params.anchorX-span:params.anchorX,
                 (std::max)(params.clipTop,params.anchorY),
@@ -569,7 +561,7 @@ public:
             auto& state=BenchState();
             bool intersects=false;
             {std::lock_guard<std::mutex> guard(state.mutex);intersects=state.fractal.Intersects(rect);}
-            if(bench || intersects) {
+            if(found || intersects) {
                 NckSurfaceLayout layout={};
                 const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout);
                 // No replay or suppression of historical drawing. Decode the
@@ -593,24 +585,11 @@ public:
                     state.fractal.Occlude(clip,[&](int xx,int yy) {
                         return mask[4*(static_cast<size_t>(yy-clip.t)*meta.width+xx-clip.l)+3]!=0;
                     });
-                    if(bench) {
-                        const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(name.data()),name.size(),84,60);
+                    if(found) {
                         const auto& v=asset.view;
-                        if(asset && v.scale==4 && v.width==336 && v.height==240 && v.len==336u*240u*4u) {
-                            const int origin=mirror?params.anchorX+params.clipStart-84:params.anchorX-params.clipStart;
-                            const unsigned mismatch=state.fractal.Record(origin,params.anchorY,mirror,clip,mask.data(),v.pixels,v.scale);
-                            static bool logged=false,loggedMismatch=false;
-                            if(!logged || (mismatch && !loggedMismatch)) {
-                                char msg[256]={};sprintf_s(msg,sizeof(msg),
-                                    "bench-terrain: name=Chairs 1 stem=s-4368616972732031-84x60 loaded=1 mirror=%u clip=(%d,%d,%d,%d) mask_mismatches=%u; CPU fallback for uncertain pixels",
-                                    mirror?1u:0u,clip.l,clip.t,clip.r,clip.b,mismatch);
-                                t5c::render::TraceRenderLaunch("world-hd",msg);logged=true;if(mismatch) loggedMismatch=true;
-                            }
-                        } else {
-                            static bool missing=false;
-                            if(!missing) {missing=true;t5c::render::TraceRenderLaunch("world-hd",
-                                "bench-terrain: Chairs 1 detected, missing/invalid 336x240 4x replacement; CPU fallback");}
-                        }
+                        const int origin=mirror?params.anchorX+params.clipStart-static_cast<int>(logicalW):params.anchorX-params.clipStart;
+                        const unsigned mismatch=state.fractal.Record(name,logicalW,params.spriteHeight,origin,params.anchorY,mirror,clip,mask.data(),v.pixels,v.scale);
+                        TerrainReport(name,logicalW,params.spriteHeight,true,true,mismatch,"NCK");
                     }
                 } catch(...) {state.fractal.Erase(rect);}
                 return result;

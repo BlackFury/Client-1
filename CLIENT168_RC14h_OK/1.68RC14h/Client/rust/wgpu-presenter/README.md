@@ -1207,3 +1207,39 @@ PowerShell:
 ```
 Use the suffix after `session-` in the folder name. No previous archive
 is overwritten. No diagnostic is enabled in a normal launch.
+
+### Generic static terrain HD (mixed ownership ABI v2)
+
+With the existing HD launcher, the native terrain assembly hooks resolve the
+historical name bytes and full logical dimensions through enabled world packs.
+Use `mods/t5c-visual-pilot/world/s-<lowercase hex name>-<w>x<h>-4x.png`
+(or `-2x.png` / `-1x.png`); restart after adding/removing a file. Pack order
+is unchanged. Terrain requires straight RGBA8 PNG, sRGB or untagged (assumed
+sRGB); invalid files continue down the normal resolver priority. Neither TSV
+inventory nor test fixtures are runtime dependencies.
+
+RAW RGB565 uses the actual inclusive source color key and NCK uses the actual
+palette and decoded clipped runs. Physical circular fragments retain full
+identity, origin and mirror; later writes invalidate covered ownership even
+without replacement art. Unknown effects, shadow runs in terrain assembly,
+unverified coverage, capacity overflow and missing art keep the CPU reference.
+Separate common shadow opacity is applied to certified terrain HD pixels.
+Special floor fills, water and effects outside these assembly hooks remain
+legacy. Native foreground/actor selection and lighting still own the final
+pixel. Moving actors can expose native underlay where the motion layer cannot
+certify HD reconstruction.
+
+Limits: two assembly caches, each <=32 MiB logical masks / 1024 fragments;
+224 visible terrain draw records / 16 MiB mask bytes; existing 32 dynamic
+records / 5 MiB dynamic data unchanged. R16Uint ownership uses 14 index bits,
+0x4000 clean, 0x8000 actor chain, 0xffff conflict. Win32 C++ calls
+`t5c_wgpu_resident_world_mixed_v2` with a uint16_t element count; the prior
+exports remain compatible, but old DLLs are not used with v2 ownership.
+Artwork cache remains 64 MiB decoded CPU / 32 MiB GPU; dynamic textures stage
+before terrain. Logical dimensions remain <=512 and maximum HD dimension 2048.
+No live game frame rate is asserted by the offline tests.
+
+The C++ fixture validates the supplied parvis coverage for 16 placements in
+progressive activation, precise SD-only occlusion, mirror, circular fragment
+copies, and independent dynamic budgets. The Rust suite includes resolver
+priority, invalid size/path, add/remove and GPU ownership/header checks.

@@ -9,7 +9,7 @@ const MAX_SIDE:u32=2048;
 pub const MAX_LEGACY_SPRITES:usize=16;
 pub const MAX_LEGACY_BYTES:usize=4*1024*1024;
 pub const MAX_DYNAMIC_SPRITES:usize=32;
-pub const MAX_TERRAIN_SPRITES:usize=4;
+pub const MAX_TERRAIN_SPRITES:usize=224;
 pub const MAX_SPRITES:usize=MAX_DYNAMIC_SPRITES+MAX_TERRAIN_SPRITES;
 const HD_HEADER:usize=MAX_SPRITES*32;
 const HD_BYTES:usize=32*1024*1024+HD_HEADER;
@@ -17,13 +17,14 @@ const MAX_HD_ENTRIES:usize=16384;
 const SHADOW_FLAG_AT:usize=16+MAX_SPRITES*4;
 const CROP_AT:usize=SHADOW_FLAG_AT+16;
 pub(crate) const LIGHT_PARAM_BYTES:usize=CROP_AT+16;
-pub const MAX_SPRITE_BYTES:usize=5*1024*1024+MAX_TERRAIN_SPRITES*84*60*4;
+pub const MAX_SPRITE_BYTES:usize=5*1024*1024+16*1024*1024;
 pub const NCK:u32=0;
 pub const RAW:u32=1;
 pub const HD_RAW:u32=2;
-const CPU_CONFLICT:u8=255;
-const CLEAN_LAYER:u8=64;
-const DRAW_MASK:u8=63;
+pub const TERRAIN:u32=3;
+const CPU_CONFLICT:u16=65535;
+const CLEAN_LAYER:u16=16384;
+const DRAW_MASK:u16=16383;
 #[repr(C)]
 #[derive(Clone,Copy,Debug)]
 pub struct LegacySpriteDraw {pub offset_words:u32,pub x:u32,pub y:u32,pub width:u32,pub height:u32}
@@ -44,7 +45,7 @@ pub struct SpriteStats {
 }
 #[derive(Clone,Copy)]
 pub struct SpriteInput<'a> {
-    pub owners:&'a [u8],pub draws:&'a [SpriteDraw],pub pixels:&'a [u8],pub owned:u32,
+    pub owners:&'a [u16],pub draws:&'a [SpriteDraw],pub pixels:&'a [u8],pub owned:u32,
 }
 impl SpriteInput<'_> {
     fn stats(&self,dims:[u32;2])->Option<SpriteStats> {
@@ -52,12 +53,14 @@ impl SpriteInput<'_> {
             self.pixels.len()>MAX_SPRITE_BYTES || self.pixels.len()%4!=0 ||
             self.owners.len()!=dims[0] as usize*dims[1] as usize || self.owned==0 ||
             self.owned as usize>self.owners.len() {return None;}
+        let terrain=self.draws.iter().take_while(|d|d.format==TERRAIN).count();
+        if terrain>MAX_TERRAIN_SPRITES || self.draws[terrain..].iter().any(|d|d.format==TERRAIN) {return None;}
         if self.draws.iter().any(|d| {
             let count=u64::from(d.width)*u64::from(d.height);
             let words=if d.format==RAW {(count+1)/2} else if d.format==HD_RAW {count*2} else {count};
             d.width==0 || d.height==0 || d.width>512 || d.height>512 ||
             d.x>dims[0] || d.width>dims[0]-d.x || d.y>dims[1] || d.height>dims[1]-d.y ||
-            d.format>HD_RAW || d.keyed>1 ||
+            d.format>TERRAIN || d.keyed>1 ||
             (d.format!=RAW && (d.keyed!=0 || d.low!=0 || d.high!=0)) ||
             (d.keyed==0 && (d.low!=0 || d.high!=0)) || (d.keyed!=0 && d.low>d.high) ||
             (u64::from(d.offset_words)+words)*4>self.pixels.len() as u64
@@ -68,9 +71,9 @@ impl SpriteInput<'_> {
         // The vast majority of a large terrain viewport has no sprite
         // owner. Skip whole zero/clean-backdrop words, but validate and
         // count every nontrivial byte exactly as before (including tails).
-        let mut count_byte=|encoded:u8|->Option<()> {
+        let mut count_byte=|encoded:u16|->Option<()> {
             if encoded==CPU_CONFLICT {return Some(());}
-            if encoded&128!=0 && (encoded&CLEAN_LAYER!=0 || encoded&DRAW_MASK<2) {return None;}
+            if encoded&32768!=0 && (encoded&CLEAN_LAYER!=0 || encoded&DRAW_MASK<2) {return None;}
             let id=encoded&DRAW_MASK;
             if id!=0 {
                 if id as usize>self.draws.len() {return None;}
@@ -78,10 +81,9 @@ impl SpriteInput<'_> {
             }
             Some(())
         };
-        let mut chunks=self.owners.chunks_exact(8);
+        let mut chunks=self.owners.chunks_exact(4);
         for chunk in &mut chunks {
-            let word=u64::from_ne_bytes(chunk.try_into().ok()?);
-            if word==0 || word==0x4040404040404040 {continue;}
+            if chunk==[0;4] || chunk==[CLEAN_LAYER;4] {continue;}
             for &encoded in chunk {count_byte(encoded)?;}
         }
         for &encoded in chunks.remainder() {count_byte(encoded)?;}
@@ -171,7 +173,7 @@ pub struct ResidentWorld {
     light_pipeline:wgpu::RenderPipeline, light_layout:wgpu::BindGroupLayout,
     compose_pipeline:wgpu::RenderPipeline, compose_layout:wgpu::BindGroupLayout,
     params:wgpu::Buffer, sprite_draws:wgpu::Buffer, sprite_pixels:wgpu::Buffer,
-    hd:wgpu::Buffer,hd_cache:HdCache,actor_hd_active:bool,
+    hd:wgpu::Buffer,hd_cache:HdCache,actor_hd_active:bool,terrain_staged:[bool;MAX_TERRAIN_SPRITES],
     current_draws:Vec<SpriteDraw>,
     draws_delta:BufferDelta,pixels_delta:BufferDelta,upload_stats:UploadStats,
     light_dirty:Cell<bool>,light_params:Cell<[u8;CROP_AT]>,last_light_params:Cell<Option<[u8;CROP_AT]>>,light_reused:Cell<u64>,
@@ -232,12 +234,12 @@ impl ResidentWorld {
         let hd=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C native RGBA8 artwork cache"),
             size:hd_size as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("resident world pipeline validation: {e}"));}
-        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_cache:Default::default(),actor_hd_active:false,current_draws:Vec::new(),draws_delta:Default::default(),pixels_delta:Default::default(),upload_stats:Default::default(),light_dirty:Cell::new(true),light_params:Cell::new([0;CROP_AT]),last_light_params:Cell::new(None),light_reused:Cell::new(0),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
+        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_cache:Default::default(),actor_hd_active:false,terrain_staged:[false;MAX_TERRAIN_SPRITES],current_draws:Vec::new(),draws_delta:Default::default(),pixels_delta:Default::default(),upload_stats:Default::default(),light_dirty:Cell::new(true),light_params:Cell::new([0;CROP_AT]),last_light_params:Cell::new(None),light_reused:Cell::new(0),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
     }
     pub fn stage_with_sprites(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
         light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<SpriteStats,String> {
         self.compose_bind=None;self.draw_count=0;self.current_draws.clear();
-        self.hd_cache.begin();self.actor_hd_active=false;
+        self.hd_cache.begin();self.actor_hd_active=false;self.terrain_staged.fill(false);
         queue.write_buffer(&self.hd,0,&[0u8;HD_HEADER]);
         let (n,l)=desc.lengths().ok_or("invalid resident world dimensions/mode")?;
         let dims=[desc.width,desc.height]; let ld=desc.light_size();
@@ -255,7 +257,7 @@ impl ResidentWorld {
             let source=texture(device,"world before lighting",dims,native_frame::FORMAT,usage);
             let light=texture(device,"world lightmap",ld,native_frame::FORMAT,usage);
             let reference=texture(device,"world CPU lighting reference",dims,native_frame::FORMAT,usage);
-            let owners=texture(device,"world resident mixed ownership",dims,wgpu::TextureFormat::R8Uint,usage);
+            let owners=texture(device,"world resident mixed ownership",dims,wgpu::TextureFormat::R16Uint,usage);
             let shadow=texture(device,"world common shadow layer",dims,wgpu::TextureFormat::Rgba8Uint,usage);
             let lit=texture(device,"world resident RGBA8",dims,LIT_FORMAT,wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_SRC);
             let lit_view=lit.create_view(&Default::default());
@@ -291,7 +293,9 @@ impl ResidentWorld {
             }
             let draws=self.draws_delta.upload(queue,&self.sprite_draws,&draw_bytes[..36*s.draws.len()]);
             let pixels=self.pixels_delta.upload(queue,&self.sprite_pixels,s.pixels);
-            let owners=t.owners_delta.upload(queue,&t.owners,s.owners,1,dims[0] as usize)?;
+            // u16 ownership ABI; supported targets are little endian.
+            let owner_bytes=unsafe {std::slice::from_raw_parts(s.owners.as_ptr().cast::<u8>(),s.owners.len()*2)};
+            let owners=t.owners_delta.upload(queue,&t.owners,owner_bytes,2,dims[0] as usize*2)?;
             if draws.writes!=0 || pixels.writes!=0 || owners.writes!=0 {self.light_dirty.set(true);}
             self.upload_stats.add(draws);self.upload_stats.add(pixels);self.upload_stats.add(owners);
             s.draws.len() as u32
@@ -299,6 +303,8 @@ impl ResidentWorld {
         self.draw_count=sprite_count as usize;
         let mut bytes=[0u8;LIGHT_PARAM_BYTES]; for (i,v) in [desc.mode,desc.mask,desc.step,sprite_count].into_iter().enumerate() {
             bytes[i*4..i*4+4].copy_from_slice(&v.to_le_bytes());}
+        let terrain_count=self.current_draws.iter().take_while(|d|d.format==TERRAIN).count() as u32;
+        bytes[SHADOW_FLAG_AT+8..SHADOW_FLAG_AT+12].copy_from_slice(&terrain_count.to_le_bytes());
         for (i,v) in [0u32,0,desc.width,desc.height].into_iter().enumerate() {
             bytes[CROP_AT+i*4..CROP_AT+i*4+4].copy_from_slice(&v.to_le_bytes());
         }
@@ -359,7 +365,7 @@ impl ResidentWorld {
     // The old ABI is unchanged. The new one does not change texture identity.
     pub fn stage_hd_actor(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,id:u32,group:u32)->Result<(),String> {
         if id==0 || group&255==0 || (group&255) as usize>MAX_SPRITES || group&!511!=0 || scale!=4 ||
-            self.current_draws.get(index).map_or(true,|d|d.format==HD_RAW) {return Err("HD actor group".into());}
+            self.current_draws.get(index).map_or(true,|d|(d.format==HD_RAW || d.format==TERRAIN)) {return Err("HD actor group".into());}
         self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(true,id as usize,w,h),group)?;
         if !self.actor_hd_active {
             queue.write_buffer(&self.params,(SHADOW_FLAG_AT+4) as u64,&1u32.to_le_bytes());
@@ -380,9 +386,11 @@ impl ResidentWorld {
         let mut bytes=[0u8;32];
         for (f,v) in bytes.chunks_exact_mut(4).zip([offset,w,h,scale,crop_x,crop_y,mirror,group]) {f.copy_from_slice(&v.to_le_bytes());}
         queue.write_buffer(&self.hd,(index*32) as u64,&bytes);
+        if d.format==TERRAIN {self.terrain_staged[index]=true;}
         Ok(())
     }
     pub fn draw_count(&self)->usize {self.draw_count}
+    pub fn terrain_staged_count(&self)->usize {self.terrain_staged.iter().filter(|&&v|v).count()}
     // Tags are frame-local payload, mapped to persistent inter-frame slots by
     // MotionRenderer; every stage resets them even without motion metadata.
     pub fn set_actor_slots(&self,queue:&wgpu::Queue,slots:&[u32;MAX_SPRITES]) {
@@ -622,15 +630,15 @@ mod tests {
         let final_texture=texture(&device,"budget final",[width,2],native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
         native_frame::upload(&queue,&final_texture,&reference,width,2,(width*2) as usize).unwrap();
         let draws:Vec<SpriteDraw>=(0..MAX_SPRITES).map(|i|SpriteDraw {offset_words:i as u32,x:i as u32,width:1,height:1,
-            format:if i<MAX_TERRAIN_SPRITES+16 {NCK}else{RAW},..Default::default()}).collect();
+            format:if i<MAX_TERRAIN_SPRITES {TERRAIN}else if i<MAX_TERRAIN_SPRITES+16 {NCK}else{RAW},..Default::default()}).collect();
         let mut pixels=vec![255u8;MAX_SPRITES*4];
         for p in pixels.chunks_exact_mut(4).skip(MAX_TERRAIN_SPRITES+16) {p[2]=0;p[3]=0;}
         let mut owners=vec![0;2*MAX_SPRITES];
-        for (i,p) in owners[..MAX_SPRITES].iter_mut().enumerate() {*p=(i+1) as u8;}
+        for (i,p) in owners[..MAX_SPRITES].iter_mut().enumerate() {*p=(i+1) as u16;}
         let sprites=SpriteInput {owners:&owners,draws:&draws,pixels:&pixels,owned:MAX_SPRITES as u32};
         let hd=[22,71,134,255].repeat(16);
         let last=[191,44,58,255].repeat(16);
-        // Two successive full frames must keep the four reserved HD records,
+        // Two successive full frames must keep the all reserved terrain HD records,
         // and the highest dynamic index must still select its own HD texture.
         for _ in 0..2 {
             r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
@@ -664,7 +672,7 @@ mod tests {
         let draws=[SpriteDraw {width:3,height:1,format:RAW,keyed:1,low:65535,high:65535,..Default::default()},
             SpriteDraw {offset_words:2,width:3,height:1,format:RAW,keyed:1,low:65535,high:65535,..Default::default()}];
         let packed=words(&[0xf800,65535,65535,0,0x07e0,65535,65535,0]);
-        let sprites=SpriteInput {owners:&[130,64,255,0,0,0,0,0],draws:&draws,pixels:&packed,owned:1};
+        let sprites=SpriteInput {owners:&[32770,16384,65535,0,0,0,0,0],draws:&draws,pixels:&packed,owned:1};
         let mut body=vec![0u8;12*4*4];let mut top=body.clone();
         for y in 0..4 {for x in 0..12 {
             let at=(y*12+x)*4;
@@ -756,7 +764,7 @@ mod tests {
         final_pixels[0]=0xf800; // UI on the post-stretch CPU image
         let final_texture=texture(&device,"zoom final",[4,4],native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
         native_frame::upload(&queue,&final_texture,&words(&final_pixels),4,4,8).unwrap();
-        let mut owners=[0u8;16];owners[5]=1;
+        let mut owners=[0u16;16];owners[5]=1;
         let draws=[SpriteDraw {x:1,y:1,width:1,height:1,format:RAW,..Default::default()}];
         let sprites=SpriteInput {owners:&owners,draws:&draws,pixels:&[255,255,0,0],owned:1};
         let hd:Vec<u8>=(0..16).flat_map(|i|[i*13,255-i*13,7,255]).collect();
@@ -822,30 +830,30 @@ mod tests {
         let d=[SpriteDraw {offset_words:0,x:0,y:0,width:2,height:1,..Default::default()}];
         let valid=SpriteInput {owners:&[1,0,0,0],draws:&d,pixels:&[0;8],owned:1};
         assert!(valid.stats([2,2]).is_some());
-        assert!(SpriteInput {owners:&[65,64,255,0],..valid}.stats([2,2]).is_some());
-        assert!(!SpriteInput {owners:&[129,64,0,0],..valid}.stats([2,2]).is_some());
-        assert!(!SpriteInput {owners:&[128,64,0,0],..valid}.stats([2,2]).is_some());
+        assert!(SpriteInput {owners:&[16385,16384,65535,0],..valid}.stats([2,2]).is_some());
+        assert!(!SpriteInput {owners:&[32769,16384,0,0],..valid}.stats([2,2]).is_some());
+        assert!(!SpriteInput {owners:&[32768,16384,0,0],..valid}.stats([2,2]).is_some());
         let chain_draws=[d[0],SpriteDraw {offset_words:2,..d[0]}];
-        let chain=SpriteInput {owners:&[130,64,0,0],draws:&chain_draws,pixels:&[0;16],owned:1};
+        let chain=SpriteInput {owners:&[32770,16384,0,0],draws:&chain_draws,pixels:&[0;16],owned:1};
         assert!(chain.stats([2,2]).is_some());
-        assert!(!SpriteInput {owners:&[194,64,0,0],..chain}.stats([2,2]).is_some());
-        assert!(!SpriteInput {owners:&[66,64,0,0],..valid}.stats([2,2]).is_some());
+        assert!(!SpriteInput {owners:&[49154,16384,0,0],..chain}.stats([2,2]).is_some());
+        assert!(!SpriteInput {owners:&[16386,16384,0,0],..valid}.stats([2,2]).is_some());
         assert!(!SpriteInput {owners:&[2,0,0,0],..valid}.stats([2,2]).is_some());
         assert!(!SpriteInput {owned:2,..valid}.stats([2,2]).is_some());
         assert!(!SpriteInput {pixels:&[0;4],..valid}.stats([2,2]).is_some());
         let d=[SpriteDraw {width:2,height:1,format:RAW,keyed:1,low:30,high:32,..Default::default()}];
-        let raw=SpriteInput {owners:&[1,255,0,0],draws:&d,pixels:&[0;4],owned:1};
+        let raw=SpriteInput {owners:&[1,65535,0,0],draws:&d,pixels:&[0;4],owned:1};
         assert_eq!(raw.stats([2,2]).unwrap(),SpriteStats {raw_draws:1,raw_pixels:1,..Default::default()});
         assert!(!SpriteInput {owned:2,..raw}.stats([2,2]).is_some()); // conflict not a hole
         let reversed=[SpriteDraw {low:33,..d[0]}];
         assert!(!SpriteInput {draws:&reversed,..raw}.stats([2,2]).is_some());
         let odd=[SpriteDraw {width:3,..d[0]}];
         assert!(!SpriteInput {draws:&odd,owners:&[1,0,0,0,0,0],..raw}.stats([3,2]).is_some()); // missing odd padding word
-        let mut sparse=[0u8;30];
-        sparse[8..16].fill(64);
-        sparse[17]=1;sparse[29]=255;
+        let mut sparse=[0u16;30];
+        sparse[8..16].fill(16384);
+        sparse[17]=1;sparse[29]=65535;
         assert_eq!(SpriteInput {owners:&sparse,..raw}.stats([5,6]).unwrap().raw_pixels,1);
-        sparse[28]=129;
+        sparse[28]=32769;
         assert!(SpriteInput {owners:&sparse,..raw}.stats([5,6]).is_none());
         sparse[28]=0;sparse[1]=2;
         assert!(SpriteInput {owners:&sparse,..raw}.stats([5,6]).is_none());
@@ -911,7 +919,7 @@ mod tests {
         pixels.extend_from_slice(&[255,255,255,255,0,0,0,255,0,0,0,0]); // NCK (12 B)
         pixels.extend_from_slice(&words(&[31,0x7bef,0xffff,0])); // RAW (8 B)
         pixels.extend_from_slice(&words(&[0xf0,0xf1,0xf81f,0])); // RAW (8 B, last pixel uses odd word)
-        let owners=[1,2,2,3,255,0, 0,0,0,0,0,4];
+        let owners=[1,2,2,3,65535,0, 0,0,0,0,0,4];
         let masked=[0,0,0,0,0x4321,0x1234, 0x7bef,0x1111,0x2222,0x3333,0x4444,0];
         let unmasked=[0xf800,0xffff,0,0x7bef,0x4321,0x1234, 0x7bef,0x1111,0x2222,0x3333,0x4444,0xf81f];
         let map=[0x7fff,0x4c0f,0x7fff];
@@ -1007,7 +1015,7 @@ mod tests {
             SpriteDraw{offset_words:3,x:0,y:1,width:3,height:1,format:RAW,keyed:1,low:0,high:0}];
         let mut pixels=vec![255,0,0,255,0xe0,7,0,129,0,0,0,0];
         pixels.extend_from_slice(&words(&[0x001f,0,0xf800,0]));
-        let owners=[1,1,0,255,2,0,2,0];
+        let owners=[1,1,0,65535,2,0,2,0];
         let source=[0,0,0xffff,0x4321,0,0x07e0,0,0x07e0];
         let reference=[0;8];let map=[0x7fff,0x7fff];
         let sprites=SpriteInput {owners:&owners,draws:&draw,pixels:&pixels,owned:4};

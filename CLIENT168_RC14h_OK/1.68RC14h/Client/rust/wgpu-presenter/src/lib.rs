@@ -534,8 +534,12 @@ mod windows_presenter {
                 self.debug_drawn=true;
                 log("debug overlay first actually presented; persistent isolated RGBA texture");
             }
-            if resident.is_some() {
+            if let Some(r)=resident {
                 self.resident_presented+=1;
+                let terrain=r.terrain_staged_count();
+                if terrain>0 && (self.resident_presented==1 || self.resident_presented%150==0) {
+                    log(&format!("terrain-hd: presented_world_frame={} staged_records={}; submitted to GPU, no per-pixel readback",self.resident_presented,terrain));
+                }
                 if sprite_stats.nck_pixels>0 {
                     self.resident_nck_presented+=1;
                     self.resident_nck_total_pixels+=u64::from(sprite_stats.nck_pixels);
@@ -1016,7 +1020,10 @@ mod windows_presenter {
             }
             let p=unsafe {&mut *handle.cast::<Presenter>()};
             let converted:Vec<SpriteDraw>=unsafe {std::slice::from_raw_parts(draws,count as usize)}.iter().copied().map(SpriteDraw::from).collect();
-            let sprites=SpriteInput {owners:unsafe {std::slice::from_raw_parts(owners,owner_len)},
+            let wide:Vec<u16>=unsafe {std::slice::from_raw_parts(owners,owner_len)}.iter().map(|&v|if v==255 {65535} else {
+                u16::from(v&63)|(if v&64!=0 {16384}else{0})|(if v&128!=0 {32768}else{0})
+            }).collect();
+            let sprites=SpriteInput {owners:&wide,
                 draws:&converted,
                 pixels:unsafe {std::slice::from_raw_parts(pixels,pixel_len)},owned};
             p.stage_resident(desc,unsafe {std::slice::from_raw_parts(source,source_len)},
@@ -1104,6 +1111,37 @@ mod windows_presenter {
             let desc=world_resident::LightDesc {width:w,height:h,mode,mask,step};
             if handle.is_null() || source.is_null() || light.is_null() || reference.is_null() ||
                 owners.is_null() || draws.is_null() || pixels.is_null() ||
+                draws as usize%std::mem::align_of::<SpriteDraw>()!=0 ||
+                desc.lengths()!=Some((source_len,light_len)) || reference_len!=source_len ||
+                owner_len!=source_len/2 || count==0 || count>63 ||
+                pixel_len==0 || pixel_len>world_resident::MAX_SPRITE_BYTES || pixel_len%4!=0 ||
+                owned==0 || owned as usize>owner_len {
+                return Err("invalid resident world mixed ABI arguments".into());
+            }
+            let p=unsafe {&mut *handle.cast::<Presenter>()};
+            let wide:Vec<u16>=unsafe {std::slice::from_raw_parts(owners,owner_len)}.iter().map(|&v|if v==255 {65535} else {
+                u16::from(v&63)|(if v&64!=0 {16384}else{0})|(if v&128!=0 {32768}else{0})
+            }).collect();
+            let sprites=SpriteInput {owners:&wide,
+                draws:unsafe {std::slice::from_raw_parts(draws,count as usize)},
+                pixels:unsafe {std::slice::from_raw_parts(pixels,pixel_len)},owned};
+            p.stage_resident(desc,unsafe {std::slice::from_raw_parts(source,source_len)},
+                unsafe {std::slice::from_raw_parts(light,light_len)},
+                unsafe {std::slice::from_raw_parts(reference,reference_len)},Some(&sprites))
+        })))
+    }
+    #[no_mangle]
+    pub unsafe extern "C" fn t5c_wgpu_resident_world_mixed_v2(
+        handle:*mut c_void,source:*const u8,source_len:usize,light:*const u8,light_len:usize,
+        reference:*const u8,reference_len:usize,w:u32,h:u32,mode:u32,mask:u32,step:u32,
+        owners:*const u16,owner_len:usize,draws:*const super::world_resident::SpriteDraw,count:u32,
+        pixels:*const u8,pixel_len:usize,owned:u32,
+    )->i32 {
+        ffi_result(catch_unwind(AssertUnwindSafe(|| {
+            use super::world_resident::{self,SpriteInput,SpriteDraw};
+            let desc=world_resident::LightDesc {width:w,height:h,mode,mask,step};
+            if handle.is_null() || source.is_null() || light.is_null() || reference.is_null() ||
+                owners.is_null() || owners as usize%std::mem::align_of::<u16>()!=0 || draws.is_null() || pixels.is_null() ||
                 draws as usize%std::mem::align_of::<SpriteDraw>()!=0 ||
                 desc.lengths()!=Some((source_len,light_len)) || reference_len!=source_len ||
                 owner_len!=source_len/2 || count==0 || count as usize>world_resident::MAX_SPRITES ||

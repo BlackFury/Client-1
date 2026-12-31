@@ -25,7 +25,7 @@ struct GeoDraw {
 }
 struct GeoLight {
     mode:u32, mask:u32, step:u32, sprite_count:u32,
-    actor_tags:array<vec4<u32>,9>,
+    actor_tags:array<vec4<u32>,64>,
     common_active:vec4<u32>,
     crop:vec4<u32>,
 }
@@ -52,7 +52,7 @@ fn actor_hd_sample(index:u32,pos:vec2<i32>,sub:vec2<f32>)->vec4<f32> {
     let xy=pos-vec2<i32>(i32(d.x),i32(d.y));
     if any(xy<vec2<i32>(0)) || any(xy>=vec2<i32>(i32(d.width),i32(d.height))) {return vec4<f32>(0.0);}
     let offset=hd_data[rec];let w=hd_data[rec+1u];let h=hd_data[rec+2u];let scale=hd_data[rec+3u];
-    if offset<288u || scale!=4u || hd_data[rec+7u]==0u {return vec4<f32>(0.0);}
+    if offset<2048u || scale!=4u || hd_data[rec+7u]==0u {return vec4<f32>(0.0);}
     let uv=(vec2<u32>(xy)+vec2<u32>(hd_data[rec+4u],hd_data[rec+5u]))*scale+
         min(vec2<u32>(sub*f32(scale)),vec2<u32>(scale-1u));
     if uv.x>=w || uv.y>=h {return vec4<f32>(0.0);}
@@ -106,13 +106,13 @@ fn actor_edge_weight(index:u32,pos:vec2<i32>,sub:vec2<f32>)->f32 {
     return 1.0-smoothstep(0.0,0.65,distance);
 }
 fn actor_hd_composite(pos:vec2<i32>,sub:vec2<f32>,encoded:u32)->vec4<f32> {
-    if geo_light.common_active.y==0u || encoded==255u || (encoded&192u)==0u {return vec4<f32>(0.0);}
-    let owner=encoded&63u;
+    if geo_light.common_active.y==0u || encoded==65535u || (encoded&49152u)==0u {return vec4<f32>(0.0);}
+    let owner=encoded&16383u;
     if owner>geo_light.sprite_count {return vec4<f32>(0.0);}
     var group=0u;
     if owner!=0u {
         group=hd_data[(owner-1u)*8u+7u];
-        if group==0u || ((group&256u)!=0u && (encoded&128u)!=0u) {return vec4<f32>(0.0);}
+        if group==0u || ((group&256u)!=0u && (encoded&32768u)!=0u) {return vec4<f32>(0.0);}
     }
     // Straight alpha over the exact RGB565 backdrop, light applied once.
     let packed=textureLoad(geo_source,pos,0).r;
@@ -128,11 +128,11 @@ fn actor_hd_composite(pos:vec2<i32>,sub:vec2<f32>,encoded:u32)->vec4<f32> {
             ((((packed>>5u)&63u)*l.y>>5u)<<5u)|((packed&31u)*l.z>>5u);
     }
     var color=unpack565(background);
-    for(var i=0u;i<geo_light.sprite_count;i=i+1u) {
+    for(var i=geo_light.common_active.z;i<geo_light.sprite_count;i=i+1u) {
         let g=hd_data[i*8u+7u];
         // On a multilayer certified cell a missing/unstaged legacy piece
         // is not transparent: retain the original reconstruction.
-        if (encoded&128u)!=0u && i<owner && g!=group && actor_legacy_writes(i,pos) {return vec4<f32>(0.0);}
+        if (encoded&32768u)!=0u && i<owner && g!=group && actor_legacy_writes(i,pos) {return vec4<f32>(0.0);}
         if g==0u || (owner==0u && (g&256u)!=0u) {continue;}
         let rgba=actor_hd_sample(i,pos,sub);
         if rgba.a<=0.0 {continue;}
@@ -149,10 +149,10 @@ fn actor_hd_composite(pos:vec2<i32>,sub:vec2<f32>,encoded:u32)->vec4<f32> {
 }
 
 fn hd_scene_color(pos:vec2<i32>,sub:vec2<f32>,legacy:vec3<f32>)->vec3<f32> {
-    if geo_light.common_active.y!=0u && arrayLength(&hd_data)>288u &&
+    if geo_light.common_active.y!=0u && arrayLength(&hd_data)>2048u &&
         (geo_light.common_active.x==0u || textureLoad(geo_common_shadow,pos,0).b==0u) {
         let encoded=textureLoad(geo_owners,pos,0).r;
-        if (encoded&192u)!=0u {
+        if (encoded&49152u)!=0u {
             let actor=actor_hd_composite(pos,sub,encoded);
             if actor.a>0.0 {return actor.rgb;}
         }

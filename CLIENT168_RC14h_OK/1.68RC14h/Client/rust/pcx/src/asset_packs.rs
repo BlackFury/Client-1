@@ -90,7 +90,8 @@ fn load_cursor(resolver:&Resolver, root:&Path) -> CursorResult {
             result.rejected+=1;
             continue;
         }
-        let Some(image)=png_image::decode_rgba_bounded(&bytes,MAX_CURSOR_SIDE) else {
+        if terrain && !terrain_png(&bytes) {continue;}
+            let Some(image)=png_image::decode_rgba_bounded(&bytes,MAX_CURSOR_SIDE) else {
             result.rejected+=1;continue;
         };
         // A completely invisible cursor is almost certainly a bad override.
@@ -168,6 +169,7 @@ const MAX_WORLD_BYTES:usize=64*1024*1024;
 const MAX_WORLD_ENTRIES:usize=16384;
 const MAX_INVENTORY:usize=65536;
 type WorldKey=(Vec<u8>,u32,u32);
+type CacheKey=(Vec<u8>,u32,u32,bool);
 struct WorldAsset { image:RgbaImage, scale:u32, id:u32, provider:u32 }
 // Pack-specific counters, unaffected by décor and inventory-only lookups.
 // The ABI uses only 64-bit counters; the old RGBA lease layout stays intact.
@@ -181,7 +183,7 @@ pub struct WorldV10CacheStats {
 struct WorldEntry { asset:Option<std::sync::Arc<WorldAsset>>, touch:u64 }
 #[derive(Default)]
 struct WorldCache {
-    entries:std::collections::HashMap<WorldKey,WorldEntry>,
+    entries:std::collections::HashMap<CacheKey,WorldEntry>,
     bytes:usize, clock:u64, next_id:u32, characters:[WorldV10CacheStats;2],
 }
 impl WorldCache {
@@ -206,7 +208,7 @@ impl WorldCache {
         }
         true
     }
-    fn acquire(&mut self,key:WorldKey,budget:usize,max_entries:usize,load:impl FnOnce()->Option<WorldAsset>)
+    fn acquire(&mut self,key:CacheKey,budget:usize,max_entries:usize,load:impl FnOnce()->Option<WorldAsset>)
         ->Option<std::sync::Arc<WorldAsset>> {
         self.clock=self.clock.saturating_add(1);
         if let Some(e)=self.entries.get_mut(&key) {
@@ -266,7 +268,24 @@ fn world_stem(name:&[u8],w:u32,h:u32)->Option<String> {
     let escaped:String=name.iter().map(|b|format!("{b:02x}")).collect();
     Some(format!("s-{escaped}-{w}x{h}"))
 }
-fn load_world(resolver:&Resolver,root:&Path,stem:&str,w:u32,h:u32)->Option<WorldAsset> {
+// Terrain accepts straight RGBA8 PNGs in sRGB (untagged is interpreted as sRGB).
+// Reject non-sRGB embedded profiles/gamma rather than silently changing the artwork.
+fn terrain_png(bytes:&[u8])->bool {
+    if bytes.len()<33 || &bytes[..8]!=b"\x89PNG\r\n\x1a\n" || &bytes[12..16]!=b"IHDR" ||
+        bytes[24]!=8 || bytes[25]!=6 {return false;}
+    let mut at=8;
+    while at+12<=bytes.len() {
+        let n=u32::from_be_bytes(bytes[at..at+4].try_into().unwrap()) as usize;
+        let Some(end)=at.checked_add(12).and_then(|v|v.checked_add(n)) else {return false;};
+        if end>bytes.len() {return false;}
+        let tag=&bytes[at+4..at+8];
+        if tag==b"iCCP" || (tag==b"gAMA" && (n!=4 || bytes[at+8..at+12]!=45455u32.to_be_bytes())) {return false;}
+        if tag==b"IEND" {return true;}
+        at=end;
+    }
+    false
+}
+fn load_world(resolver:&Resolver,root:&Path,stem:&str,w:u32,h:u32,terrain:bool)->Option<WorldAsset> {
     for ordinal in 0..=resolver.packs.len() {
         let provider=resolver.packs.get(ordinal).map(|p|format!("mods/{p}")).unwrap_or_else(||"assets".into());
         for scale in [4,2,1] {
@@ -274,6 +293,7 @@ fn load_world(resolver:&Resolver,root:&Path,stem:&str,w:u32,h:u32)->Option<World
             let Ok(file)=File::open(path) else {continue};
             let mut bytes=Vec::new();
             if file.take((MAX_WORLD_FILE+1) as u64).read_to_end(&mut bytes).is_err() || bytes.len()>MAX_WORLD_FILE {continue;}
+            if terrain && !terrain_png(&bytes) {continue;}
             let Some(image)=png_image::decode_rgba_bounded(&bytes,2048) else {continue;};
             if image.width!=(w*scale) as usize || image.height!=(h*scale) as usize ||
                 !image.pixels.chunks_exact(4).any(|p|p[3]!=0) {continue;}
@@ -338,6 +358,13 @@ pub unsafe extern "C" fn t5c_terrain_asset_observed(name:*const u8,len:usize,w:u
 pub struct WorldRgbaView {pixels:*const u8,len:usize,width:u32,height:u32,scale:u32,id:u32,lease:*const std::ffi::c_void}
 #[no_mangle]
 pub unsafe extern "C" fn t5c_world_sprite_acquire(name:*const u8,len:usize,w:u32,h:u32,out:*mut WorldRgbaView)->i32 {
+    unsafe {world_sprite_acquire(name,len,w,h,out,false)}
+}
+#[no_mangle]
+pub unsafe extern "C" fn t5c_terrain_sprite_acquire(name:*const u8,len:usize,w:u32,h:u32,out:*mut WorldRgbaView)->i32 {
+    unsafe {world_sprite_acquire(name,len,w,h,out,true)}
+}
+unsafe fn world_sprite_acquire(name:*const u8,len:usize,w:u32,h:u32,out:*mut WorldRgbaView,terrain:bool)->i32 {
     if out.is_null() || out as usize%std::mem::align_of::<WorldRgbaView>()!=0 {return 0;}
     unsafe {out.write(WorldRgbaView {pixels:ptr::null(),len:0,width:0,height:0,scale:0,id:0,lease:ptr::null()});}
     if name.is_null() || len==0 || len>96 {return 0;}
@@ -356,10 +383,10 @@ pub unsafe extern "C" fn t5c_world_sprite_acquire(name:*const u8,len:usize,w:u32
     }
     if !enabled {return 0;}
     let Ok(mut cache)=WORLD.get_or_init(Default::default).lock() else {return 0};
-    let Some(asset)=cache.acquire(key,MAX_WORLD_BYTES,MAX_WORLD_ENTRIES,|| {
+    let Some(asset)=cache.acquire((key.0,key.1,key.2,terrain),MAX_WORLD_BYTES,MAX_WORLD_ENTRIES,|| {
         let stem=world_stem(name,w,h)?;
         let resolver=RESOLVER.get_or_init(||Resolver::load(Path::new("mods/enabled.txt")));
-        load_world(resolver,Path::new("."),&stem,w,h)
+        load_world(resolver,Path::new("."),&stem,w,h,terrain)
     }) else {return 0;};
     let view=WorldRgbaView {pixels:asset.image.pixels.as_ptr(),len:asset.image.pixels.len(),
         width:asset.image.width as u32,height:asset.image.height as u32,scale:asset.scale,id:asset.id,
@@ -406,7 +433,7 @@ mod tests {
     #[test]
     fn world_cache_evicts_lru_and_pins_native_views() {
         let mut c=WorldCache::default();
-        let key=|n:u8| (vec![n],1,1);
+        let key=|n:u8| (vec![n],1,1,false);
         let load=||Some(WorldAsset {image:RgbaImage {width:1,height:1,pixels:vec![255;4]},scale:1,id:0,provider:0});
         let a=c.acquire(key(1),8,3,load).unwrap();
         let b=c.acquire(key(2),8,3,load).unwrap();let b_id=b.id;
@@ -430,7 +457,7 @@ mod tests {
     #[test]
     fn v10_stats_count_only_actual_provider_and_preserve_eviction() {
         let mut c=WorldCache::default();
-        let key=|n:u8| (vec![n],1,1);
+        let key=|n:u8| (vec![n],1,1,false);
         let load=|provider|Some(WorldAsset {image:RgbaImage {width:1,height:1,pixels:vec![255;4]},scale:1,id:0,provider});
         let a=c.acquire(key(1),8,4,||load(10)).unwrap();
         let b=c.acquire(key(2),8,4,||load(0)).unwrap();
@@ -483,21 +510,30 @@ mod tests {
         std::fs::write(root.join(format!("mods/high/world/{stem}-2x.png")),b"bad").unwrap();
         std::fs::write(root.join(format!("mods/low/world/{stem}-2x.png")),png(4,6)).unwrap();
         let r=Resolver::parse(b"high\nlow");
-        assert_eq!(load_world(&r,&root,&stem,2,3).unwrap().scale,2);
+        assert_eq!(load_world(&r,&root,&stem,2,3,false).unwrap().scale,2);
+        assert_eq!(load_world(&r,&root,&stem,2,3,true).unwrap().scale,2);
         std::fs::write(root.join(format!("mods/high/world/{stem}-1x.png")),png(2,3)).unwrap();
-        assert_eq!(load_world(&r,&root,&stem,2,3).unwrap().scale,1);
+        assert_eq!(load_world(&r,&root,&stem,2,3,false).unwrap().scale,1);
+        assert_eq!(load_world(&r,&root,&stem,2,3,true).unwrap().scale,1);
+        let new_stem=world_stem(b"Not on any list",3,5).unwrap();
+        assert!(load_world(&r,&root,&new_stem,3,5,true).is_none());
+        let new_path=root.join(format!("mods/high/world/{new_stem}-4x.png"));
+        std::fs::write(&new_path,png(12,20)).unwrap();
+        assert_eq!(load_world(&r,&root,&new_stem,3,5,true).unwrap().scale,4);
+        std::fs::remove_file(new_path).unwrap();
+        assert!(load_world(&r,&root,&new_stem,3,5,true).is_none());
         std::fs::write(root.join(format!("mods/t5c-personnages-v10/world/{stem}-4x.png")),png(8,12)).unwrap();
         let r=Resolver::parse(b"high\nt5c-personnages-v10");
-        assert_eq!(load_world(&r,&root,&stem,2,3).unwrap().provider,0);
+        assert_eq!(load_world(&r,&root,&stem,2,3,false).unwrap().provider,0);
         std::fs::remove_file(root.join(format!("mods/high/world/{stem}-1x.png"))).unwrap();
-        let a=load_world(&r,&root,&stem,2,3).unwrap();
+        let a=load_world(&r,&root,&stem,2,3,false).unwrap();
         assert_eq!(a.scale,4);assert_eq!(a.provider,10);
         std::fs::write(root.join(format!("mods/t5c-personnages-v11/world/{stem}-4x.png")),png(8,12)).unwrap();
         let r=Resolver::parse(b"t5c-personnages-v11\nt5c-personnages-v10");
-        let v11=load_world(&r,&root,&stem,2,3).unwrap();
+        let v11=load_world(&r,&root,&stem,2,3,false).unwrap();
         assert_eq!(v11.provider,11);
         let mut c=WorldCache::default();
-        let lease=c.acquire((b"x".to_vec(),2,3),1024,4,||Some(v11)).unwrap();
+        let lease=c.acquire((b"x".to_vec(),2,3,false),1024,4,||Some(v11)).unwrap();
         assert_eq!(unsafe {t5c_world_sprite_character_provider(std::sync::Arc::as_ptr(&lease).cast())},11);
         assert_eq!(c.character_snapshot(11).unwrap().loads,1);
         assert_eq!(c.character_snapshot(10).unwrap().loads,0);

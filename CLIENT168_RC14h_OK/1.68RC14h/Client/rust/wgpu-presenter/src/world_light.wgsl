@@ -18,7 +18,7 @@ fn vs_main(@builtin(vertex_index) vertex: u32) -> VertexOut {
 struct LightParams {
     mode: u32, mask: u32, step: u32, sprite_count: u32,
     // Small parallel table of 36 actor tags, padded as vec4 uniforms.
-    actor_tags: array<vec4<u32>,9>,
+    actor_tags: array<vec4<u32>,64>,
     common_active: vec4<u32>,
 }
 @group(0) @binding(0) var source: texture_2d<u32>;
@@ -44,8 +44,8 @@ fn prelight_pixel(pos: vec2<i32>) -> u32 {
     }
     if light_params.sprite_count == 0u { return base; }
     let encoded = textureLoad(sprite_owners, pos, 0).r;
-    let owner = encoded & 63u;
-    if encoded==255u || owner == 0u || owner > light_params.sprite_count { return base; }
+    let owner = encoded & 16383u;
+    if encoded==65535u || owner == 0u || owner > light_params.sprite_count { return base; }
     let draw_index=owner-1u;
     let actor_tag=light_params.actor_tags[draw_index/4u][draw_index%4u];
     let d = sprite_draws[draw_index];
@@ -70,7 +70,7 @@ fn prelight_pixel(pos: vec2<i32>) -> u32 {
         // fallback. HD and alpha compositing occur in the final shader.
         return (sprite_pixels[index]&65535u)|(actor_tag<<24u);
     }
-    if d.format != 0u { return base; }
+    if d.format != 0u && d.format != 3u { return base; }
     let index = d.offset_words + sprite_index;
     if index >= arrayLength(&sprite_pixels) { return base; }
     let rgba = sprite_pixels[index];

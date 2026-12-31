@@ -33,7 +33,7 @@ struct GeoDraw {
 }
 struct GeoLight {
     mode:u32, mask:u32, step:u32, sprite_count:u32,
-    actor_tags:array<vec4<u32>,9>,
+    actor_tags:array<vec4<u32>,64>,
     common_active:vec4<u32>,
 }
 @group(0) @binding(6) var geo_owners:texture_2d<u32>;
@@ -46,11 +46,11 @@ struct GeoLight {
 @group(0) @binding(13) var geo_common_shadow:texture_2d<u32>;
 fn geo_owner(pos:vec2<i32>)->u32 {
     let v=textureLoad(geo_owners,pos,0).r;
-    return select(v&63u,255u,v==255u);
+    return select(v&16383u,65535u,v==65535u);
 }
 fn clean_layer(pos:vec2<i32>)->bool {
     let v=textureLoad(geo_owners,pos,0).r;
-    return v>=64u && v<=96u;
+    return v!=65535u && (v&49152u)==16384u && (v&16383u)<=geo_light.sprite_count;
 }
 fn clean_tag(pos:vec2<i32>)->u32 {
     let owner=geo_owner(pos);

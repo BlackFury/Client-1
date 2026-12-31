@@ -35,6 +35,8 @@ struct T5CWorldRgbaView {
 };
 extern "C" int T5C_ASSET_CALL t5c_world_sprite_acquire(const unsigned char* name,std::size_t len,
     unsigned width,unsigned height,T5CWorldRgbaView* view);
+extern "C" int T5C_ASSET_CALL t5c_terrain_sprite_acquire(const unsigned char* name,std::size_t len,
+    unsigned width,unsigned height,T5CWorldRgbaView* view);
 extern "C" void T5C_ASSET_CALL t5c_world_sprite_release(const void* lease);
 // Exact resolved provider identity; existing lease ABI is unchanged.
 extern "C" int T5C_ASSET_CALL t5c_world_sprite_is_v10(const void* lease);
@@ -50,8 +52,9 @@ extern "C" int T5C_ASSET_CALL t5c_terrain_asset_observed(const unsigned char* na
     unsigned mirror,unsigned wrap);
 struct T5CWorldRgbaLease {
     T5CWorldRgbaView view={};
-    T5CWorldRgbaLease(const unsigned char* name,std::size_t len,unsigned w,unsigned h) {
-        t5c_world_sprite_acquire(name,len,w,h,&view);
+    T5CWorldRgbaLease(const unsigned char* name,std::size_t len,unsigned w,unsigned h,bool terrain=false) {
+        if(terrain) t5c_terrain_sprite_acquire(name,len,w,h,&view);
+        else t5c_world_sprite_acquire(name,len,w,h,&view);
     }
     ~T5CWorldRgbaLease() {if(view.lease) t5c_world_sprite_release(view.lease);}
     T5CWorldRgbaLease(const T5CWorldRgbaLease&)=delete;

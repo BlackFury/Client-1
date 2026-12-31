@@ -16,7 +16,7 @@ int main() {
     std::vector<unsigned char> source={31,0,0,0,0,0xf8,255,255, 1,0,2,0,3,0,4,0};
     assert(batch.Prepare(source,4,2));
     assert(batch.owned==2 && batch.conflicts==1 && batch.overlaps==1);
-    assert(batch.owners==(std::vector<unsigned char>{2,1,0,255,0,0,0,0}));
+    assert(batch.owners==(std::vector<std::uint16_t>{2,1,0,65535,0,0,0,0}));
     assert(source==(std::vector<unsigned char>{0,0,0,0,0,0xf8,255,255,1,0,2,0,3,0,4,0}));
     assert(batch.draws[1].offsetWords==4 && batch.normal==1 && batch.mirror==1);
     assert(!batch.BeginAttempt() && !batch.Append(b,sizeof(b),0,0,2,1,true));
@@ -41,7 +41,7 @@ int main() {
         7,0,8,0,9,0,10,0,11,0,12,0};
     assert(batch.Prepare(mixed,6,2));
     assert(batch.owned==4 && batch.nckOwned==2 && batch.rawOwned==2 && batch.conflicts==1 && batch.overlaps==3);
-    assert(batch.owners==(std::vector<unsigned char>{1,2,2,3,255,0,0,0,0,0,0,0}));
+    assert(batch.owners==(std::vector<std::uint16_t>{1,2,2,3,65535,0,0,0,0,0,0,0}));
     assert(mixed==(std::vector<unsigned char>{0,0,0,0,0,0,0,0,0x21,0x43,6,0,7,0,8,0,9,0,10,0,11,0,12,0}));
     // RAW may not exhaust the NCK quota. Keyless black is a real write.
     batch.Reset(2,2);
@@ -70,7 +70,7 @@ int main() {
         7,0,8,0,9,0,10,0,11,0,12,0};
     assert(batch.Prepare(shadowSource,6,2));
     assert(batch.shadowOwned==2 && batch.owned==3 && batch.conflicts==1 && batch.overlaps==3);
-    assert(batch.owners==(std::vector<unsigned char>{2,2,3,255,0,0,0,0,0,0,0,0}));
+    assert(batch.owners==(std::vector<std::uint16_t>{2,2,3,65535,0,0,0,0,0,0,0,0}));
     assert(batch.pixels[16]==0 && batch.pixels[17]==0xf8 && batch.pixels[19]==128);
     assert(batch.pixels[20]==0xe0 && batch.pixels[21]==7 && batch.pixels[23]==129);
     assert(shadowSource[6]==0x21 && shadowSource[7]==0x43);
@@ -119,8 +119,8 @@ int main() {
     layerSource[6]=layerSource[7]=0; // painted shadow, gap at x4 stays backdrop
     assert(batch.Prepare(layerSource,6,2));
     assert(batch.layerActors==2 && batch.layerShadows==2 && batch.owned==5);
-    assert(batch.owners[0]==65 && batch.owners[1]==65 && batch.owners[2]==1);
-    assert(batch.owners[3]==66 && batch.owners[4]==66 && batch.owners[5]==64);
+    assert(batch.owners[0]==16385 && batch.owners[1]==16385 && batch.owners[2]==1);
+    assert(batch.owners[3]==16386 && batch.owners[4]==16386 && batch.owners[5]==16384);
     assert(layerSource[0]==0x21 && layerSource[1]==0x21 && layerSource[4]==0 && layerSource[5]==0);
     batch.Reset(4,2);batch.backdrop.assign(16,0x21);batch.MarkBackdrop();
     const unsigned char same[]={0x21,0x21};
@@ -129,7 +129,7 @@ int main() {
     auto overlapped=batch.backdrop;overlapped[0]=overlapped[1]=0;
     assert(batch.Prepare(overlapped,4,2));
     assert(batch.owners[0]==2 && batch.layerActors==0 && batch.owned==1);
-    assert(batch.owners[1]==64);
+    assert(batch.owners[1]==16384);
     std::puts("Scene layers: exact actor/shadow underlay, bare backdrop, unknown color and overlap fallback PASS");
 
     // Separate common shadow texture does not alter the legacy reference.

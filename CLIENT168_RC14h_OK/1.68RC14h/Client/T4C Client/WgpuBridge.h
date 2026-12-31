@@ -58,7 +58,7 @@ class WgpuBridge {
     typedef int (__cdecl *ResidentWorldFn)(void*,const unsigned char*,size_t,const unsigned char*,size_t,
         const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned);
     typedef int (__cdecl *ResidentSpritesFn)(void*,const unsigned char*,size_t,const unsigned char*,size_t,
-        const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,const unsigned char*,size_t,
+        const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,const std::uint16_t*,size_t,
         const t5c::render::ResidentSpriteDraw*,unsigned,const unsigned char*,size_t,unsigned);
     typedef int (__cdecl *CommonShadowsFn)(void*,const unsigned char*,size_t);
     typedef int (__cdecl *WorldHdFn)(void*,unsigned,const unsigned char*,size_t,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
@@ -185,7 +185,7 @@ class WgpuBridge {
         commonShadows_ = reinterpret_cast<CommonShadowsFn>(GetProcAddress(dll_, "t5c_wgpu_world_common_shadows"));
         worldHd_ = reinterpret_cast<WorldHdFn>(GetProcAddress(dll_, "t5c_wgpu_world_hd_sprite_v2"));
         worldHdActor_ = reinterpret_cast<WorldHdActorFn>(GetProcAddress(dll_, "t5c_wgpu_world_hd_actor_v1"));
-        residentSprites_ = reinterpret_cast<ResidentSpritesFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world_mixed"));
+        residentSprites_ = reinterpret_cast<ResidentSpritesFn>(GetProcAddress(dll_, "t5c_wgpu_resident_world_mixed_v2"));
         destroy_ = reinterpret_cast<DestroyFn>(GetProcAddress(dll_, "t5c_wgpu_destroy"));
         if (!create_ || !upload_ || !present_ || !destroy_) {
             FreeLibrary(dll_);
@@ -251,8 +251,10 @@ class WgpuBridge {
                                 world.cropX,world.cropY,world.cropW,world.cropH);Log(msg);
                         }
                         const auto& shadow=nck.commonShadows;
-                        if(commonShadows_ && shadow.visible && !shadow.packed.empty() &&
-                            commonShadows_(presenter_,shadow.packed.data(),shadow.packed.size())) {
+                        if(shadow.visible && !shadow.packed.empty()) {
+                            if(!commonShadows_ || !commonShadows_(presenter_,shadow.packed.data(),shadow.packed.size())) {
+                                Log("common shadow upload rejected; full CPU frame preserved");return false;
+                            }
                             ++commonShadowFrames_;
                             if(commonShadowFrames_==1 || commonShadowFrames_%150==0) {
                                 char msg[256]={};sprintf_s(msg,sizeof(msg),"common-shadows: frames=%llu visible=%u soft_samples=%u nck_pixels=%u overlaps=%u rejected=%u; max opacity, single GPU composition",
@@ -285,9 +287,12 @@ class WgpuBridge {
                             // when actors share the same texture, palette or pose.
                             std::array<t5c::render::SpriteActorKey,Batch::MaxDraws> groups={};
                             unsigned groupCount=0;
-                            for(unsigned i=0;i<nck.draws.size();++i) {
+                            unsigned terrainCount=0,terrainFound=0,terrainStaged=0;
+                            while(terrainCount<nck.draws.size() && nck.draws[terrainCount].format==Batch::Terrain) ++terrainCount;
+                            for(unsigned order=0;order<nck.draws.size();++order) {
+                                const unsigned i=(order+terrainCount)%nck.draws.size();
                                 const auto& a=nck.drawAssets[i]; if(a.name.empty()) continue;
-                                const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height);
+                                const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height,i<terrainCount);
                                 const auto& v=asset.view;
                                 const bool found=static_cast<bool>(asset);
                                 const unsigned provider=found?t5c_world_sprite_character_provider(v.lease):0;
@@ -305,6 +310,7 @@ class WgpuBridge {
                                 if(grouped) actorContoursStaged=true;
                                 const bool uploaded=grouped || (found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror,v.id)!=0);
                                 if(uploaded) ++accepted;
+                                if(i<terrainCount) {terrainFound+=found?1:0;terrainStaged+=uploaded?1:0;}
                                 if(diagnostics && provider>=10 && provider<=11) {
                                     auto& stats=pack[provider-10];
                                     ++stats.found;if(uploaded) ++stats.staged;if(grouped) ++stats.grouped;
@@ -374,6 +380,14 @@ class WgpuBridge {
                                     }
                                 }
                             }
+                            static thread_local unsigned long long nextTerrain=0;
+                            static thread_local unsigned lastTerrain=0;
+                            if((terrainCount || lastTerrain) && now>=nextTerrain) {
+                                char msg[256]={};sprintf_s(msg,sizeof(msg),"terrain-hd: frame_records=%u found=%u gpu_staged=%u fallback=%u presented=unverified",
+                                    terrainCount,terrainFound,terrainStaged,terrainCount-terrainStaged);
+                                Log(msg);nextTerrain=now+5000;
+                            }
+                            lastTerrain=terrainCount;
                             if(diagnostics) {
                                 ++frames;
                                 bool report=now>=next;
