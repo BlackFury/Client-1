@@ -165,6 +165,54 @@ int main() {
     assert(shadow.visible==0&&shadow.packed.empty());
     std::puts("Common shadow layer: maximum opacity, original base, opaque black, conflict and reset PASS");
 
+    // Actual producer/worker handoff: the dense 1920x1024 scratch
+    // stays at the producer address, and immutable snapshots can finish
+    // after the next frame has begun without stale coverage or a race.
+    {
+        using t5c::render::CommonShadowLayer;
+        constexpr unsigned w=1920,h=1024;
+        CommonShadowLayer producer,packet;
+        assert(producer.Begin(w,h));
+        const auto start=producer.ViewRect(31,31,34,34);
+        auto* const allocation=start.cells;
+        const unsigned a=32*w+32,b=33*w+33;
+        start.cells[a].base=0xabcd;start.cells[a].expected=0x1234;start.cells[a].opacity=128;
+        producer.Record(33,33,0xffff,0x7bef,160,false);
+        producer.Seal();
+        std::swap(producer,packet);packet.ReturnScratchTo(producer);
+        assert(producer.Begin(w,h));
+        const auto next=producer.ViewRect(1000,700,1001,701);
+        assert(next.cells==allocation && !next.cells[a].opacity && !next.cells[b].opacity);
+        producer.Record(1000,700,0xffff,0x7bef,128,true);
+        std::vector<unsigned char> original(static_cast<size_t>(w)*h*2,0);
+        original[a*2]=0x34;original[a*2+1]=0x12;original[b*2]=0xef;original[b*2+1]=0x7b;
+        packet.Finish(original,w,h);
+        assert(packet.visible==2 && packet.packed[a*4+2]==128 && packet.packed[b*4+2]==160);
+        const unsigned c=700*w+1000;
+        assert(packet.packed[c*4+2]==0);
+        producer.Seal();std::swap(producer,packet);packet.ReturnScratchTo(producer);
+        assert(producer.Begin(w,h));
+        assert(producer.ViewRect(1000,700,1001,701).cells==allocation);
+        assert(!producer.Intersects(1000,700,1,1));
+        original[c*2]=0xef;original[c*2+1]=0x7b;
+        packet.Finish(original,w,h);
+        assert(packet.visible==1 && packet.packed[c*4+2]==128 && packet.packed[a*4+2]==0);
+        // Same pixel count with different geometry must not reuse old tiles.
+        assert(producer.Begin(1024,1920));
+        assert(!producer.Intersects(32,32,1,1));
+        producer.Record(1023,1919,0xffff,0x7bef,128,false);
+        producer.Seal();
+        original.assign(static_cast<size_t>(w)*h*2,0);
+        original[original.size()-2]=0xef;original[original.size()-1]=0x7b;
+        producer.Finish(original,1024,1920);
+        assert(producer.visible==1 && producer.packed[producer.packed.size()-2]==128);
+    }
+    // A preserved backdrop buffer cannot certify an uncaptured frame.
+    batch.Reset(4,2);
+    batch.backdrop.assign(16,0x21);batch.MarkBackdrop();assert(batch.BackdropReady());
+    batch.Reset(4,2);assert(batch.backdrop.size()==16 && !batch.BackdropReady());
+    std::puts("Sparse shadow snapshot: stable producer scratch, independent in-flight data, resize, empty/dirty tiles and backdrop generation PASS");
+
     // HD object records retain the original legacy result and true backdrop.
     // Only the nearest matching opaque actor is eligible for reveal.
     const unsigned char actor[]={31,0,31,0};

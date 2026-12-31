@@ -772,6 +772,7 @@ public:
             auto& world=t5c::render::ResidentFrame();
             if(world.ready) {
                 std::swap(f.world,world);
+                f.world.sprites.commonShadows.ReturnScratchTo(world.sprites.commonShadows);
                 world.ready=false;
             } else f.world.ready=false;
             f.motion=t5c::render::WorldMotion();f.submittedUs=ClockUs();

@@ -32,12 +32,12 @@ public:
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();commonShadows.Reset();
         for(auto& a:drawAssets) a.name.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
-        backdrop.clear();backdropStart_=0;terrainRecords_=terrainBytes_=0;for(auto& u:underlays_) u.clear();
+        backdropReady_=false;backdropStart_=0;terrainRecords_=terrainBytes_=0;for(auto& u:underlays_) u.clear();
         layerActors=layerShadows=actorChainPixels=0;
         hdEffects=hdOccluded=0;sealed_=false;nckFused=nckFallback=shadowDraws=shadowOwned=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
     }
-    bool BackdropReady() const {return width_ && height_ && backdrop.size()==static_cast<std::size_t>(width_)*height_*2;}
-    void MarkBackdrop() {backdropStart_=draws.size();}
+    bool BackdropReady() const {return backdropReady_ && width_ && height_ && backdrop.size()==static_cast<std::size_t>(width_)*height_*2;}
+    void MarkBackdrop() {backdropReady_=true;backdropStart_=draws.size();}
     bool BeginAttempt() {
         if (!CanCapture() || normal+mirror>=MaxPerKind || attempts>=MaxAttempts || nckBytes>=MaxNckBytes) return false;
         ++attempts;return true;
@@ -307,6 +307,7 @@ public:
     std::vector<ResidentSpriteDraw> draws;
     std::array<SpriteActorKey,MaxDraws> drawActors={};
     std::vector<unsigned char> pixels,backdrop;
+    bool backdropReady_=false;
     std::vector<std::uint16_t> owners;
     unsigned attempts=0,normal=0,mirror=0,rawAttempts=0,raw=0,rawKeyed=0,rawBytes=0,nckBytes=0,
         owned=0,nckOwned=0,rawOwned=0,conflicts=0,overlaps=0;

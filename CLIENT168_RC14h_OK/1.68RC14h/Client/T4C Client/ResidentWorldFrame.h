@@ -123,7 +123,7 @@ public:
             if (ResidentSpritesEnabled()) {
                 // Capture ends here. Ownership and the packed common shadow
                 // mask are prepared from this immutable frame by the presenter.
-                f.sprites.Seal();f.preparePending=true;
+                f.sprites.commonShadows.Seal();f.sprites.Seal();f.preparePending=true;
             }
             active_=true;
         } catch (...) { active_=false; }

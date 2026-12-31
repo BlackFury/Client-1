@@ -133,7 +133,9 @@ public:
             !t5c::render::EnvEquals("T5C_WORLD_GPU_SHADOWS","0");
         if(inShadowPass_ && common && resident_ && initializedWidth_>=probeWidth_ && initializedHeight_>=probeHeight_) {
             auto& layer=t5c::render::ResidentFrame().sprites.commonShadows;
+            const auto start=PhaseClock::now();
             layer.Begin(probeWidth_,probeHeight_);
+            shadowInitUs_=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(PhaseClock::now()-start).count());
         }
         // The entire pre-object surface was initialized by the terrain blit.
         // Capture after water/animation/selection, before shadow/object draws.
@@ -141,8 +143,10 @@ public:
         if (phase==Shadow && layers && resident_ && motion_ && initializedWidth_>=probeWidth_ && initializedHeight_>=probeHeight_) {
             auto& batch=t5c::render::ResidentFrame().sprites;
             const RECT rect={0,0,static_cast<LONG>(probeWidth_),static_cast<LONG>(probeHeight_)};
+            const auto start=PhaseClock::now();
             if(CopyRegion(preLight_,rect,batch.backdrop,BatchCapture::MaxSide)) batch.MarkBackdrop();
             else batch.backdrop.clear();
+            shadowBackdropUs_=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(PhaseClock::now()-start).count());
         }
     }
     // Track only the native assembly surface, never a second drawing of a tile.
@@ -628,8 +632,15 @@ public:
         };
         auto* current=Active();
         auto layer=t5c::render::ShadowLayerView{};
-        if(current && target==current->preLight_ && t5c::render::ResidentFrame().sprites.commonShadows.Active())
-            layer=t5c::render::ResidentFrame().sprites.commonShadows.View();
+        if(current && target==current->preLight_ && t5c::render::ResidentFrame().sprites.commonShadows.Active()) {
+            const long long span=static_cast<long long>(params.clipEnd)-params.clipStart,anchor=params.anchorX;
+            const long long left=mirror?anchor-span-1:anchor,right=mirror?anchor:anchor+span;
+            const long long top=(std::max)(static_cast<long long>(params.anchorY),static_cast<long long>(params.clipTop));
+            const long long bottom=(std::min)(static_cast<long long>(params.anchorY)+params.spriteHeight,static_cast<long long>(params.clipBottom));
+            // Same bounds as Rust's run traversal, plus the historical
+            // extra mirrored outline pixel (may only invalidate a cell).
+            layer=t5c::render::ResidentFrame().sprites.commonShadows.ViewRect(left,top,right,bottom);
+        }
         const bool dynamic=CurrentActor().id!=0;
         if (current && current->resident_ && t5c::render::ResidentNckEnabled() && target && target==current->preLight_ &&
             data && dataLen && dataLen<=1024*1024 && palette &&
@@ -783,7 +794,7 @@ private:
         struct Rolling {
             unsigned width=0,height=0,samples=0;
             std::array<unsigned long long,PhaseCount> totals={};
-            unsigned long long maxTotal=0;
+            unsigned long long maxTotal=0,shadowInit=0,shadowBackdrop=0;
         };
         static thread_local Rolling r;
         if(r.width!=phaseWidth_ || r.height!=phaseHeight_) {
@@ -792,13 +803,16 @@ private:
         unsigned long long total=0;
         for(unsigned i=0;i<PhaseCount;++i) {r.totals[i]+=phaseUs_[i];total+=phaseUs_[i];}
         if(total>r.maxTotal) r.maxTotal=total;
+        r.shadowInit+=shadowInitUs_;r.shadowBackdrop+=shadowBackdropUs_;
         if(++r.samples<120) return;
         char msg[512]={};
-        sprintf_s(msg,sizeof(msg),"logical=%ux%u samples=%u mean_us terrain=%llu water_sort=%llu animated=%llu selection=%llu shadow=%llu objects=%llu overlap=%llu weather=%llu lighting=%llu postlight=%llu max_total=%llu",
+        sprintf_s(msg,sizeof(msg),"logical=%ux%u samples=%u mean_us terrain=%llu water_sort=%llu animated=%llu selection=%llu shadow=%llu objects=%llu overlap=%llu weather=%llu lighting=%llu postlight=%llu max_total=%llu shadow_init=%llu shadow_backdrop=%llu shadow_draw=%llu",
             r.width,r.height,r.samples,r.totals[Terrain]/r.samples,r.totals[Water]/r.samples,
             r.totals[Animated]/r.samples,r.totals[Selection]/r.samples,r.totals[Shadow]/r.samples,
             r.totals[Objects]/r.samples,r.totals[Overlap]/r.samples,r.totals[Weather]/r.samples,
-            r.totals[Lighting]/r.samples,r.totals[PostLight]/r.samples,r.maxTotal);
+            r.totals[Lighting]/r.samples,r.totals[PostLight]/r.samples,r.maxTotal,
+            r.shadowInit/r.samples,r.shadowBackdrop/r.samples,
+            (r.totals[Shadow]>(r.shadowInit+r.shadowBackdrop)?r.totals[Shadow]-r.shadowInit-r.shadowBackdrop:0)/r.samples);
         t5c::render::TraceRenderLaunch("world-phases",msg);
         r=Rolling{};
     }
@@ -948,7 +962,9 @@ private:
             static_cast<unsigned>(d.lPitch)>=d.dwWidth*2;
         if (ok) {
             const auto* base=static_cast<const unsigned char*>(d.lpSurface);
-            for (unsigned y=0;y<height;++y) {
+            if(r.left==0 && static_cast<size_t>(d.lPitch)==static_cast<size_t>(width)*2)
+                memcpy(output.data(),base+static_cast<size_t>(r.top)*d.lPitch,static_cast<size_t>(width)*height*2);
+            else for (unsigned y=0;y<height;++y) {
                 memcpy(output.data()+static_cast<size_t>(y)*width*2,
                        base+(static_cast<size_t>(r.top)+y)*static_cast<size_t>(d.lPitch)+static_cast<size_t>(r.left)*2,
                        static_cast<size_t>(width)*2);
@@ -1008,6 +1024,7 @@ private:
     Phase referencePhase_=Terrain;
     bool phaseTiming_=false;
     unsigned phaseWidth_=0,phaseHeight_=0;
+    unsigned long long shadowInitUs_=0,shadowBackdropUs_=0;
     PhaseClock::time_point phaseStart_{};
     std::array<unsigned long long,PhaseCount> phaseUs_={};
     unsigned referenceWorld_=0; int referenceX_=0,referenceY_=0;

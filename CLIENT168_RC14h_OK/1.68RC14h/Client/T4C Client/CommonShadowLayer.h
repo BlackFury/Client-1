@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <vector>
 #include <cstring>
+#include <algorithm>
+#include <utility>
 namespace t5c { namespace render {
 // Same eight-byte record in Rust. CPU-only reference to the exact original
 // prelight pixel and the last legacy shadow write; union, not multiplication.
@@ -15,29 +17,74 @@ static_assert(sizeof(ShadowCell)==8,"common shadow cell ABI");
 struct ShadowLayerView {ShadowCell* cells=nullptr;std::size_t count=0;unsigned width=0,height=0;};
 class CommonShadowLayer {
 public:
-    void Reset() {packed.clear();visible=overlaps=conflicts=softPixels=nckPixels=0;width_=height_=0;}
+    void Reset() {packed.clear();sparse_.clear();visible=overlaps=conflicts=softPixels=nckPixels=0;width_=height_=0;sealed_=false;}
     bool Begin(unsigned w,unsigned h) {
         Reset();
         if(!w||!h||w>2048||h>2048) return false;
         try {
-            const auto count=static_cast<std::size_t>(w)*h;
-            // Keep allocation across frames, clear its contiguous byte
-            // representation in one operation (all fields have zero sentinels).
-            if(cells_.size()!=count) cells_.resize(count);
-            std::memset(static_cast<void*>(cells_.data()),0,count*sizeof(ShadowCell));
+            // The producer retains this dense scratch even when the GPU
+            // worker still owns an immutable snapshot. Only touched tiles
+            // from the previous frame are reset, not the entire viewport.
+            if(scratch_.width!=w || scratch_.height!=h) {
+                Scratch next;
+                next.width=w;next.height=h;next.cols=(w+Tile-1)/Tile;
+                next.cells.resize(static_cast<size_t>(w)*h);
+                const size_t n=static_cast<size_t>(next.cols)*((h+Tile-1)/Tile);
+                next.marked.assign(n,0);next.dirty.reserve(n);
+                scratch_=std::move(next);
+            } else {
+                for(unsigned tile:scratch_.dirty) {
+                    const unsigned x=(tile%scratch_.cols)*Tile,y=(tile/scratch_.cols)*Tile;
+                    const unsigned right=(std::min)(x+Tile,w),bottom=(std::min)(y+Tile,h);
+                    for(unsigned row=y;row<bottom;++row)
+                        std::memset(static_cast<void*>(scratch_.cells.data()+static_cast<size_t>(row)*w+x),0,(right-x)*sizeof(ShadowCell));
+                    scratch_.marked[tile]=0;
+                }
+                scratch_.dirty.clear();
+            }
         } catch(...) {return false;}
         width_=w;height_=h;return true;
     }
     bool Active() const {return width_!=0 && height_!=0;}
-    ShadowLayerView View() {return Active()?ShadowLayerView{cells_.data(),cells_.size(),width_,height_}:ShadowLayerView{};}
+    // Existing direct writers may use the whole view. Runtime NCK provides
+    // a conservative rectangle including the one-pixel mirrored outline.
+    ShadowLayerView View() {return ViewRect(0,0,width_,height_);}
+    ShadowLayerView ViewRect(long long l,long long t,long long r,long long b) {
+        if(!Active() || sealed_) return {};
+        MarkRect(l,t,r,b);
+        return {scratch_.cells.data(),scratch_.cells.size(),width_,height_};
+    }
+    // Seal before publishing: compact only nonzero cells from touched tiles.
+    // The worker never reads or owns the producer's dense scratch.
+    void Seal() {
+        if(!Active() || sealed_) return;
+        try {
+            for(unsigned tile:scratch_.dirty) {
+                const unsigned x=(tile%scratch_.cols)*Tile,y=(tile/scratch_.cols)*Tile;
+                const unsigned right=(std::min)(x+Tile,width_),bottom=(std::min)(y+Tile,height_);
+                for(unsigned row=y;row<bottom;++row) for(unsigned col=x;col<right;++col) {
+                    const unsigned i=row*width_+col;
+                    const auto& c=scratch_.cells[i];
+                    if(c.opacity) sparse_.push_back({i,c});
+                }
+            }
+            sealed_=true;
+        } catch(...) {Reset();} // exact CPU shadow remains in the source
+    }
+    void ReturnScratchTo(CommonShadowLayer& producer) {
+        // Called only after snapshot transfer and before publication; sealed
+        // records, geometry and statistics stay with the immutable snapshot.
+        if(sealed_ || !Active()) std::swap(scratch_,producer.scratch_);
+    }
     static unsigned Read(const unsigned char* p) {return p[0]|(static_cast<unsigned>(p[1])<<8);}
     // All bounds and source lengths checked before indexing.
     bool Rect(unsigned x,unsigned y,unsigned w,unsigned h) const {
-        return Active() && w && h && x<=width_ && y<=height_ && w<=width_-x && h<=height_-y;
+        return Active() && !sealed_ && w && h && x<=width_ && y<=height_ && w<=width_-x && h<=height_-y;
     }
     void Record(unsigned x,unsigned y,unsigned before,unsigned after,unsigned alpha,bool dynamic) {
         if(alpha==0 || alpha>255 || !Rect(x,y,1,1)) return;
-        auto& c=cells_[static_cast<std::size_t>(y)*width_+x];
+        MarkRect(x,y,static_cast<long long>(x)+1,static_cast<long long>(y)+1);
+        auto& c=scratch_.cells[static_cast<std::size_t>(y)*width_+x];
         if(!c.opacity || c.expected!=before) {c.base=static_cast<std::uint16_t>(before);c.opacity=c.staticOpacity=0;c.pad[0]=0;}
         else ++overlaps;
         if(!dynamic && alpha>c.staticOpacity) c.staticOpacity=static_cast<std::uint8_t>(alpha);
@@ -51,7 +98,7 @@ public:
         if(!Rect(x,y,w,h)) return;
         const bool known=pixels && len==static_cast<std::size_t>(w)*h*2;
         for(unsigned j=0;j<h;++j) for(unsigned i=0;i<w;++i) {
-            auto& c=cells_[static_cast<std::size_t>(y+j)*width_+x+i];
+            auto& c=scratch_.cells[static_cast<std::size_t>(y+j)*width_+x+i];
             if(!c.opacity) continue;
             if(known&&keyed) {const auto v=Read(pixels+2*(static_cast<std::size_t>(j)*w+i));if(v>=low&&v<=high) continue;}
             c.opacity=c.staticOpacity=0;c.pad[0]=0;
@@ -60,7 +107,7 @@ public:
     bool Intersects(unsigned x,unsigned y,unsigned w,unsigned h) const {
         if(!Rect(x,y,w,h)) return false;
         for(unsigned j=0;j<h;++j) for(unsigned i=0;i<w;++i)
-            if(cells_[static_cast<std::size_t>(y+j)*width_+x+i].opacity) return true;
+            if(scratch_.cells[static_cast<std::size_t>(y+j)*width_+x+i].opacity) return true;
         return false;
     }
     // Black sprites use their original nominal alpha; for gray shadow
@@ -78,35 +125,44 @@ public:
     }
     void Finish(const std::vector<unsigned char>& original,unsigned w,unsigned h) {
         packed.clear();visible=conflicts=nckPixels=0;
-        if(!Active()||w!=width_||h!=height_||original.size()!=cells_.size()*2) return;
-        // Separate GPU texture: unshadowed RGB565 + total/static opacity.
-        // Leave the original CPU reference completely untouched.
-        try {packed.resize(cells_.size()*4,0);} catch(...) {return;}
-        const auto emit=[&](std::size_t i) {
-            const auto& c=cells_[i];if(!c.opacity) return;
-            if(Read(original.data()+2*i)!=c.expected) {++conflicts;return;}
+        if(!Active()||w!=width_||h!=height_||original.size()!=static_cast<size_t>(w)*h*2) return;
+        if(!sealed_) Seal();
+        if(sparse_.empty()) return;
+        try {packed.resize(static_cast<size_t>(w)*h*4,0);} catch(...) {return;}
+        for(const auto& item:sparse_) {
+            const size_t i=item.index;
+            const auto& c=item.cell;
+            if(Read(original.data()+2*i)!=c.expected) {++conflicts;continue;}
             auto* p=packed.data()+4*i;p[0]=static_cast<unsigned char>(c.base);
             p[1]=static_cast<unsigned char>(c.base>>8);p[2]=c.opacity;p[3]=c.staticOpacity;++visible;
             if(c.pad[0]&1) ++nckPixels;
             if(c.pad[0]&2) ++overlaps;
-        };
-        // Most cells in a world frame are untouched. Eliminate seven
-        // per-pixel branches for every empty group, preserving exact
-        // coverage for all nonempty groups (including direct Rust writes).
-        std::size_t i=0;
-        for(;i+8<=cells_.size();i+=8) {
-            const auto* c=cells_.data()+i;
-            if(!(c[0].opacity|c[1].opacity|c[2].opacity|c[3].opacity|
-                 c[4].opacity|c[5].opacity|c[6].opacity|c[7].opacity)) continue;
-            for(unsigned k=0;k<8;++k) emit(i+k);
         }
-        for(;i<cells_.size();++i) emit(i);
         if(!visible) packed.clear();
     }
     std::vector<unsigned char> packed;
     unsigned visible=0,overlaps=0,conflicts=0,softPixels=0,nckPixels=0;
 private:
-    std::vector<ShadowCell> cells_;
+    enum : unsigned {Tile=32};
+    struct SparseCell {unsigned index;ShadowCell cell;};
+    struct Scratch {
+        std::vector<ShadowCell> cells;
+        std::vector<unsigned char> marked;
+        std::vector<unsigned> dirty;
+        unsigned width=0,height=0,cols=0;
+    } scratch_;
+    void MarkRect(long long l,long long t,long long r,long long b) {
+        l=(std::max)(0LL,l);t=(std::max)(0LL,t);
+        r=(std::min)(static_cast<long long>(width_),r);b=(std::min)(static_cast<long long>(height_),b);
+        if(l>=r || t>=b) return;
+        for(unsigned y=static_cast<unsigned>(t)/Tile;y<=static_cast<unsigned>(b-1)/Tile;++y)
+            for(unsigned x=static_cast<unsigned>(l)/Tile;x<=static_cast<unsigned>(r-1)/Tile;++x) {
+                const unsigned id=y*scratch_.cols+x;
+                if(!scratch_.marked[id]) {scratch_.marked[id]=1;scratch_.dirty.push_back(id);}
+            }
+    }
+    std::vector<SparseCell> sparse_;
+    bool sealed_=false;
     unsigned width_=0,height_=0;
 };
 }}
