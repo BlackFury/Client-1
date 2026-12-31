@@ -180,14 +180,22 @@ public:
                     // Bound terrain records and reserve the historical dynamic draw budget.
                     if(staged>=t5c::render::ResidentSpriteBatch::MaxTerrainDraws) break;
                     const unsigned w=r.r-r.l,h=r.b-r.t;
-                    std::vector<unsigned char> mask(static_cast<size_t>(w)*h*4);
-                    unsigned count=0;
-                    for(int y=r.t;y<r.b;++y) for(int x=r.l;x<r.r;++x) {
-                        const auto* px=patch.Pixel(x-dx,y-dy);
-                        if(!px[3]) continue;
-                        std::copy(px,px+4,mask.data()+4*((y-r.t)*w+x-r.l));++count;
+                    const bool full=r.l-dx==patch.x && r.t-dy==patch.y && w==patch.width && h==patch.height;
+                    unsigned count=patch.count;
+                    const unsigned char* data=patch.rgba.data();
+                    size_t length=patch.rgba.size();
+                    if(!full) {
+                        // Only clipped fragments need a second contiguous mask.
+                        static thread_local std::vector<unsigned char> mask;
+                        length=static_cast<size_t>(w)*h*4;mask.assign(length,0);count=0;
+                        for(int y=r.t;y<r.b;++y) for(int x=r.l;x<r.r;++x) {
+                            const auto* px=patch.Pixel(x-dx,y-dy);
+                            if(!px[3]) continue;
+                            std::copy(px,px+4,mask.data()+4*((y-r.t)*w+x-r.l));++count;
+                        }
+                        data=mask.data();
                     }
-                    if(count && batch.AppendTerrain(mask.data(),mask.size(),r.l,r.t,w,h)) {
+                    if(count && batch.AppendTerrain(data,length,r.l,r.t,w,h)) {
                         batch.SetLastAsset(patch.name,patch.width,patch.height,r.l-dx-patch.x,r.t-dy-patch.y,patch.mirror);
                         ++staged;pixels+=count;
                     }

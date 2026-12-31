@@ -365,7 +365,7 @@ impl ResidentWorld {
     // The old ABI is unchanged. The new one does not change texture identity.
     pub fn stage_hd_actor(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,id:u32,group:u32)->Result<(),String> {
         if id==0 || group&255==0 || (group&255) as usize>MAX_SPRITES || group&!511!=0 || scale!=4 ||
-            self.current_draws.get(index).map_or(true,|d|(d.format==HD_RAW || d.format==TERRAIN)) {return Err("HD actor group".into());}
+            self.current_draws.get(index).map_or(true,|d|d.format==HD_RAW || d.format==TERRAIN) {return Err("HD actor group".into());}
         self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(true,id as usize,w,h),group)?;
         if !self.actor_hd_active {
             queue.write_buffer(&self.params,(SHADOW_FLAG_AT+4) as u64,&1u32.to_le_bytes());
@@ -638,16 +638,25 @@ mod tests {
         let sprites=SpriteInput {owners:&owners,draws:&draws,pixels:&pixels,owned:MAX_SPRITES as u32};
         let hd=[22,71,134,255].repeat(16);
         let last=[191,44,58,255].repeat(16);
-        // Two successive full frames must keep the all reserved terrain HD records,
+        // Two successive full frames must keep all reserved terrain HD records,
         // and the highest dynamic index must still select its own HD texture.
-        for _ in 0..2 {
+        for pass in 0..2 {
             r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+            if pass==1 {
+                let mut shadow=vec![0;2*MAX_SPRITES*4];shadow[..4].copy_from_slice(&[255,255,128,128]);
+                r.stage_common_shadows(&queue,&shadow).unwrap();
+            }
             for i in 0..MAX_TERRAIN_SPRITES {r.stage_hd_id(&queue,i,&hd,4,4,4,0,0,0,1).unwrap();}
             r.stage_hd_id(&queue,MAX_SPRITES-1,&last,4,4,4,0,0,0,2).unwrap();
             let mut tags=[0;MAX_SPRITES];tags[MAX_SPRITES-1]=42;
             r.set_actor_slots(&queue,&tags);
             let out=render_output(&device,&queue,&r,[width,2],format);
-            for i in 0..MAX_TERRAIN_SPRITES {assert_eq!(&out[i*4..i*4+4],&hd[..4]);}
+            for i in 0..MAX_TERRAIN_SPRITES {
+                if pass==1 && i==0 {
+                    for channel in 0..3 {assert!((i32::from(out[channel])*2-i32::from(hd[channel])).abs()<=1);}
+                    assert_eq!(out[3],255);
+                } else {assert_eq!(&out[i*4..i*4+4],&hd[..4]);}
+            }
             assert_eq!(&out[MAX_TERRAIN_SPRITES*4..MAX_TERRAIN_SPRITES*4+4],&rgb(0xffff));
             assert_eq!(&out[(MAX_SPRITES-1)*4..MAX_SPRITES*4],&last[..4]);
         }

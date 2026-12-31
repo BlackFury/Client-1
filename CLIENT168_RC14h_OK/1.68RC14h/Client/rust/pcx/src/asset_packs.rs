@@ -90,8 +90,7 @@ fn load_cursor(resolver:&Resolver, root:&Path) -> CursorResult {
             result.rejected+=1;
             continue;
         }
-        if terrain && !terrain_png(&bytes) {continue;}
-            let Some(image)=png_image::decode_rgba_bounded(&bytes,MAX_CURSOR_SIDE) else {
+        let Some(image)=png_image::decode_rgba_bounded(&bytes,MAX_CURSOR_SIDE) else {
             result.rejected+=1;continue;
         };
         // A completely invisible cursor is almost certainly a bad override.
