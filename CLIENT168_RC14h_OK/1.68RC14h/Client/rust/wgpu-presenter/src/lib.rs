@@ -472,7 +472,7 @@ mod windows_presenter {
                 }
             } else if let Some(m)=self.motion.as_mut() {m.invalidate();}
             let resident = if resident_ready {
-                self.resident.as_ref().filter(|r|r.encode_light(&mut encoder))
+                self.resident.as_ref().filter(|r|r.encode_light(&self.queue,&mut encoder))
             } else {None};
             if resident.is_none() {
                 motion_active=false;
@@ -570,6 +570,9 @@ mod windows_presenter {
                     let mut totals=self.upload_stats;totals.add(world);
                     log(&format!("gpu-upload: enabled={} frames={} requested_bytes={} uploaded_bytes={} writes={} full={} partial={} skipped={} reused_light_passes={}",
                         super::delta_upload::enabled(),self.resident_presented,totals.requested,totals.uploaded,totals.writes,totals.full,totals.partial,totals.skipped,reused));
+                    let (headers,reused_headers,assets,asset_bytes)=resident.unwrap().hd_upload_totals();
+                    log(&format!("gpu-hd: frames={} header_writes={} header_reused={} asset_uploads={} asset_bytes={}",
+                        self.resident_presented,headers,reused_headers,assets,asset_bytes));
                 }
             }
             if frame.packed && !self.presented_native_frame {

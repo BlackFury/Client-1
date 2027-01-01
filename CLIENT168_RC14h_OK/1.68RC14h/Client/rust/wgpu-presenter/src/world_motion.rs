@@ -524,7 +524,7 @@ mod tests {
         let mut enc=device.create_command_encoder(&Default::default());
         let (lit,reference,epoch)=resident.motion_input().unwrap();
         let (active,tags)=motion.prepare(&device,&queue,&mut enc,prev,lit,reference,&final_frame,epoch,&keys,resident.actor_geometry());
-        assert!(!active);resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&mut enc));
+        assert!(!active);resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&queue,&mut enc));
         queue.submit(Some(enc.finish()));
         stage(&mut resident,true);
         let mut next=s(1,[0,0],vec![a(1,9,4),a(2,11,12)]);next.dims=dims;
@@ -532,7 +532,7 @@ mod tests {
         let (lit,reference,epoch)=resident.motion_input().unwrap();
         let (active,tags)=motion.prepare(&device,&queue,&mut enc,next,lit,reference,&final_frame,epoch,&keys,resident.actor_geometry());
         assert!(active);assert!(motion.active.as_ref().unwrap().geometry);
-        resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&mut enc));
+        resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&queue,&mut enc));
         let target=device.create_texture(&wgpu::TextureDescriptor {label:Some("independent actor test output"),size:extent(dims),
             mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,
             usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]});
@@ -616,7 +616,7 @@ mod tests {
         let mut enc=device.create_command_encoder(&Default::default());
         let (lit,reference,epoch)=resident.motion_input().unwrap();
         let (active,tags)=motion.prepare(&device,&queue,&mut enc,prev,lit,reference,&final_frame,epoch,&keys,resident.actor_geometry());
-        assert!(!active);resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&mut enc));
+        assert!(!active);resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&queue,&mut enc));
         queue.submit(Some(enc.finish()));
         stage(&mut resident,true);
         let mut next=s(1,[0,0],vec![a(1,9,4),a(2,11,12)]);next.dims=dims;
@@ -624,7 +624,7 @@ mod tests {
         let (lit,reference,epoch)=resident.motion_input().unwrap();
         let (active,tags)=motion.prepare(&device,&queue,&mut enc,next,lit,reference,&final_frame,epoch,&keys,resident.actor_geometry());
         assert!(active);assert!(motion.active.as_ref().unwrap().geometry);
-        resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&mut enc));
+        resident.set_actor_slots(&queue,&tags);assert!(resident.encode_light(&queue,&mut enc));
         let target=device.create_texture(&wgpu::TextureDescriptor {label:Some("independent actor test output"),size:extent(dims),
             mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,
             usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[]});

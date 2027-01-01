@@ -144,6 +144,50 @@ fn plain(sr: SurfaceRect, dr: SurfaceRect, p: SurfaceBlit) -> bool {
     p.flags == 0 && sr.width() == dr.width() && sr.height() == dr.height()
 }
 
+// Opaque stretch (including the legacy zoom reference): build the exact
+// nearest-neighbour horizontal map once. On Win32 the old inner loop used
+// a 64-bit division per pixel. Reuse an already stretched row when the
+// next destination row samples the same source row. No change in sampling,
+// clipping, pixel format, pitch, or the CPU reference used by the GPU.
+fn stretch_opaque(src: &[u8], sv: SurfaceView, dest: &mut [u8], dv: SurfaceView,
+                  sr: SurfaceRect, dr: SurfaceRect) -> bool {
+    if sr.left<0 || sr.top<0 || sr.right as usize>sv.width || sr.bottom as usize>sv.height {
+        return false; // original general path handles out-of-source samples
+    }
+    let (l,t,r,b)=dr.visible(dv.width,dv.height);
+    if l>=r || t>=b {return true;}
+    let width=(r-l) as usize;
+    if width>8192 {return false;} // bounded scratch; ordinary fallback
+    let sw=sr.width() as u64;let sh=sr.height() as u64;
+    let dw=dr.width() as u64;let dh=dr.height() as u64;
+    let mut xs=Vec::new();
+    if xs.try_reserve_exact(width).is_err() {return false;}
+    for x in l..r {
+        let rx=(x-i64::from(dr.left)) as u64*sw/dw;
+        xs.push((sr.left as usize+rx as usize)*2);
+    }
+    let mut previous:Option<(usize,usize)>=None;
+    let row_len=width*2;
+    for y in t..b {
+        let sy=sr.top as usize+(((y-i64::from(dr.top)) as u64*sh/dh) as usize);
+        let de=y as usize*dv.pitch+l as usize*2;
+        if let Some((old_sy,old_de))=previous {
+            if old_sy==sy {
+                dest.copy_within(old_de..old_de+row_len,de);
+                previous=Some((sy,de));
+                continue;
+            }
+        }
+        let so=sy*sv.pitch;
+        let row=&src[so..so+sv.width*2];
+        for (out,&off) in dest[de..de+row_len].chunks_exact_mut(2).zip(&xs) {
+            out[0]=row[off];out[1]=row[off+1];
+        }
+        previous=Some((sy,de));
+    }
+    true
+}
+
 fn draw(src: &[u8], sv: SurfaceView, dest: &mut [u8], dv: SurfaceView,
         sr: SurfaceRect, dr: SurfaceRect, p: SurfaceBlit) {
     if sr.width() <= 0 || sr.height() <= 0 || dr.width() <= 0 || dr.height() <= 0 { return; }
@@ -178,6 +222,7 @@ fn draw(src: &[u8], sv: SurfaceView, dest: &mut [u8], dv: SurfaceView,
         }
         return;
     }
+    if p.flags==0 && stretch_opaque(src,sv,dest,dv,sr,dr) {return;}
     let (l,t,r,b)=dr.visible(dv.width,dv.height);
     if l >= r || t >= b { return; }
     let sw=sr.width() as u64;
@@ -319,6 +364,44 @@ mod tests {
         assert_eq!((0..5).map(|x|pixel(&dest,12,x,2)).collect::<Vec<_>>(),[1,1,1,2,2]);
         assert_eq!(&dest[10..12],&[0xaa,0xaa]);
         assert_eq!(&dest[22..24],&[0xaa,0xaa]);
+    }
+    #[test]
+    fn differential_opaque_stretch_zoom_clipping_and_pitch() {
+        let mut src=[0x55u8;7*20];let sv=view(&mut src,9,7,20);
+        for y in 0..7 {for x in 0..9 {put(&mut src,20,x,y,(1+y*9+x) as u16*977);}}
+        for sx in -1..=4 {for sy in -1..=3 {for sw in 1..=5 {for sh in 1..=4 {
+            for &(dx,dy,dw,dh) in &[(-3,-2,11,9),(1,2,7,5),(3,1,2,3),(0,0,13,11),(13,8,2,2)] {
+                let mut dst=[0xaau8;11*30];let dv=view(&mut dst,13,11,30);
+                let mut expected=dst;
+                for y in 0..dh {for x in 0..dw {
+                    let ix=sx+x*sw/dw;let iy=sy+y*sh/dh;
+                    if (0..9).contains(&ix)&&(0..7).contains(&iy)&&
+                        (0..13).contains(&(dx+x))&&(0..11).contains(&(dy+y)) {
+                        put(&mut expected,30,(dx+x) as usize,(dy+y) as usize,
+                            pixel(&src,20,ix as usize,iy as usize));
+                    }
+                }}
+                let sr=rect(sx,sy,sx+sw,sy+sh);let dr=rect(dx,dy,dx+dw,dy+dh);
+                assert_eq!(unsafe{t5c_surface_blit_rgb565(&sv,&dv,&sr,&dr,&p(0))},1);
+                assert_eq!(dst,expected,"source {:?} destination {:?}",sr,dr);
+            }
+        }}}}
+    }
+    #[test]
+    fn fullscreen_zoom_exact_reference() {
+        let (w,h)=(1920usize,1024usize);
+        let pitch=w*2;
+        let mut src=vec![0u8;pitch*h];let mut dst=vec![0u8;pitch*h];
+        for (i,p) in src.chunks_exact_mut(2).enumerate() {p.copy_from_slice(&(i as u16).wrapping_mul(4051).to_le_bytes());}
+        let sv=view(&mut src,w,h,pitch);let dv=view(&mut dst,w,h,pitch);
+        for &(cw,ch) in &[(1536usize,820usize),(576,308),(1824,973)] {
+            let (l,t)=((w-cw)/2,(h-ch)/2);
+            let sr=rect(l as i32,t as i32,(l+cw) as i32,(t+ch) as i32);
+            assert_eq!(unsafe{t5c_surface_blit_rgb565(&sv,&dv,&sr,&rect(0,0,w as i32,h as i32),&p(0))},1);
+            for y in 0..h {for x in 0..w {
+                assert_eq!(pixel(&dst,pitch,x,y),pixel(&src,pitch,l+x*cw/w,t+y*ch/h));
+            }}
+        }
     }
     #[test]
     fn overlapping_copy_both_directions_and_mirrored_self_blit() {

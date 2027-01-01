@@ -169,11 +169,41 @@ impl HdCache {
         }
     }
 }
+// Headers change independently of the cached artwork. Build the complete
+// frame table in CPU memory, then send it in a single queue write before
+// submitting the render commands. The zeroed entries explicitly invalidate
+// disappeared/rejected draws. Equal tables are retained byte-for-byte.
+struct HdHeaders {
+    current:[u8;HD_HEADER],
+    last:Cell<Option<[u8;HD_HEADER]>>,
+    writes:Cell<u64>,
+    reused:Cell<u64>,
+}
+impl Default for HdHeaders {
+    fn default()->Self {Self {current:[0;HD_HEADER],last:Cell::new(None),writes:Cell::new(0),reused:Cell::new(0)}}
+}
+impl HdHeaders {
+    fn begin(&mut self) {self.current.fill(0);}
+    fn set(&mut self,index:usize,fields:[u32;8]) {
+        for (f,v) in self.current[index*32..index*32+32].chunks_exact_mut(4).zip(fields) {
+            f.copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    fn flush(&self,queue:&wgpu::Queue,hd:&wgpu::Buffer) {
+        if self.last.get()==Some(self.current) {
+            self.reused.set(self.reused.get().saturating_add(1));
+        } else {
+            queue.write_buffer(hd,0,&self.current);
+            self.last.set(Some(self.current));
+            self.writes.set(self.writes.get().saturating_add(1));
+        }
+    }
+}
 pub struct ResidentWorld {
     light_pipeline:wgpu::RenderPipeline, light_layout:wgpu::BindGroupLayout,
     compose_pipeline:wgpu::RenderPipeline, compose_layout:wgpu::BindGroupLayout,
     params:wgpu::Buffer, sprite_draws:wgpu::Buffer, sprite_pixels:wgpu::Buffer,
-    hd:wgpu::Buffer,hd_cache:HdCache,actor_hd_active:bool,terrain_staged:[bool;MAX_TERRAIN_SPRITES],
+    hd:wgpu::Buffer,hd_cache:HdCache,hd_headers:HdHeaders,hd_asset_uploads:u64,hd_asset_bytes:u64,actor_hd_active:bool,terrain_staged:[bool;MAX_TERRAIN_SPRITES],
     current_draws:Vec<SpriteDraw>,
     draws_delta:BufferDelta,pixels_delta:BufferDelta,upload_stats:UploadStats,
     light_dirty:Cell<bool>,light_params:Cell<[u8;CROP_AT]>,last_light_params:Cell<Option<[u8;CROP_AT]>>,light_reused:Cell<u64>,
@@ -234,13 +264,13 @@ impl ResidentWorld {
         let hd=device.create_buffer(&wgpu::BufferDescriptor {label:Some("T5C native RGBA8 artwork cache"),
             size:hd_size as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         if let Some(e)=pollster::block_on(device.pop_error_scope()) {return Err(format!("resident world pipeline validation: {e}"));}
-        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_cache:Default::default(),actor_hd_active:false,terrain_staged:[false;MAX_TERRAIN_SPRITES],current_draws:Vec::new(),draws_delta:Default::default(),pixels_delta:Default::default(),upload_stats:Default::default(),light_dirty:Cell::new(true),light_params:Cell::new([0;CROP_AT]),last_light_params:Cell::new(None),light_reused:Cell::new(0),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
+        Ok(Self {light_pipeline,light_layout,compose_pipeline,compose_layout,params,sprite_draws,sprite_pixels,hd,hd_cache:Default::default(),hd_headers:Default::default(),hd_asset_uploads:0,hd_asset_bytes:0,actor_hd_active:false,terrain_staged:[false;MAX_TERRAIN_SPRITES],current_draws:Vec::new(),draws_delta:Default::default(),pixels_delta:Default::default(),upload_stats:Default::default(),light_dirty:Cell::new(true),light_params:Cell::new([0;CROP_AT]),last_light_params:Cell::new(None),light_reused:Cell::new(0),targets:None,compose_bind:None,target_epoch:0,draw_count:0})
     }
     pub fn stage_with_sprites(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,desc:LightDesc,source:&[u8],
         light:&[u8],reference:&[u8],final_texture:&wgpu::Texture,sprites:Option<&SpriteInput<'_>>)->Result<SpriteStats,String> {
         self.compose_bind=None;self.draw_count=0;self.current_draws.clear();
         self.hd_cache.begin();self.actor_hd_active=false;self.terrain_staged.fill(false);
-        queue.write_buffer(&self.hd,0,&[0u8;HD_HEADER]);
+        self.hd_headers.begin();
         let (n,l)=desc.lengths().ok_or("invalid resident world dimensions/mode")?;
         let dims=[desc.width,desc.height]; let ld=desc.light_size();
         if source.len()!=n || reference.len()!=n || light.len()!=l || final_texture.width()!=dims[0] ||
@@ -381,11 +411,13 @@ impl ResidentWorld {
             pixels.len()!=w as usize*h as usize*4 {return Err("HD dimensions".into());}
         let (offset,upload)=self.hd_cache.stage(key,pixels.len(),self.hd.size() as usize)
             .ok_or("HD GPU live frame exceeds available cache")?;
-        if upload {queue.write_buffer(&self.hd,offset as u64,pixels);}
+        if upload {
+            queue.write_buffer(&self.hd,offset as u64,pixels);
+            self.hd_asset_uploads=self.hd_asset_uploads.saturating_add(1);
+            self.hd_asset_bytes=self.hd_asset_bytes.saturating_add(pixels.len() as u64);
+        }
         let offset=(offset/4) as u32;
-        let mut bytes=[0u8;32];
-        for (f,v) in bytes.chunks_exact_mut(4).zip([offset,w,h,scale,crop_x,crop_y,mirror,group]) {f.copy_from_slice(&v.to_le_bytes());}
-        queue.write_buffer(&self.hd,(index*32) as u64,&bytes);
+        self.hd_headers.set(index,[offset,w,h,scale,crop_x,crop_y,mirror,group]);
         if d.format==TERRAIN {self.terrain_staged[index]=true;}
         Ok(())
     }
@@ -415,9 +447,13 @@ impl ResidentWorld {
         self.compose_bind.as_ref()?;
         Some((&t._lit,&t.reference,self.target_epoch))
     }
-    pub fn encode_light(&self,encoder:&mut wgpu::CommandEncoder)->bool {
+    pub fn hd_upload_totals(&self)->(u64,u64,u64,u64) {
+        (self.hd_headers.writes.get(),self.hd_headers.reused.get(),self.hd_asset_uploads,self.hd_asset_bytes)
+    }
+    pub fn encode_light(&self,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder)->bool {
         let Some(t)=self.targets.as_ref() else {return false;};
         if self.compose_bind.is_none() {return false;}
+        self.hd_headers.flush(queue,&self.hd);
         // RGB and actor-ID alpha depend on all source textures, ordered masks,
         // light mode, shadow flag and actor tags. Never reuse based on camera
         // position or a probabilistic hash. Crop, HD and reference only affect
@@ -489,7 +525,7 @@ mod tests {
         let buffer=device.create_buffer(&wgpu::BufferDescriptor {label:Some("TEST ONLY resident readback"),size:u64::from(row)*u64::from(dims[1]),
             usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
         let mut encoder=device.create_command_encoder(&Default::default());
-        assert!(r.encode_light(&mut encoder));
+        assert!(r.encode_light(queue,&mut encoder));
         {
             let attachments=[Some(wgpu::RenderPassColorAttachment {view:&view,resolve_target:None,
                 ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})];
@@ -660,6 +696,17 @@ mod tests {
             assert_eq!(&out[MAX_TERRAIN_SPRITES*4..MAX_TERRAIN_SPRITES*4+4],&rgb(0xffff));
             assert_eq!(&out[(MAX_SPRITES-1)*4..MAX_SPRITES*4],&last[..4]);
         }
+        // 225 HD records per stage, but only one metadata queue write
+        // across two identical tables. Each unique artwork uploaded once.
+        assert_eq!(r.hd_upload_totals(),(1,1,2,(hd.len()+last.len()) as u64));
+        // New stage with no HD records: whole table reset, including high
+        // dynamic index. No stale terrain survives and no artwork reupload.
+        r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+        let out=render_output(&device,&queue,&r,[width,2],format);
+        assert_eq!(&out[..4],&rgb(0xffff));
+        assert_eq!(&out[(MAX_SPRITES-1)*4..MAX_SPRITES*4],&rgb(0xffff));
+        assert_eq!(r.hd_upload_totals(),(2,1,2,(hd.len()+last.len()) as u64));
+        eprintln!("GPU HD batch: 225 records, one metadata write, identical reuse, exact reset PASS"); 
         eprintln!("GPU HD terrain reserved slots + full dynamic budget PASS ({:?})",adapter.get_info().backend);
     }
 
@@ -1037,7 +1084,7 @@ mod tests {
         let buffer=device.create_buffer(&wgpu::BufferDescriptor {label:Some("TEST ONLY actor identity readback"),size:512,
             usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
         let mut enc=device.create_command_encoder(&Default::default());
-        assert!(r.encode_light(&mut enc));
+        assert!(r.encode_light(&queue,&mut enc));
         let (lit,_,_)=r.motion_input().unwrap();
         enc.copy_texture_to_buffer(wgpu::ImageCopyTexture {texture:lit,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
             wgpu::ImageCopyBuffer{buffer:&buffer,layout:wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(256),rows_per_image:Some(2)}},
