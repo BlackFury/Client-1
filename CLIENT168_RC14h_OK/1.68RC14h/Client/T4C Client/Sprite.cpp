@@ -1,6 +1,7 @@
 #include "pch.h"
 #include <windows.h>
 #include "RustSpriteBlend.h"
+#include "WorldCapture.h"
 #pragma warning( disable: 4786 )
 #include "Sprite.h"
 #include "Warningbox.h"
@@ -493,7 +494,8 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
 					Dest[i].top    = Top  + ((Bottom-Top)*(100+Format)/200); 
 					Dest[i].bottom = Top  + ((Bottom-Top)*(100+Format)*3/200);
 				}
-				ToBlit->Blt(&Dest[i], lpNewSurface, &Source[i], DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+				const HRESULT terrainBlt=ToBlit->Blt(&Dest[i], lpNewSurface, &Source[i], DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+                t5c::world_capture::FrameScope::TerrainTransitionWrite(ToBlit,lpNewSurface,Dest[i],Source[i],terrainBlt,true);
 			}
 
 			lpNewSurface->Release();
@@ -510,7 +512,8 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
 					Dest[i].bottom = Top  + ((Bottom-Top)*(100+Format)*3/200);
 				}
                 
-				ToBlit->Blt(&Dest[i], lpSpriteSurface, &Source[i], DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+				const HRESULT terrainBlt=ToBlit->Blt(&Dest[i], lpSpriteSurface, &Source[i], DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+                t5c::world_capture::FrameScope::TerrainTransitionWrite(ToBlit,lpSpriteSurface,Dest[i],Source[i],terrainBlt,fTransparent || Format<0);
 			}
 		}
 	} else {
@@ -553,9 +556,11 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
 				destRect.bottom = Top  + ((Bottom-Top)*(100+Format)*3/200);
 			}
             if (Format < 0){
-                ToBlit->Blt(&destRect, lpNewSurface, &sourceRect, DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+                const HRESULT terrainBlt=ToBlit->Blt(&destRect, lpNewSurface, &sourceRect, DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+                t5c::world_capture::FrameScope::TerrainTransitionWrite(ToBlit,lpNewSurface,destRect,sourceRect,terrainBlt,true);
             }else{
-                ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &sourceRect, DDBLTFAST_WAIT | (fTransparent ? DDBLTFAST_SRCCOLORKEY : NULL));
+                const HRESULT terrainBlt=ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &sourceRect, DDBLTFAST_WAIT | (fTransparent ? DDBLTFAST_SRCCOLORKEY : NULL));
+                t5c::world_capture::FrameScope::TerrainTransitionWrite(ToBlit,lpNewSurface,destRect,sourceRect,terrainBlt,true);
             }
             lpNewSurface->Release();
         } else  {
@@ -571,7 +576,8 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
             }
             if (Format < 0) {
 
-			   ToBlit->Blt(&destRect, lpSpriteSurface, &sourceRect, DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+			   const HRESULT terrainBlt=ToBlit->Blt(&destRect, lpSpriteSurface, &sourceRect, DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+                t5c::world_capture::FrameScope::TerrainTransitionWrite(ToBlit,lpSpriteSurface,destRect,sourceRect,terrainBlt,fTransparent || Format<0);
          } 
             else 
             {
@@ -639,8 +645,10 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
                      // work surface if the DirectDraw copy fails.
                      if (SUCCEEDED(lpNewSurface->BltFast(0,0, ToBlit, &destRect, DDBLTFAST_WAIT)))
                      {
-                        if (SUCCEEDED(TransAlphaImproved(lpSpriteSurface, lpNewSurface, 0,0,0,0, sourceRect, 140, TransColor, 16)))
+                        if (SUCCEEDED(TransAlphaImproved(lpSpriteSurface, lpNewSurface, 0,0,0,0, sourceRect, 140, TransColor, 16))) {
                            ToBlit->BltFast(destRect.left, destRect.top, lpNewSurface, &destRectTmp, DDBLTFAST_WAIT);
+                           t5c::world_capture::FrameScope::TerrainUncertainWrite(ToBlit,destRect);
+                        }
                      }
                   
                      lpNewSurface->Release();
@@ -648,7 +656,8 @@ void Sprite::DrawSprite(int xPos, int yPos, RECT *Clip, RECT *OutBound, RECT *Wr
                } 
                else 
                {                
-                   ToBlit->Blt(&destRect, lpSpriteSurface, &sourceRect, DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+                   const HRESULT terrainBlt=ToBlit->Blt(&destRect, lpSpriteSurface, &sourceRect, DDBLT_WAIT | (fTransparent ? DDBLT_KEYSRC : NULL), NULL);
+                t5c::world_capture::FrameScope::TerrainTransitionWrite(ToBlit,lpSpriteSurface,destRect,sourceRect,terrainBlt,fTransparent || Format<0);
                    //ToBlit->BltFast(destRect.left, destRect.top, lpSpriteSurface, &sourceRect, DDBLTFAST_WAIT | (fTransparent ? DDBLTFAST_SRCCOLORKEY : NULL));
                }
          }

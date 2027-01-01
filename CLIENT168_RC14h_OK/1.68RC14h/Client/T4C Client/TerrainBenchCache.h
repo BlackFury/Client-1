@@ -17,6 +17,30 @@ struct Rect {
 inline Rect Intersection(Rect a,Rect b) {
     return {(std::max)(a.l,b.l),(std::max)(a.t,b.t),(std::min)(a.r,b.r),(std::min)(a.b,b.b)};
 }
+// The historical binary smoothing uses the same sample coordinates in
+// each material. Never infer ownership from a matching RGB565 color.
+struct TransitionTile {
+    enum : unsigned { Width=32, Height=16, Pixels=Width*Height };
+    std::uint16_t pixels[Pixels];
+    unsigned char material[Pixels];
+    void Compose(const std::uint16_t* a,const std::uint16_t* b,const std::uint16_t* mask,
+                 std::uint16_t white,std::uint16_t* dst) {
+        for(unsigned i=0;i<Pixels;++i) {
+            material[i]=mask[i]==white?1:0;
+            // Keep the CPU result bit-for-bit unchanged, even for equal colors.
+            dst[i]=pixels[i]=material[i]?b[i]:a[i];
+        }
+    }
+};
+struct TransitionAsset {
+    const std::string* name=nullptr;
+    const unsigned char* hd=nullptr;
+    unsigned scale=0;
+};
+struct TransitionResult {
+    bool valid=false;
+    unsigned selected[2]={},retained[2]={},alphaRejected[2]={},capacityRejected[2]={};
+};
 struct Patch {
     int x=0,y=0;
     bool mirror=false;
@@ -116,23 +140,69 @@ public:
         result.mismatches=Record(name,width,height,dst.l-src.l,dst.t-src.t,mirror,dst,mask.data(),hd,scale);
         result.valid=true;return result;
     }
+    // A successful unkeyed Temp draw overwrites the entire destination
+    // rectangle. After invalidating old ownership *once*, independently
+    // certify the cells belonging to each source; nonselected pixels
+    // are not expected to be transparent in that material's PNG.
+    TransitionResult RecordTransition(const TransitionTile& tile,Rect src,Rect dst,
+                                      const TransitionAsset (&assets)[2]) {
+        TransitionResult result;
+        if(!dst.valid()) return result;
+        Erase(dst);
+        if(!src.valid() || src.l<0 || src.t<0 || src.r>int(TransitionTile::Width) ||
+           src.b>int(TransitionTile::Height) || src.r-src.l!=dst.r-dst.l ||
+           src.b-src.t!=dst.b-dst.t) return result;
+        result.valid=true;
+        const int ox=dst.l-src.l,oy=dst.t-src.t;
+        for(unsigned m=0;m<2;++m) {
+            const auto& asset=assets[m];
+            const bool found=asset.name && !asset.name->empty() && asset.name->size()<=96 &&
+                asset.hd && (asset.scale==1 || asset.scale==2 || asset.scale==4);
+            Patch* patch=nullptr;bool exhausted=false;
+            for(int y=src.t;y<src.b;++y) for(int x=src.l;x<src.r;++x) {
+                const auto i=y*TransitionTile::Width+x;
+                if(tile.material[i]!=m) continue;
+                ++result.selected[m];
+                if(!found) continue;
+                bool opaque=true;
+                for(unsigned dy=0;dy<asset.scale && opaque;++dy)
+                    for(unsigned dx=0;dx<asset.scale;++dx)
+                        if(asset.hd[4*((y*asset.scale+dy)*TransitionTile::Width*asset.scale+x*asset.scale+dx)+3]!=255) {
+                            opaque=false;break;
+                        }
+                if(!opaque) {++result.alphaRejected[m];continue;}
+                if(!patch && !exhausted) {
+                    patch=Find(*asset.name,TransitionTile::Width,TransitionTile::Height,ox,oy,false);
+                    exhausted=!patch;
+                }
+                if(!patch) {++result.capacityRejected[m];continue;}
+                const unsigned v=tile.pixels[i];
+                const unsigned char rgba[]={static_cast<unsigned char>(((v>>11)&31)<<3),
+                    static_cast<unsigned char>(((v>>5)&63)<<2),static_cast<unsigned char>((v&31)<<3),255};
+                patch->Set(ox+x,oy+y,rgba);++result.retained[m];
+            }
+        }
+        return result;
+    }
     // Same-size physical Blt, not world/tile coordinates. Partial copies
     // preserve origin/crop; disjoint wrapped fragments merge after translation.
-    void CopyFrom(const Cache& source,Rect src,Rect dst) {
+    unsigned CopyFrom(const Cache& source,Rect src,Rect dst) {
         Erase(dst);
-        if(!src.valid() || !dst.valid() || src.r-src.l!=dst.r-dst.l || src.b-src.t!=dst.b-dst.t) return;
+        if(!src.valid() || !dst.valid() || src.r-src.l!=dst.r-dst.l || src.b-src.t!=dst.b-dst.t) return 0;
+        unsigned rejected=0;
         const int dx=dst.l-src.l,dy=dst.t-src.t;
         for(const auto& p:source.patches_) {
             const auto r=Intersection(p.Bounds(),src);
-            Patch* q=nullptr;
-            for(int y=r.t;y<r.b;++y) for(int x=r.l;x<r.r;++x) {
+            Patch* q=nullptr;bool exhausted=false;
+            for(int y=r.t;y<r.b && !exhausted;++y) for(int x=r.l;x<r.r;++x) {
                 const auto* pixel=p.Pixel(x,y);
                 if(!pixel[3]) continue;
                 if(!q) q=Find(p.name,p.width,p.height,p.x+dx,p.y+dy,p.mirror);
-                if(!q) break;
+                if(!q) {++rejected;exhausted=true;break;}
                 q->Set(x+dx,y+dy,pixel);
             }
         }
+        return rejected;
     }
 private:
     Patch* Find(const std::string& name,unsigned width,unsigned height,int x,int y,bool mirror) {

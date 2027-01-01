@@ -124,19 +124,30 @@ void Smootage(CV2Sprite &A, CV2Sprite &B, CV2Sprite &C, int xScreen, int yScreen
    Temp.Create(32, 16, FALSE, 0, 0, 0, 0, 0); 
    LPWORD t = Temp.GetSurfaceMemory(); 
    WORD wMask = lpDXDirectDraw->wRMask + lpDXDirectDraw->wGMask + lpDXDirectDraw->wBMask;
-   for (int j = 0; j < 16; j++) { 
-      for (int i = 0; i < 32; i++) {
-         if (d[j*32+i] != wMask) { 
-            t[j*32+i] = s1[j*32+i]; 
-         } else { 
-            t[j*32+i] = s2[j*32+i]; 
-         } 
-      }
-   } 
+   // Capture only the assembly surface, using the very same binary mask
+   // and the exact RGB565 samples written to the historical temporary tile.
+   using namespace t5c::world_capture;
+   t5c::terrain_bench::TransitionTile mixture;
+   const bool track=TerrainTransitionScope::Enabled(lpSurface) &&
+      lpDXDirectDraw->wRMask==0xf800 && lpDXDirectDraw->wGMask==0x07e0 &&
+      lpDXDirectDraw->wBMask==31 && s1 && s2 && d && t;
+   if (track) mixture.Compose(s1,s2,d,wMask,t);
+   else {
+      for (int j = 0; j < 16; j++) { 
+         for (int i = 0; i < 32; i++) {
+            if (d[j*32+i] != wMask) { 
+               t[j*32+i] = s1[j*32+i]; 
+            } else { 
+               t[j*32+i] = s2[j*32+i]; 
+            } 
+         }
+      } 
+   }
    B.ReleaseSurfaceMemory(s2); 
    A.ReleaseSurfaceMemory(s1); 
    C.ReleaseSurfaceMemory(d); 
    Temp.ReleaseSurfaceMemory(t); 
+   TerrainTransitionScope transition(track?&mixture:nullptr,Temp.GetSurface(),lpSurface,A,B,C,Wrap);
    Temp.DrawSprite(xScreen, yScreen, Clip, OutBound, Wrap, lpSurface); 
 }
 
@@ -169,27 +180,9 @@ void Smootage2(CV2Sprite &A, CV2Sprite &B, CV2Sprite &C, int xScreen, int yScree
 }
 
 void Smootage3(CV2Sprite &A, CV2Sprite &B, CV2Sprite &C, int xScreen, int yScreen, RECT *Clip, RECT *OutBound, RECT *Wrap, LPDIRECTDRAWSURFACE lpSurface) {
-   LPWORD s1 = A.GetSurfaceMemory(); 
-   LPWORD s2 = B.GetSurfaceMemory(); 
-   LPWORD d = C.GetSurfaceMemory(); 
-   Sprite Temp; 
-   Temp.Create(32, 16, FALSE, 0, 0, 0, 0, 0); 
-   LPWORD t = Temp.GetSurfaceMemory(); 
-   WORD wMask = lpDXDirectDraw->wRMask + lpDXDirectDraw->wGMask + lpDXDirectDraw->wBMask;
-   for (int j = 0; j < 16; j++) { 
-      for (int i = 0; i < 32; i++) {
-         if (d[j*32+i] != wMask) { 
-            t[j*32+i] = s1[j*32+i]; 
-         } else { 
-            t[j*32+i] = s2[j*32+i]; 
-         } 
-      }
-   } 
-   B.ReleaseSurfaceMemory(s2); 
-   A.ReleaseSurfaceMemory(s1); 
-   C.ReleaseSurfaceMemory(d); 
-   Temp.ReleaseSurfaceMemory(t); 
-   Temp.DrawSprite(xScreen, yScreen, Clip, OutBound, Wrap, lpSurface); 
+   // Same historical binary operation as Smootage; share provenance for
+   // all four AllSmooth3 orientations and the ordinary AllSmooth masks.
+   Smootage(A,B,C,xScreen,yScreen,Clip,OutBound,Wrap,lpSurface);
 }
 
 #define AllSmoothLoad(A, B) \

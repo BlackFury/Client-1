@@ -65,7 +65,108 @@ static void TestParvis() {
         std::cout<<"parvis stage "<<stage<<": "<<batch.draws.size()<<" records, "<<batch.owned<<" owned pixels\n";
     }
 }
+static void TestTransitions() {
+    using T=TransitionTile;
+    using Batch=t5c::render::ResidentSpriteBatch;
+    const std::string names[2]={"Material A","Material B"};
+    std::vector<unsigned char> arts[2];
+    for(auto& art:arts) {
+        art.resize(T::Pixels*64);
+        for(size_t i=3;i<art.size();i+=4) art[i]=255;
+    }
+    const Rect all={0,0,int(T::Width),int(T::Height)};
+    std::uint16_t a[T::Pixels],b[T::Pixels],mask[T::Pixels],cpu[T::Pixels];
+    for(unsigned orientation=0;orientation<4;++orientation) {
+        for(unsigned y=0;y<T::Height;++y) for(unsigned x=0;x<T::Width;++x) {
+            const unsigned i=y*T::Width+x;
+            const unsigned rx=(orientation&1)?T::Width-1-x:x;
+            const unsigned ry=(orientation&2)?T::Height-1-y:y;
+            mask[i]=rx<2*ry+1?65535:0x7fff;
+            // Deliberately identical RGB565 in some cells, and opaque black.
+            a[i]=i%3==0?0:0xf800;b[i]=i%3==0?0:0x07e0;
+        }
+        T tile;tile.Compose(a,b,mask,65535,cpu);
+        for(unsigned i=0;i<T::Pixels;++i) {
+            assert(cpu[i]==(mask[i]==65535?b[i]:a[i]));
+            assert(tile.material[i]==(mask[i]==65535?1:0));
+        }
+        for(unsigned enabled=0;enabled<4;++enabled) {
+            Cache ring,stitched;
+            const TransitionAsset assets[2]={{&names[0],enabled&1?arts[0].data():nullptr,4},
+                                             {&names[1],enabled&2?arts[1].data():nullptr,4}};
+            // A wrapped tile crosses BOTH ring boundaries. Four physical
+            // blits are copied to a 32x16 visible tile without changing UV.
+            const Rect src[4]={{0,0,9,7},{9,0,32,7},{0,7,9,16},{9,7,32,16}};
+            const Rect dst[4]={{55,25,64,32},{0,25,23,32},{55,0,64,9},{0,0,23,9}};
+            unsigned selected[2]={},retained[2]={};
+            for(unsigned k=0;k<4;++k) {
+                auto result=ring.RecordTransition(tile,src[k],dst[k],assets);
+                assert(result.valid && !result.alphaRejected[0] && !result.alphaRejected[1]);
+                for(unsigned m=0;m<2;++m) {
+                    selected[m]+=result.selected[m];retained[m]+=result.retained[m];
+                }
+                assert(stitched.CopyFrom(ring,dst[k],src[k])==0);
+            }
+            assert(selected[0]+selected[1]==T::Pixels);
+            for(unsigned m=0;m<2;++m) assert(retained[m]==((enabled&(1u<<m))?selected[m]:0));
+            Batch batch;batch.Reset(T::Width,T::Height);
+            for(const auto& patch:stitched.Patches()) {
+                assert(patch.x==0 && patch.y==0 && patch.width==T::Width && patch.height==T::Height);
+                assert(batch.AppendTerrain(patch.rgba.data(),patch.rgba.size(),0,0,T::Width,T::Height));
+                batch.SetLastAsset(patch.name,T::Width,T::Height,0,0,false);
+            }
+            std::vector<unsigned char> original(T::Pixels*2);
+            for(unsigned i=0;i<T::Pixels;++i) {original[i*2]=cpu[i]&255;original[i*2+1]=cpu[i]>>8;}
+            batch.MarkBackdrop();const bool prepared=batch.Prepare(original,T::Width,T::Height);
+            if(!enabled) {assert(!prepared && stitched.Patches().empty());continue;}
+            assert(prepared && batch.owned==retained[0]+retained[1]);
+            for(unsigned i=0;i<T::Pixels;++i) {
+                const auto owner=batch.owners[i];
+                const auto material=tile.material[i];
+                if(enabled&(1u<<material)) {
+                    assert(owner>0 && owner<=stitched.Patches().size());
+                    assert(stitched.Patches()[owner-1].name==names[material]);
+                } else assert(owner==0);
+            }
+        }
+        // HD transparency must not punch a hole or claim the other source;
+        // it must leave the exact legacy pixel. An unrecognized subsequent
+        // write invalidates prior ownership even when RGB is unchanged.
+        unsigned chosen=0;while(tile.material[chosen]!=1) ++chosen;
+        auto& hd=arts[1];
+        const unsigned x=chosen%T::Width,y=chosen/T::Width;
+        const auto offset=4*((y*4)*T::Width*4+x*4)+3;
+        hd[offset]=0;
+        const TransitionAsset both[2]={{&names[0],arts[0].data(),4},{&names[1],hd.data(),4}};
+        Cache cache;
+        auto result=cache.RecordTransition(tile,all,all,both);
+        assert(result.valid && result.alphaRejected[1]==1 && result.retained[0]+result.retained[1]==T::Pixels-1);
+        for(const auto& p:cache.Patches()) assert(p.Pixel(x,y)[3]==0);
+        hd[offset]=255;
+        const TransitionAsset none[2]={};
+        result=cache.RecordTransition(tile,all,all,none);
+        assert(result.valid && cache.Patches().empty());
+        result=cache.RecordTransition(tile,all,all,both);
+        cache.Erase({0,0,16,16});
+        for(const auto& p:cache.Patches()) for(int yy=0;yy<16;++yy) for(int xx=0;xx<16;++xx)
+            assert(p.Pixel(xx,yy)[3]==0);
+        assert(!cache.RecordTransition(tile,{-1,0,31,16},all,both).valid && cache.Patches().empty());
+    }
+    // A full cache must explicitly refuse ownership and remain a CPU fallback.
+    Cache full;
+    const unsigned char solid[]={248,0,0,255};
+    for(unsigned i=0;i<MaxPlacements;++i)
+        full.Record("Unrelated",1,1,int(i),100,false,{int(i),100,int(i)+1,101},solid,solid,1);
+    T tile;tile.Compose(a,b,mask,65535,cpu);
+    const TransitionAsset both[2]={{&names[0],arts[0].data(),4},{&names[1],arts[1].data(),4}};
+    const auto rejected=full.RecordTransition(tile,all,all,both);
+    assert(rejected.valid && rejected.capacityRejected[0]+rejected.capacityRejected[1]==T::Pixels);
+    assert(rejected.retained[0]+rejected.retained[1]==0 && full.Patches().size()==MaxPlacements);
+    std::cout<<"binary terrain transitions: four orientations, all pack combinations, RGB565, wrap, alpha, ownership and capacity OK\n";
+}
+
 int main() {
+    TestTransitions();
     TestParvis();
     // A non-symmetric alpha shape; transparent margin and two opaque pixels.
     std::vector<unsigned char> texture(Width*Height*16*4,0);

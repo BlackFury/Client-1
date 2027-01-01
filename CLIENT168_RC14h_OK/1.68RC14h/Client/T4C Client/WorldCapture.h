@@ -53,6 +53,53 @@ private:
     LPDIRECTDRAWSURFACE previous_;
 };
 
+// A Sprite (not a CV2Sprite) is used for the actual blended tile.
+// Associate its surface with the source identities only for its synchronous
+// DrawSprite call on this thread. No global current tile or guessed geometry.
+class TerrainTransitionScope {
+public:
+    using Tile=t5c::terrain_bench::TransitionTile;
+    static bool Enabled(LPDIRECTDRAWSURFACE target) {
+        static const bool enabled=!t5c::render::EnvEquals("T5C_WORLD_HD_TRANSITIONS","0");
+        return enabled && TerrainInventoryScope::BenchTarget(target);
+    }
+    TerrainTransitionScope(const Tile* mix,LPDIRECTDRAWSURFACE source,LPDIRECTDRAWSURFACE target,
+                           const CV2Sprite& a,const CV2Sprite& b,const CV2Sprite& mask,RECT* wrap)
+        : tile(mix),materials{&a,&b},selector(mask),surface(source),previous_(Active()) {
+        Active()=mix && source?this:nullptr;
+        if(!Active()) return;
+        static const bool inventory=t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1");
+        if(inventory) {
+            V2SPRITEFX fx={};fx.lpDirectDrawSurface=target;fx.lpWrapRect=wrap;
+            TerrainInventoryScope::Observe(a,&fx);TerrainInventoryScope::Observe(b,&fx);
+        }
+    }
+    ~TerrainTransitionScope() {Active()=previous_;}
+    TerrainTransitionScope(const TerrainTransitionScope&)=delete;
+    TerrainTransitionScope& operator=(const TerrainTransitionScope&)=delete;
+    static const TerrainTransitionScope* For(LPDIRECTDRAWSURFACE source) {
+        const auto* scope=Active();
+        return scope && scope->surface==source?scope:nullptr;
+    }
+    static bool Eligible(const CV2Sprite& material) {
+        if(!material.m_lpV2SpriteInfo || material.m_strName.empty() || material.m_strName.size()>96) return false;
+        const auto& h=material.m_lpV2SpriteInfo->Header;
+        // GetSurfaceMemory returns the original raw image in this mode.
+        // Other modes rasterize through a temporary surface, whose UVs
+        // and coverage may be different: leave them with the CPU.
+        return h.dwCompType==COMP_DD && h.dwWidth==Tile::Width && h.dwHeight==Tile::Height;
+    }
+    const Tile* tile;
+    const CV2Sprite* materials[2];
+    const CV2Sprite& selector;
+private:
+    static const TerrainTransitionScope*& Active() {
+        static thread_local const TerrainTransitionScope* scope=nullptr;return scope;
+    }
+    LPDIRECTDRAWSURFACE surface;
+    const TerrainTransitionScope* previous_;
+};
+
 // Live is explicitly opt-in. The diagnostic remains a separate CPU-reference
 // path. Live GPU patches are published synchronously at the exact NCK call site.
 class FrameScope {
@@ -159,7 +206,7 @@ public:
         if(!TerrainInventoryScope::BenchEnabled()) return;
         auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
         try {
-            if(hr==DD_OK) state.smooth.CopyFrom(state.fractal,BenchRect(src),BenchRect(dst));
+            if(hr==DD_OK) state.copyCapacity+=state.smooth.CopyFrom(state.fractal,BenchRect(src),BenchRect(dst));
             else state.smooth.Erase(BenchRect(dst));
         } catch(...) {state.smooth.Reset();}
     }
@@ -167,22 +214,28 @@ public:
         if(hr!=DD_OK || !resident_ || !TerrainInventoryScope::BenchEnabled()) return;
         auto& state=BenchState();
         try {
+            static thread_local unsigned long long next=0;
+            const auto now=GetTickCount64();
+            const bool report=now>=next;
+            const auto start=PhaseClock::now();
             const auto source=BenchRect(src),destination=BenchRect(dst);
             if(!source.valid() || !destination.valid() || source.r-source.l!=destination.r-destination.l ||
                 source.b-source.t!=destination.b-destination.t) return;
             const int dx=destination.l-source.l,dy=destination.t-source.t;
             auto& batch=t5c::render::ResidentFrame().sprites;
             const t5c::terrain_bench::Rect frame={0,0,static_cast<int>(probeWidth_),static_cast<int>(probeHeight_)};
-            unsigned staged=0,pixels=0;
+            unsigned staged=0,pixels=0,visible=0,rejectedLimit=0,rejectedBatch=0;
+            size_t stagedBytes=0,fractalRecords=0,smoothRecords=0;
+            unsigned long long transitionCalls=0,transitionSelected=0,transitionRetained=0,transitionAlpha=0,
+                transitionCapacity=0,transitionMissing=0,transitionUs=0,copyCapacity=0;
             {
                 std::lock_guard<std::mutex> guard(state.mutex);
                 for(const auto& patch:state.smooth.Patches()) {
+                    if(!report && staged>=t5c::render::ResidentSpriteBatch::MaxTerrainDraws) break;
                     auto r=t5c::terrain_bench::Intersection(source,patch.Bounds());
                     if(!r.valid()) continue;
                     r=t5c::terrain_bench::Intersection(frame,{r.l+dx,r.t+dy,r.r+dx,r.b+dy});
                     if(!r.valid()) continue;
-                    // Bound terrain records and reserve the historical dynamic draw budget.
-                    if(staged>=t5c::render::ResidentSpriteBatch::MaxTerrainDraws) break;
                     const unsigned w=r.r-r.l,h=r.b-r.t;
                     const bool full=r.l-dx==patch.x && r.t-dy==patch.y && w==patch.width && h==patch.height;
                     unsigned count=patch.count;
@@ -190,28 +243,50 @@ public:
                     size_t length=patch.rgba.size();
                     if(!full) {
                         // Only clipped fragments need a second contiguous mask.
+                        // Still count actual visible coverage after the budget,
+                        // but do not allocate/copy records that cannot be sent.
                         static thread_local std::vector<unsigned char> mask;
-                        length=static_cast<size_t>(w)*h*4;mask.assign(length,0);count=0;
+                        const bool canStage=staged<t5c::render::ResidentSpriteBatch::MaxTerrainDraws;
+                        length=static_cast<size_t>(w)*h*4;count=0;
+                        if(canStage) mask.assign(length,0);
                         for(int y=r.t;y<r.b;++y) for(int x=r.l;x<r.r;++x) {
                             const auto* px=patch.Pixel(x-dx,y-dy);
                             if(!px[3]) continue;
-                            std::copy(px,px+4,mask.data()+4*((y-r.t)*w+x-r.l));++count;
+                            if(canStage) std::copy(px,px+4,mask.data()+4*((y-r.t)*w+x-r.l));
+                            ++count;
                         }
-                        data=mask.data();
+                        if(canStage) data=mask.data();
                     }
-                    if(count && batch.AppendTerrain(data,length,r.l,r.t,w,h)) {
+                    if(!count) continue;
+                    ++visible;
+                    if(staged>=t5c::render::ResidentSpriteBatch::MaxTerrainDraws) {++rejectedLimit;continue;}
+                    if(batch.AppendTerrain(data,length,r.l,r.t,w,h)) {
                         batch.SetLastAsset(patch.name,patch.width,patch.height,r.l-dx-patch.x,r.t-dy-patch.y,patch.mirror);
-                        ++staged;pixels+=count;
-                    }
+                        ++staged;pixels+=count;stagedBytes+=length;
+                    } else ++rejectedBatch;
                 }
+                fractalRecords=state.fractal.Patches().size();smoothRecords=state.smooth.Patches().size();
+                transitionCalls=state.transitionCalls;transitionSelected=state.transitionSelected;
+                transitionRetained=state.transitionRetained;transitionAlpha=state.transitionAlpha;
+                transitionCapacity=state.transitionCapacity;transitionMissing=state.transitionMissing;
+                transitionUs=state.transitionUs;copyCapacity=state.copyCapacity;
             }
-            static thread_local unsigned previous=0;
-            static thread_local t5c::reference_log::WindowBudget<8> reports;
-            if(staged!=previous && reports.Accept(GetTickCount64(),staged)) {
-                char msg[192]={};sprintf_s(msg,sizeof(msg),"terrain-hd: visible_records=%u previous=%u reference_pixels=%u reserved=%u (GPU staging separately reported)",staged,previous,pixels,t5c::render::ResidentSpriteBatch::MaxTerrainDraws);
+            // One bounded periodic line even on a static camera. Upload
+            // deltas/bytes and total world phase time remain in existing logs.
+            if(report) {
+                next=now+5000;
+                const auto stageUs=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(PhaseClock::now()-start).count());
+                char msg[512]={};sprintf_s(msg,sizeof(msg),
+                    "terrain-hd: visible_records=%u eligible_records=%u refused_limit=%u refused_batch=%u reference_pixels=%u staged_bytes=%zu stage_us=%llu reserved=%u cache_records=%zu/%zu copy_capacity_total=%llu",
+                    staged,visible,rejectedLimit,rejectedBatch,pixels,stagedBytes,stageUs,t5c::render::ResidentSpriteBatch::MaxTerrainDraws,
+                    fractalRecords,smoothRecords,copyCapacity);
+                t5c::render::TraceRenderLaunch("world-hd",msg);
+                sprintf_s(msg,sizeof(msg),
+                    "terrain-transition: active=%u fragments_total=%llu selected_cells_total=%llu certified_cells_total=%llu absent_or_unsupported_total=%llu alpha_rejected_total=%llu cache_capacity_cells_total=%llu assembly_us_total=%llu",
+                    !t5c::render::EnvEquals("T5C_WORLD_HD_TRANSITIONS","0")?1u:0u,
+                    transitionCalls,transitionSelected,transitionRetained,transitionMissing,transitionAlpha,transitionCapacity,transitionUs);
                 t5c::render::TraceRenderLaunch("world-hd",msg);
             }
-            previous=staged;
         } catch(...) {} // CPU terrain is already intact
     }
     static void TerrainUncertainWrite(LPDIRECTDRAWSURFACE target,const RECT& dst) {
@@ -235,6 +310,59 @@ public:
                 path,name.c_str(),w,h,found?1u:0u,valid?1u:0u,mismatch);
             t5c::render::TraceRenderLaunch("world-hd",msg);
         }
+    }
+    // Called after the real legacy Sprite (not CV2Sprite) Blt. Unknown
+    // composites must invalidate previous HD ownership, including same-color
+    // CPU writes; only the named binary transition can claim new cells.
+    static void TerrainTransitionWrite(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
+                                       const RECT& dst,const RECT& src,HRESULT hr,bool uncertain) {
+        if(!TerrainInventoryScope::BenchTarget(target)) return;
+        const auto r=BenchRect(dst);
+        if(!r.valid()) return;
+        const auto* context=TerrainTransitionScope::For(source);
+        auto& state=BenchState();std::lock_guard<std::mutex> guard(state.mutex);
+        if(!context || uncertain || hr!=DD_OK) {state.fractal.Erase(r);return;}
+        const auto start=PhaseClock::now();
+        try {
+            using namespace t5c::terrain_bench;
+            const auto& a=*context->materials[0];const auto& b=*context->materials[1];
+            const bool ea=TerrainTransitionScope::Eligible(a),eb=TerrainTransitionScope::Eligible(b);
+            const T5CWorldRgbaLease la(reinterpret_cast<const unsigned char*>(a.m_strName.data()),ea?a.m_strName.size():0,
+                TransitionTile::Width,TransitionTile::Height,true);
+            const T5CWorldRgbaLease lb(reinterpret_cast<const unsigned char*>(b.m_strName.data()),eb?b.m_strName.size():0,
+                TransitionTile::Width,TransitionTile::Height,true);
+            const bool fa=ea && TerrainAssetValid(la,TransitionTile::Width,TransitionTile::Height);
+            const bool fb=eb && TerrainAssetValid(lb,TransitionTile::Width,TransitionTile::Height);
+            const TransitionAsset assets[2]={{&a.m_strName,fa?la.view.pixels:nullptr,fa?la.view.scale:0},
+                                              {&b.m_strName,fb?lb.view.pixels:nullptr,fb?lb.view.scale:0}};
+            const auto result=state.fractal.RecordTransition(*context->tile,BenchRect(src),r,assets);
+            ++state.transitionCalls;
+            for(unsigned m=0;m<2;++m) {
+                state.transitionSelected+=result.selected[m];state.transitionRetained+=result.retained[m];
+                state.transitionAlpha+=result.alphaRejected[m];state.transitionCapacity+=result.capacityRejected[m];
+                if(!assets[m].hd) state.transitionMissing+=result.selected[m];
+            }
+            state.transitionUs+=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(PhaseClock::now()-start).count());
+            static const bool inventory=t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1");
+            if(fa || fb || inventory) {
+                static thread_local t5c::reference_log::WindowBudget<48> samples;
+                static thread_local t5c::reference_log::UniqueBudget<24> startupSamples;
+                unsigned hash=2166136261u;
+                for(const auto* name:{&a.m_strName,&b.m_strName,&context->selector.m_strName})
+                    hash=t5c::reference_log::Text(hash,name->c_str());
+                hash=t5c::reference_log::Mix(hash,(fa?1u:0u)|(fb?2u:0u));
+                if(inventory?samples.Accept(GetTickCount64(),hash):startupSamples.Accept(hash)) {
+                    char msg[640]={};sprintf_s(msg,sizeof(msg),
+                        "terrain-transition: A=%.96s B=%.96s mask=%.96s src=%ld,%ld,%ld,%ld dst=%ld,%ld,%ld,%ld raw=%u/%u hd=%u/%u selected=%u/%u retained=%u/%u alpha_rejected=%u/%u capacity_rejected=%u/%u certified=%u",
+                        a.m_strName.c_str(),b.m_strName.c_str(),context->selector.m_strName.c_str(),
+                        src.left,src.top,src.right,src.bottom,dst.left,dst.top,dst.right,dst.bottom,
+                        ea?1u:0u,eb?1u:0u,fa?1u:0u,fb?1u:0u,result.selected[0],result.selected[1],
+                        result.retained[0],result.retained[1],result.alphaRejected[0],result.alphaRejected[1],
+                        result.capacityRejected[0],result.capacityRejected[1],result.valid?1u:0u);
+                    t5c::render::TraceRenderLaunch("world-hd",msg);
+                }
+            }
+        } catch(...) {state.fractal.Erase(r);}
     }
     // Called after each real RAW blit, including circular fragments.
     static void TerrainRawWrite(LPDIRECTDRAWSURFACE target,LPDIRECTDRAWSURFACE source,
@@ -937,6 +1065,8 @@ private:
     struct TerrainBenchState {
         std::mutex mutex;
         t5c::terrain_bench::Cache fractal,smooth;
+        unsigned long long transitionCalls=0,transitionSelected=0,transitionRetained=0,transitionAlpha=0,
+            transitionCapacity=0,transitionMissing=0,transitionUs=0,copyCapacity=0;
     };
     static TerrainBenchState& BenchState() {static TerrainBenchState state;return state;}
     static t5c::terrain_bench::Rect BenchRect(const RECT& r) {
