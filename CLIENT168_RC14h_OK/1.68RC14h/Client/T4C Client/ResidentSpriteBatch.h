@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 #include <array>
+#include <algorithm>
 #include <utility>
 #include <string>
 #include "CommonShadowLayer.h"
@@ -22,18 +23,25 @@ static_assert(sizeof(SpriteActorKey)==8,"resident draw actor ABI");
 struct WorldAssetMeta {std::string name; unsigned width=0,height=0,cropX=0,cropY=0,mirror=0;};
 class ResidentSpriteBatch {
 public:
-    enum : unsigned { Nck=0, Raw=1, HdRaw=2, Terrain=3, MaxPerKind=16, MaxDynamicDraws=2*MaxPerKind, MaxTerrainDraws=224,
+    enum : unsigned { Nck=0, Raw=1, HdRaw=2, Terrain=3, MaxPerKind=16, MaxDynamicDraws=2*MaxPerKind, MaxTerrainDraws=1024,
                       MaxDraws=MaxDynamicDraws+MaxTerrainDraws, MaxAttempts=24,
                       MaxSide=2048, MaxSprite=512, MaxNckBytes=4*1024*1024,
                       MaxRawBytes=1024*1024, MaxTerrainBytes=16*1024*1024,
                       MaxBytes=MaxNckBytes+MaxRawBytes+MaxTerrainBytes, Conflict=65535, CleanLayer=16384, ActorLayer=32768, DrawMask=16383, ShadowGap=128, ShadowPainted=129 };
     static_assert(MaxDraws<DrawMask,"draw indices must fit ownership bits");
+    enum class TerrainReject { None, Limit, Bytes, Invalid, Allocation };
+    struct TerrainSelectionStats {
+        unsigned eligible=0,retained=0,limit=0,bytes=0,invalid=0,allocation=0,metadata=0;
+        unsigned pixels=0,maskBytes=0,limitUsed=0;
+        unsigned long long buildUs=0;
+    };
     void Reset(unsigned w=0,unsigned h=0) {
         width_=w;height_=h;draws.clear();pixels.clear();owners.clear();commonShadows.Reset();
         for(auto& a:drawAssets) a.name.clear();
         attempts=normal=mirror=rawAttempts=raw=rawKeyed=rawBytes=nckBytes=owned=nckOwned=rawOwned=conflicts=overlaps=0;
         backdropReady_=false;backdropStart_=0;terrainRecords_=terrainBytes_=0;for(auto& u:underlays_) u.clear();
         layerActors=layerShadows=actorChainPixels=0;
+        terrainSelection={};terrainOwned=terrainConflicts=terrainOverlaps=0;
         hdEffects=hdOccluded=0;sealed_=false;nckFused=nckFallback=shadowDraws=shadowOwned=0;decodeUs=rawCopyUs=prepareUs=fusedUs=fallbackUs=0;
     }
     bool BackdropReady() const {return backdropReady_ && width_ && height_ && backdrop.size()==static_cast<std::size_t>(width_)*height_*2;}
@@ -56,11 +64,17 @@ public:
     }
     // Terrain has a separate, bounded reservation in the same ordered batch.
     // Dynamic RAW/NCK slots and byte quotas are not borrowed or reduced.
+    TerrainReject AppendTerrainDetailed(const unsigned char* mask,size_t len,unsigned x,unsigned y,unsigned w,unsigned h,
+                                         unsigned limit=MaxTerrainDraws) {
+        if(terrainRecords_>=(std::min)(limit,static_cast<unsigned>(MaxTerrainDraws))) return TerrainReject::Limit;
+        if(draws.size()!=terrainRecords_ || !ValidRect(mask,x,y,w,h) ||
+           len!=static_cast<size_t>(w)*h*4) return TerrainReject::Invalid;
+        if(len>MaxTerrainBytes-terrainBytes_ || len>MaxBytes-pixels.size()) return TerrainReject::Bytes;
+        if(!AppendBytes(mask,len,len,x,y,w,h,Terrain,0,0,0,{},nullptr,0)) return TerrainReject::Allocation;
+        terrainBytes_+=len;++terrainRecords_;return TerrainReject::None;
+    }
     bool AppendTerrain(const unsigned char* mask,size_t len,unsigned x,unsigned y,unsigned w,unsigned h) {
-        if(terrainRecords_>=MaxTerrainDraws || draws.size()!=terrainRecords_ || !ValidRect(mask,x,y,w,h) ||
-            len!=static_cast<size_t>(w)*h*4 || len>MaxTerrainBytes-terrainBytes_) return false;
-        if(!AppendBytes(mask,len,len,x,y,w,h,Terrain,0,0,0,{},nullptr,0)) return false;
-        terrainBytes_+=len;++terrainRecords_;return true;
+        return AppendTerrainDetailed(mask,len,x,y,w,h)==TerrainReject::None;
     }
     bool AppendRaw(const unsigned char* packed,std::size_t len,unsigned x,unsigned y,unsigned w,unsigned h,
                    bool keyed,unsigned low,unsigned high,SpriteActorKey actor={},const unsigned char* underlay=nullptr,size_t underlayLen=0) {
@@ -142,6 +156,8 @@ public:
     bool Prepare(std::vector<unsigned char>& source,unsigned w,unsigned h,bool actorLayers=false) {
         commonShadows.Finish(source,w,h);
         sealed_=true;owned=nckOwned=rawOwned=conflicts=overlaps=shadowOwned=layerActors=layerShadows=actorChainPixels=0;owners.clear();
+        terrainOwned=terrainConflicts=terrainOverlaps=0;
+        std::fill_n(ownedByDraw.begin(),draws.size(),0u);
         if (draws.empty() || w!=width_ || h!=height_ ||
             source.size()!=static_cast<std::size_t>(w)*h*2) return false;
         try { owners.assign(static_cast<std::size_t>(w)*h,0); }
@@ -173,7 +189,7 @@ public:
                 }
                 const auto at=static_cast<std::size_t>(d.y+y)*w+d.x+x;
                 if (owners[at]) {
-                    ++overlaps;
+                    ++overlaps;if(d.format==Terrain) ++terrainOverlaps;
                     // If the latest visible write is a modern shadow, recover
                     // its true underlay through earlier captured shadow runs.
                     // An opaque write or mismatching CPU value stops the chain.
@@ -244,7 +260,7 @@ public:
                 // The independent common shadow layer certifies the original terrain color.
                 if(d.format==Terrain && commonShadows.packed.size()>at*4+2 && commonShadows.packed[at*4+2])
                     actual=Read16(commonShadows.packed.data()+at*4);
-                if (actual!=expected) {owners[at]=Conflict;++conflicts;continue;}
+                if (actual!=expected) {owners[at]=Conflict;++conflicts;if(d.format==Terrain) ++terrainConflicts;continue;}
                 owners[at]=static_cast<std::uint16_t>(j);
                 source[at*2]=source[at*2+1]=0;
                 // Separate the actual pre-object backdrop only where the
@@ -261,7 +277,7 @@ public:
                         if(shadow) ++layerShadows;else ++layerActors;
                     }
                 }
-                ++owned;
+                ++owned;++ownedByDraw[j-1];if(d.format==Terrain) ++terrainOwned;
                 if(d.format==Raw || d.format==HdRaw) ++rawOwned;else {++nckOwned;if(shadow) ++shadowOwned;}
             }
         }
@@ -302,6 +318,9 @@ public:
             a.cropX=static_cast<unsigned>(cropX);a.cropY=static_cast<unsigned>(cropY);a.mirror=mirror?1u:0u;
         } catch(...) {}
     }
+    TerrainSelectionStats terrainSelection={};
+    unsigned terrainOwned=0,terrainConflicts=0,terrainOverlaps=0;
+    std::array<unsigned,MaxDraws> ownedByDraw={};
     CommonShadowLayer commonShadows;
     std::array<WorldAssetMeta,MaxDraws> drawAssets={};
     std::vector<ResidentSpriteDraw> draws;

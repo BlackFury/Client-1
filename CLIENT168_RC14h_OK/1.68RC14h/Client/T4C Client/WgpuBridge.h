@@ -228,6 +228,7 @@ class WgpuBridge {
                         Log("resident mixed export missing; full CPU frame preserved");
                     }
                 } else {
+                    const auto mixedStart=ClockUs();
                     const bool staged=nck.owned ?
                         residentSprites_(presenter_,world.source.data(),world.source.size(),world.light.data(),world.light.size(),
                             world.reference.data(),world.reference.size(),world.width,world.height,world.mode,world.mask,world.shift,
@@ -235,6 +236,7 @@ class WgpuBridge {
                             nck.pixels.data(),nck.pixels.size(),nck.owned)!=0 :
                         residentWorld_(presenter_,world.source.data(),world.source.size(),world.light.data(),world.light.size(),
                             world.reference.data(),world.reference.size(),world.width,world.height,world.mode,world.mask,world.shift)!=0;
+                    const auto mixedUs=ClockUs()-mixedStart;
                     if (staged) {
                         if (world.Zoomed() && !worldCrop_(presenter_,world.cropX,world.cropY,world.cropW,world.cropH)) {
                             // Re-upload on the normal CPU fallback path instead
@@ -285,19 +287,37 @@ class WgpuBridge {
                             const bool scheduledSample=diagnostics && now>=next;
                             // Per-frame group identities are deliberately distinct even
                             // when actors share the same texture, palette or pose.
-                            std::array<t5c::render::SpriteActorKey,Batch::MaxDraws> groups={};
+                            std::array<t5c::render::SpriteActorKey,Batch::MaxDynamicDraws> groups={};
                             unsigned groupCount=0;
-                            unsigned terrainCount=0,terrainFound=0,terrainStaged=0;
+                            unsigned terrainCount=0,terrainFound=0,terrainStaged=0,terrainNoOwner=0,terrainMissing=0,
+                                terrainStageRejected=0,terrainScale[3]={};
+                            unsigned terrainExamples=0;
+                            static thread_local unsigned long long nextTerrain=0;
+                            const bool terrainReport=now>=nextTerrain;
+                            const auto hdLoopStart=ClockUs();
+                            unsigned long long acquireUs=0,hdStageUs=0,diagnosticUs=0;
                             while(terrainCount<nck.draws.size() && nck.draws[terrainCount].format==Batch::Terrain) ++terrainCount;
                             for(unsigned order=0;order<nck.draws.size();++order) {
                                 const unsigned i=(order+terrainCount)%nck.draws.size();
-                                const auto& a=nck.drawAssets[i]; if(a.name.empty()) continue;
+                                const auto& a=nck.drawAssets[i];const auto& d=nck.draws[i];
+                                const auto terrainReason=[&](const char* reason) {
+                                    if(i>=terrainCount || !terrainReport || terrainExamples>=6) return;
+                                    ++terrainExamples;
+                                    char msg[256]={};sprintf_s(msg,sizeof(msg),"terrain-stage-refused: name=%.96s dest=%u,%u,%u,%u crop=%u,%u mirror=%u reason=%s owned=%u",
+                                        a.name.c_str(),d.x,d.y,d.width,d.height,a.cropX,a.cropY,a.mirror,reason,nck.ownedByDraw[i]);Log(msg);
+                                };
+                                if(i<terrainCount && !nck.ownedByDraw[i]) {
+                                    ++terrainNoOwner;terrainReason("no-owned-pixels");continue;
+                                }
+                                if(a.name.empty()) {if(i<terrainCount) {++terrainMissing;terrainReason("metadata");}continue;}
+                                const auto acquireStart=ClockUs();
                                 const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(a.name.data()),a.name.size(),a.width,a.height,i<terrainCount);
                                 const auto& v=asset.view;
                                 const bool found=static_cast<bool>(asset);
                                 const unsigned provider=found?t5c_world_sprite_character_provider(v.lease):0;
+                                acquireUs+=ClockUs()-acquireStart;
+                                const auto hdStageStart=ClockUs();
                                 unsigned group=0;
-                                const auto& d=nck.draws[i];
                                 const auto actor=nck.drawActors[i];
                                 if(actorPilot && provider==11 && actor.id && v.scale==4 && d.format!=Batch::HdRaw) {
                                     unsigned k=0;
@@ -309,8 +329,15 @@ class WgpuBridge {
                                     a.cropX,a.cropY,a.mirror,v.id,group)!=0;
                                 if(grouped) actorContoursStaged=true;
                                 const bool uploaded=grouped || (found && worldHd_(presenter_,i,v.pixels,v.len,v.width,v.height,v.scale,a.cropX,a.cropY,a.mirror,v.id)!=0);
+                                hdStageUs+=ClockUs()-hdStageStart;
                                 if(uploaded) ++accepted;
-                                if(i<terrainCount) {terrainFound+=found?1:0;terrainStaged+=uploaded?1:0;}
+                                if(i<terrainCount) {
+                                    terrainFound+=found?1:0;terrainStaged+=uploaded?1:0;
+                                    if(!found) {++terrainMissing;terrainReason("asset-unavailable");}
+                                    else if(!uploaded) {++terrainStageRejected;terrainReason("gpu-stage-rejected");}
+                                    else if(v.scale==1 || v.scale==2 || v.scale==4) ++terrainScale[v.scale==1?0:v.scale==2?1:2];
+                                }
+                                const auto diagnosticStart=ClockUs();
                                 if(diagnostics && provider>=10 && provider<=11) {
                                     auto& stats=pack[provider-10];
                                     ++stats.found;if(uploaded) ++stats.staged;if(grouped) ++stats.grouped;
@@ -379,15 +406,33 @@ class WgpuBridge {
                                             found?1u:0u,uploaded?1u:0u,owners,d.x,d.y,d.width,d.height,a.cropX,a.cropY,a.mirror);Log(msg);
                                     }
                                 }
+                                diagnosticUs+=ClockUs()-diagnosticStart;
                             }
-                            static thread_local unsigned long long nextTerrain=0;
-                            static thread_local unsigned lastTerrain=0;
-                            if((terrainCount || lastTerrain) && now>=nextTerrain) {
-                                char msg[256]={};sprintf_s(msg,sizeof(msg),"terrain-hd: frame_records=%u found=%u gpu_staged=%u fallback=%u presented=unverified",
-                                    terrainCount,terrainFound,terrainStaged,terrainCount-terrainStaged);
-                                Log(msg);nextTerrain=now+5000;
+                            const auto hdLoopUs=ClockUs()-hdLoopStart;
+                            static thread_local unsigned perfFrames=0;
+                            static thread_local unsigned long long perfPrepare=0,perfMixed=0,perfAcquire=0,perfStage=0,perfDiagnostic=0,perfLoop=0,
+                                perfTerrainFound=0,perfTerrainStaged=0,perfTerrainMissing=0,perfTerrainRejected=0,perfTerrainNoOwner=0;
+                            ++perfFrames;perfPrepare+=nck.prepareUs;perfMixed+=mixedUs;perfAcquire+=acquireUs;
+                            perfStage+=hdStageUs;perfDiagnostic+=diagnosticUs;perfLoop+=hdLoopUs;
+                            perfTerrainFound+=terrainFound;perfTerrainStaged+=terrainStaged;perfTerrainMissing+=terrainMissing;
+                            perfTerrainRejected+=terrainStageRejected;perfTerrainNoOwner+=terrainNoOwner;
+                            if(terrainReport) {
+                                char msg[768]={};sprintf_s(msg,sizeof(msg),
+                                    "terrain-hd: frame_records=%u found=%u gpu_staged=%u fallback=%u no_owned_pixels=%u asset_unavailable=%u stage_rejected=%u scale1=%u scale2=%u scale4=%u owned_pixels=%u conflicts=%u overlaps=%u pre_submit_refused=%u presented=unverified",
+                                    terrainCount,terrainFound,terrainStaged,terrainCount-terrainStaged,terrainNoOwner,terrainMissing,terrainStageRejected,
+                                    terrainScale[0],terrainScale[1],terrainScale[2],nck.terrainOwned,nck.terrainConflicts,nck.terrainOverlaps,
+                                    nck.terrainSelection.eligible-nck.terrainSelection.retained);
+                                Log(msg);
+                                sprintf_s(msg,sizeof(msg),"terrain-stage-total: frames=%u found=%llu staged=%llu unavailable=%llu stage_rejected=%llu no_owned=%llu",
+                                    perfFrames,perfTerrainFound,perfTerrainStaged,perfTerrainMissing,perfTerrainRejected,perfTerrainNoOwner);Log(msg);
+                                sprintf_s(msg,sizeof(msg),
+                                    "resident-perf: frames=%u prepare_mean_us=%llu mixed_stage_mean_us=%llu asset_acquire_mean_us=%llu hd_stage_mean_us=%llu diagnostic_mean_us=%llu hd_loop_mean_us=%llu inventory=%u v11_diagnostic=%u",
+                                    perfFrames,perfPrepare/perfFrames,perfMixed/perfFrames,perfAcquire/perfFrames,perfStage/perfFrames,
+                                    perfDiagnostic/perfFrames,perfLoop/perfFrames,t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1")?1u:0u,diagnostics?1u:0u);
+                                Log(msg);nextTerrain=now+5000;perfFrames=0;
+                                perfPrepare=perfMixed=perfAcquire=perfStage=perfDiagnostic=perfLoop=0;
+                                perfTerrainFound=perfTerrainStaged=perfTerrainMissing=perfTerrainRejected=perfTerrainNoOwner=0;
                             }
-                            lastTerrain=terrainCount;
                             if(diagnostics) {
                                 ++frames;
                                 bool report=now>=next;
@@ -543,6 +588,7 @@ class WgpuBridge {
         auto deadline=Mailbox::Clock::now();
         std::uint64_t replayEpoch=0,replaySourceUs=0,full=0,extra=0,skipped=0,fullUs=0,refreshUs=0,ageUs=0;
         std::uint64_t fullMaxUs=0,refreshMaxUs=0,queueMaxUs=0;
+        std::uint64_t baseUploadUs=0,residentUs=0,overlayUs=0,presentCallUs=0;
         // A stalled legacy thread must not look healthy merely because the
         // presenter can keep replaying an old image. Normal 30 Hz updates
         // renew this lease every ~30 ms; allow short hitch/loading margins.
@@ -567,27 +613,39 @@ class WgpuBridge {
                         } else {
                             const auto begin=ClockUs();
                             const auto before=presentedCount_(presenter_);
-                            if(!UploadFrame(f.frame)) {
+                            const auto baseStart=ClockUs();
+                            const bool baseUploaded=UploadFrame(f.frame);
+                            const auto baseElapsed=ClockUs()-baseStart;
+                            if(!baseUploaded) {
                                 AsyncFailure("async-render: frame upload failed, synchronous fallback");
                             } else {
                                 // A rejected resident/crop stage restarts from the complete CPU base.
                                 // Never submit an incomplete resident or overlay packet.
+                                const auto residentStart=ClockUs();
                                 bool staged=StageResident(f.world,f.frame.width,f.frame.height,f.motion,true);
                                 if(!staged) staged=UploadFrame(f.frame);
-                                if(!staged || !UploadPacketOverlays(f)) {
+                                const auto residentElapsed=ClockUs()-residentStart;
+                                const auto overlayStart=ClockUs();
+                                const bool overlays=staged && UploadPacketOverlays(f);
+                                const auto overlayElapsed=ClockUs()-overlayStart;
+                                if(!overlays) {
                                     AsyncFailure("async-render: stage rejected, synchronous fallback");
                                 } else {
                                     UpdateDebug(f.frame.width,f.frame.height);
                                     // A capture, logical resize or transition may have invalidated
                                     // this generation during the GPU uploads. Recheck before present.
                                     if(mailbox_.Current(work.epoch) && CurrentDrawable(f.outputW,f.outputH)) {
-                                        if(!present_(presenter_,f.outputW,f.outputH)) {
+                                        const auto presentStart=ClockUs();
+                                        const bool presented=present_(presenter_,f.outputW,f.outputH)!=0;
+                                        const auto presentElapsed=ClockUs()-presentStart;
+                                        if(!presented) {
                                             AsyncFailure("async-render: presentation failed, synchronous fallback");
                                         } else if(presentedCount_(presenter_)!=before) {
                                             replay=true;replayEpoch=work.epoch;replaySourceUs=f.submittedUs;replayW=f.outputW;replayH=f.outputH;
                                             lastX=f.cursorX;lastY=f.cursorY;moveCursor=f.cursor && !f.world.Zoomed();
                                             const auto fullElapsed=ClockUs()-begin,queueElapsed=begin-f.submittedUs;
                                             ++full;fullUs+=fullElapsed;ageUs+=queueElapsed;
+                                            baseUploadUs+=baseElapsed;residentUs+=residentElapsed;overlayUs+=overlayElapsed;presentCallUs+=presentElapsed;
                                             fullMaxUs=(std::max)(fullMaxUs,fullElapsed);
                                             queueMaxUs=(std::max)(queueMaxUs,queueElapsed);
                                             if(debugOverlay_.Active()) debugOverlay_.Presented(static_cast<std::uint32_t>(presentedCount_(presenter_)));
@@ -625,7 +683,15 @@ class WgpuBridge {
                         static_cast<unsigned long long>(full?fullUs/full:0),static_cast<unsigned long long>(extra?refreshUs/extra:0),
                         static_cast<unsigned long long>(full?ageUs/full:0),static_cast<unsigned long long>(fullMaxUs),
                         static_cast<unsigned long long>(refreshMaxUs),static_cast<unsigned long long>(queueMaxUs));
-                    Log(msg);lastReport=now;full=extra=skipped=fullUs=refreshUs=ageUs=fullMaxUs=refreshMaxUs=queueMaxUs=0;
+                    Log(msg);
+                    if(full) {
+                        sprintf_s(msg,sizeof(msg),"async-render-stages: frames=%llu base_upload_mean_us=%llu resident_mean_us=%llu overlay_mean_us=%llu present_call_mean_us=%llu",
+                            static_cast<unsigned long long>(full),static_cast<unsigned long long>(baseUploadUs/full),
+                            static_cast<unsigned long long>(residentUs/full),static_cast<unsigned long long>(overlayUs/full),
+                            static_cast<unsigned long long>(presentCallUs/full));Log(msg);
+                    }
+                    lastReport=now;full=extra=skipped=fullUs=refreshUs=ageUs=fullMaxUs=refreshMaxUs=queueMaxUs=0;
+                    baseUploadUs=residentUs=overlayUs=presentCallUs=0;
                 }
                 deadline+=period;
                 const auto clock=Mailbox::Clock::now();

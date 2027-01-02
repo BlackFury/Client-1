@@ -9,9 +9,15 @@ const MAX_SIDE:u32=2048;
 pub const MAX_LEGACY_SPRITES:usize=16;
 pub const MAX_LEGACY_BYTES:usize=4*1024*1024;
 pub const MAX_DYNAMIC_SPRITES:usize=32;
-pub const MAX_TERRAIN_SPRITES:usize=224;
+// Full existing certified terrain cache, independent of the 32 dynamic slots.
+// Keep the shader GeoLight actor tag array (264 vec4) and HD table (8448
+// words) in sync with this capacity. Storage/texture byte quotas unchanged.
+pub const MAX_TERRAIN_SPRITES:usize=1024;
 pub const MAX_SPRITES:usize=MAX_DYNAMIC_SPRITES+MAX_TERRAIN_SPRITES;
 const HD_HEADER:usize=MAX_SPRITES*32;
+const _: () = assert!(MAX_SPRITES < 16383 && MAX_SPRITES % 4 == 0);
+const _: () = assert!(HD_HEADER/4 == 8448);
+const _: () = assert!(16+MAX_SPRITES*4+32 <= 16*1024);
 const HD_BYTES:usize=32*1024*1024+HD_HEADER;
 const MAX_HD_ENTRIES:usize=16384;
 const SHADOW_FLAG_AT:usize=16+MAX_SPRITES*4;
@@ -54,7 +60,7 @@ impl SpriteInput<'_> {
             self.owners.len()!=dims[0] as usize*dims[1] as usize || self.owned==0 ||
             self.owned as usize>self.owners.len() {return None;}
         let terrain=self.draws.iter().take_while(|d|d.format==TERRAIN).count();
-        if terrain>MAX_TERRAIN_SPRITES || self.draws[terrain..].iter().any(|d|d.format==TERRAIN) {return None;}
+        if terrain>MAX_TERRAIN_SPRITES || self.draws.len()-terrain>MAX_DYNAMIC_SPRITES || self.draws[terrain..].iter().any(|d|d.format==TERRAIN) {return None;}
         if self.draws.iter().any(|d| {
             let count=u64::from(d.width)*u64::from(d.height);
             let words=if d.format==RAW {(count+1)/2} else if d.format==HD_RAW {count*2} else {count};
@@ -394,7 +400,7 @@ impl ResidentWorld {
     // Only the native client can assign an exact frame-local actor group.
     // The old ABI is unchanged. The new one does not change texture identity.
     pub fn stage_hd_actor(&mut self,queue:&wgpu::Queue,index:usize,pixels:&[u8],w:u32,h:u32,scale:u32,crop_x:u32,crop_y:u32,mirror:u32,id:u32,group:u32)->Result<(),String> {
-        if id==0 || group&255==0 || (group&255) as usize>MAX_SPRITES || group&!511!=0 || scale!=4 ||
+        if id==0 || group&255==0 || (group&255) as usize>MAX_DYNAMIC_SPRITES || group&!511!=0 || scale!=4 ||
             self.current_draws.get(index).map_or(true,|d|d.format==HD_RAW || d.format==TERRAIN) {return Err("HD actor group".into());}
         self.stage_hd_key(queue,index,pixels,w,h,scale,crop_x,crop_y,mirror,(true,id as usize,w,h),group)?;
         if !self.actor_hd_active {
@@ -648,6 +654,61 @@ mod tests {
     }
 
     #[test]
+    fn headless_terrain_thresholds_and_reordered_placements() {
+        let instance=wgpu::Instance::default();
+        let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("terrain threshold GPU test skipped: no adapter");return;
+        };
+        let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label:Some("terrain threshold GPU test"),required_features:wgpu::Features::empty(),
+            required_limits:wgpu::Limits::downlevel_defaults()},None)).unwrap();
+        let format=wgpu::TextureFormat::Rgba8Unorm;
+        let mut r=ResidentWorld::new(&device,format).unwrap();
+        const W:usize=352;
+        let desc=LightDesc {width:W as u32,height:2,mode:1,mask:65535,step:0};
+        let source=words(&vec![0;2*W]);
+        let final_texture=texture(&device,"threshold final",[W as u32,2],native_frame::FORMAT,wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING);
+        let art0=[22,71,134,255].repeat(16);
+        let art1=[191,44,58,255].repeat(16);
+        for n in [223usize,224,225,256,320,223] {
+            let mut first=None;
+            for reverse in [false,true] {
+                let mut reference_words=vec![0;2*W];reference_words[..n].fill(0xffff);reference_words[320..W].fill(0xffff);
+                let reference=words(&reference_words);
+                native_frame::upload(&queue,&final_texture,&reference,W as u32,2,W*2).unwrap();
+                let mut owners=vec![0u16;2*W];
+                let mut draws=Vec::new();
+                let mut pixels=Vec::new();
+                for i in 0..n+MAX_DYNAMIC_SPRITES {
+                    let x=if i<n {if reverse {n-1-i}else{i}} else {320+i-n};
+                    let kind=if i<n {TERRAIN}else if i<n+16 {NCK}else{RAW};
+                    draws.push(SpriteDraw {offset_words:i as u32,x:x as u32,width:1,height:1,format:kind,..Default::default()});
+                    owners[x]=(i+1) as u16;
+                    pixels.extend_from_slice(if kind==RAW {&[255,255,0,0]} else {&[255,255,255,255]});
+                }
+                let sprites=SpriteInput {owners:&owners,draws:&draws,pixels:&pixels,owned:(n+MAX_DYNAMIC_SPRITES) as u32};
+                r.stage_with_sprites(&device,&queue,desc,&source,&[0,0],&reference,&final_texture,Some(&sprites)).unwrap();
+                for (i,d) in draws.iter().take(n).enumerate() {
+                    let (art,id)=if d.x%2==0 {(&art0,1)}else{(&art1,2)};
+                    r.stage_hd_id(&queue,i,art,4,4,4,0,0,0,id).unwrap();
+                }
+                r.stage_hd_id(&queue,n+MAX_DYNAMIC_SPRITES-1,&art1,4,4,4,0,0,0,2).unwrap();
+                let out=render_output(&device,&queue,&r,[W as u32,2],format);
+                for x in 0..W {
+                    let expected=if x<n {if x%2==0 {&art0[..4]}else{&art1[..4]}}
+                        else if x==W-1 {&art1[..4]}else if x>=320 {&[255,255,255,255]}else{&[0,0,0,255]};
+                    assert_eq!(&out[x*4..x*4+4],expected,"terrain threshold {n} reverse {reverse} x {x}");
+                }
+                assert_eq!(r.terrain_staged_count(),n);
+                if let Some(previous)=&first {assert_eq!(previous,&out);}else{first=Some(out);}
+            }
+        }
+        let (_,_,uploads,bytes)=r.hd_upload_totals();
+        assert_eq!((uploads,bytes),(2,(art0.len()+art1.len()) as u64));
+        eprintln!("GPU terrain thresholds 223/224/225/256/320, reversed order, shrink, 32 dynamic slots PASS ({:?})",adapter.get_info().backend);
+    }
+
+    #[test]
     fn headless_full_dynamic_budget_retains_hd_terrain() {
         let instance=wgpu::Instance::default();
         let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
@@ -696,7 +757,7 @@ mod tests {
             assert_eq!(&out[MAX_TERRAIN_SPRITES*4..MAX_TERRAIN_SPRITES*4+4],&rgb(0xffff));
             assert_eq!(&out[(MAX_SPRITES-1)*4..MAX_SPRITES*4],&last[..4]);
         }
-        // 225 HD records per stage, but only one metadata queue write
+        // Full terrain reservation plus a dynamic HD record, but only one metadata queue write
         // across two identical tables. Each unique artwork uploaded once.
         assert_eq!(r.hd_upload_totals(),(1,1,2,(hd.len()+last.len()) as u64));
         // New stage with no HD records: whole table reset, including high
@@ -706,7 +767,7 @@ mod tests {
         assert_eq!(&out[..4],&rgb(0xffff));
         assert_eq!(&out[(MAX_SPRITES-1)*4..MAX_SPRITES*4],&rgb(0xffff));
         assert_eq!(r.hd_upload_totals(),(2,1,2,(hd.len()+last.len()) as u64));
-        eprintln!("GPU HD batch: 225 records, one metadata write, identical reuse, exact reset PASS"); 
+        eprintln!("GPU HD batch: {} records, one metadata write, identical reuse, exact reset PASS",MAX_TERRAIN_SPRITES+1); 
         eprintln!("GPU HD terrain reserved slots + full dynamic budget PASS ({:?})",adapter.get_info().backend);
     }
 

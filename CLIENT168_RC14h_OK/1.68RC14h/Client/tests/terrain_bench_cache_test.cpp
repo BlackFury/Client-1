@@ -1,4 +1,5 @@
 #include "TerrainBenchCache.h"
+#include "TerrainSelection.h"
 #include "ResidentSpriteBatch.h"
 #include "terrain_scene_fixture.h"
 #include <cassert>
@@ -165,7 +166,80 @@ static void TestTransitions() {
     std::cout<<"binary terrain transitions: four orientations, all pack combinations, RGB565, wrap, alpha, ownership and capacity OK\n";
 }
 
+// Replicate supplied test at the exact production selection site, in both
+// insertion orders and with optional legacy 224 cap. Same physical view
+// must yield the same selected records and exact ownership.
+static void TestVisibleBudget() {
+    using Batch=t5c::render::ResidentSpriteBatch;
+    const unsigned W=1280,H=800,w=32,h=16,cols=32;
+    const Rect frame{0,0,int(W),int(H)},src{0,0,int(w),int(h)};
+    const std::string name="Synthetic floor";
+    std::vector<unsigned char> packed(w*h*2),hd(w*h*64,255),reference(W*H*2);
+    for(size_t i=0;i<packed.size();i+=2) {packed[i]=0x4f;packed[i+1]=0x6a;}
+    for(unsigned n:{223u,224u,225u,256u,320u,1024u}) {
+        for(unsigned limit:{224u,static_cast<unsigned>(Batch::MaxTerrainDraws)}) {
+            std::vector<std::uint16_t> first;
+            for(bool rev:{false,true}) {
+                Cache ring,view;
+                for(unsigned pos=0;pos<n;++pos) {
+                    const unsigned i=rev?n-1-pos:pos,x=(i%cols)*w,y=(i/cols)*h;
+                    const Rect dst{int(x),int(y),int(x+w),int(y+h)};
+                    const auto result=ring.RecordRaw(name,w,h,src,dst,false,packed.data(),packed.size(),false,0,0,hd.data(),4);
+                    assert(result.valid && !result.mismatches && result.opaque==w*h);
+                    for(unsigned yy=0;yy<h;++yy)
+                        std::copy_n(packed.data()+yy*w*2,w*2,reference.data()+2*((y+yy)*W+x));
+                }
+                // Copy in different circular chunks, same camera.
+                if(rev) {
+                    view.CopyFrom(ring,{640,0,int(W),int(H)},{640,0,int(W),int(H)});
+                    view.CopyFrom(ring,{0,0,640,int(H)},{0,0,640,int(H)});
+                } else view.CopyFrom(ring,frame,frame);
+                assert(view.Patches().size()==n);
+                Batch batch;batch.Reset(W,H);
+                unsigned callbacks=0;
+                const auto stats=SelectTerrain(view,frame,frame,frame,batch,limit,
+                    [&](const Candidate&,unsigned,unsigned,const char* why){assert(std::string(why)=="record-limit");++callbacks;});
+                const unsigned expected=(std::min)(n,limit);
+                assert(stats.eligible==n && stats.retained==expected && stats.limit==n-expected && callbacks==n-expected);
+                assert(stats.maskBytes==expected*w*h*4 && stats.pixels==expected*w*h);
+                const unsigned char solid[]={248,0,0,255},raw[]={0,248};
+                for(unsigned i=0;i<16;++i) {
+                    assert(batch.BeginAttempt() && batch.Append(solid,4,i,H-1,1,1,false));
+                    assert(batch.BeginRawAttempt() && batch.AppendRaw(raw,2,i+16,H-1,1,1,false,0,0));
+                }
+                assert(batch.draws.size()==expected+32);
+                auto data=reference;for(unsigned i=0;i<32;++i) data[2*((H-1)*W+i)+1]=248;
+                assert(batch.Prepare(data,W,H) && batch.conflicts==0);
+                assert(batch.terrainOwned==expected*w*h && batch.owned==expected*w*h+32);
+                for(unsigned i=0;i<expected;++i) assert(batch.ownedByDraw[i]==w*h);
+                if(!rev) first=batch.owners;else assert(first==batch.owners);
+                std::cout<<"visible-budget placements="<<n<<" order="<<(rev?"reverse":"forward")<<" limit="<<limit
+                    <<" selected="<<stats.retained<<" refused="<<stats.limit<<" mask_bytes="<<stats.maskBytes
+                    <<" conflicts="<<batch.terrainConflicts<<" dynamic=32 build_us="<<stats.buildUs<<"\n";
+            }
+        }
+    }
+    // Explicit independent byte and geometry reasons, without drawing or
+    // overcommitting the GPU buffers. 16 x (512x512 RGBA) = 16 MiB.
+    {
+        Batch quota;quota.Reset(2048,2048);
+        std::vector<unsigned char> mask(512u*512u*4u,255);
+        for(unsigned i=0;i<16;++i)
+            assert(quota.AppendTerrainDetailed(mask.data(),mask.size(),(i%4)*512,(i/4)*512,512,512)==Batch::TerrainReject::None);
+        assert(quota.AppendTerrainDetailed(mask.data(),mask.size(),0,0,512,512)==Batch::TerrainReject::Bytes);
+        assert(quota.AppendTerrainDetailed(mask.data(),mask.size(),2048,0,512,512)==Batch::TerrainReject::Invalid);
+        assert(quota.pixels.size()==Batch::MaxTerrainBytes);
+    }
+    // A fully overwritten terrain draw must never claim HD ownership.
+    Batch batch;batch.Reset(4,4);
+    const unsigned char terrain[]={248,0,0,255},dynamic[]={0,0,248,255};
+    assert(batch.AppendTerrain(terrain,4,0,0,1,1));
+    assert(batch.Append(dynamic,4,0,0,1,1,false));
+    std::vector<unsigned char> data(32,0);data[0]=31;
+    assert(batch.Prepare(data,4,4) && batch.terrainOwned==0 && batch.ownedByDraw[0]==0 && batch.ownedByDraw[1]==1 && batch.terrainOverlaps==1);
+}
 int main() {
+    TestVisibleBudget();
     TestTransitions();
     TestParvis();
     // A non-symmetric alpha shape; transparent margin and two opaque pixels.
@@ -263,7 +337,7 @@ int main() {
     // Full separate terrain reservation, including ownership indices >255.
     using Batch=t5c::render::ResidentSpriteBatch;
     Batch batch;
-    const unsigned size=512;
+    const unsigned size=Batch::MaxDraws+32;
     batch.Reset(size,2);
     for(unsigned i=0;i<Batch::MaxTerrainDraws;++i) {
         assert(batch.AppendTerrain(red,4,i,0,1,1));

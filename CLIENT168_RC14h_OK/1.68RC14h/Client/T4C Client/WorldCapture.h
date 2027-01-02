@@ -16,8 +16,10 @@
 #include "ArmorSignReference.h"
 #include "RustAssetPacks.h"
 #include "TerrainBenchCache.h"
+#include "TerrainSelection.h"
 #include "ReferenceLogBudget.h"
 #include <mutex>
+#include <atomic>
 
 namespace t5c { namespace world_capture {
 
@@ -38,10 +40,16 @@ public:
         if(!enabled || !Target() || !fx || fx->lpDirectDrawSurface!=Target() || !sprite.m_lpV2SpriteInfo ||
            sprite.m_strName.empty() || (fx->dwFX&FX_NODRAW)) return;
         const auto& h=sprite.m_lpV2SpriteInfo->Header;
+        const auto started=std::chrono::steady_clock::now();
         t5c_terrain_asset_observed(reinterpret_cast<const unsigned char*>(sprite.m_strName.data()),
             sprite.m_strName.size(),h.dwWidth,h.dwHeight,h.dwCompType,h.ushTransparency,
             h.shOffX1,h.shOffY1,h.shOffX2,h.shOffY2,(fx->dwFX&FX_LEFTRIGHTMIRROR)?1u:0u,fx->lpWrapRect?1u:0u);
+        CallCount().fetch_add(1,std::memory_order_relaxed);
+        CallUs().fetch_add(static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-started).count()),std::memory_order_relaxed);
     }
+    static unsigned long long InventoryCalls() {return CallCount().load(std::memory_order_relaxed);}
+    static unsigned long long InventoryUs() {return CallUs().load(std::memory_order_relaxed);}
     static bool BenchEnabled() {
         static const bool enabled=t5c::render::EnvEquals("T5C_WORLD_HD","1") &&
             t5c::render::ResidentSpritesEnabled();
@@ -49,6 +57,8 @@ public:
     }
     static bool BenchTarget(LPDIRECTDRAWSURFACE target) {return BenchEnabled() && target && target==Target();}
 private:
+    static std::atomic<unsigned long long>& CallCount() {static std::atomic<unsigned long long> value{0};return value;}
+    static std::atomic<unsigned long long>& CallUs() {static std::atomic<unsigned long long> value{0};return value;}
     static LPDIRECTDRAWSURFACE& Target() {static thread_local LPDIRECTDRAWSURFACE target=nullptr;return target;}
     LPDIRECTDRAWSURFACE previous_;
 };
@@ -214,73 +224,54 @@ public:
         if(hr!=DD_OK || !resident_ || !TerrainInventoryScope::BenchEnabled()) return;
         auto& state=BenchState();
         try {
+            using Batch=t5c::render::ResidentSpriteBatch;
+            static const unsigned limit=t5c::render::EnvEquals("T5C_WORLD_HD_LEGACY_LIMIT","1")?224u:Batch::MaxTerrainDraws;
             static thread_local unsigned long long next=0;
-            const auto now=GetTickCount64();
-            const bool report=now>=next;
-            const auto start=PhaseClock::now();
-            const auto source=BenchRect(src),destination=BenchRect(dst);
-            if(!source.valid() || !destination.valid() || source.r-source.l!=destination.r-destination.l ||
-                source.b-source.t!=destination.b-destination.t) return;
-            const int dx=destination.l-source.l,dy=destination.t-source.t;
+            static thread_local unsigned frames=0,peakEligible=0,peakRefused=0;
+            static thread_local unsigned long long sumEligible=0,sumRetained=0,sumLimit=0,sumBytes=0,sumInvalid=0,sumAllocation=0,sumMask=0,sumBuild=0;
+            const auto now=GetTickCount64();const bool report=now>=next;
+            unsigned examples=0;
             auto& batch=t5c::render::ResidentFrame().sprites;
             const t5c::terrain_bench::Rect frame={0,0,static_cast<int>(probeWidth_),static_cast<int>(probeHeight_)};
-            unsigned staged=0,pixels=0,visible=0,rejectedLimit=0,rejectedBatch=0;
-            size_t stagedBytes=0,fractalRecords=0,smoothRecords=0;
+            size_t fractalRecords=0,smoothRecords=0;
             unsigned long long transitionCalls=0,transitionSelected=0,transitionRetained=0,transitionAlpha=0,
-                transitionCapacity=0,transitionMissing=0,transitionUs=0,copyCapacity=0;
+                transitionCapacity=0,transitionMissing=0,transitionUs=0,copyCapacity=0,fractalCapacity=0,smoothCapacity=0,
+                assemblyLookup=0,assemblyUnavailable=0;
             {
                 std::lock_guard<std::mutex> guard(state.mutex);
-                for(const auto& patch:state.smooth.Patches()) {
-                    if(!report && staged>=t5c::render::ResidentSpriteBatch::MaxTerrainDraws) break;
-                    auto r=t5c::terrain_bench::Intersection(source,patch.Bounds());
-                    if(!r.valid()) continue;
-                    r=t5c::terrain_bench::Intersection(frame,{r.l+dx,r.t+dy,r.r+dx,r.b+dy});
-                    if(!r.valid()) continue;
-                    const unsigned w=r.r-r.l,h=r.b-r.t;
-                    const bool full=r.l-dx==patch.x && r.t-dy==patch.y && w==patch.width && h==patch.height;
-                    unsigned count=patch.count;
-                    const unsigned char* data=patch.rgba.data();
-                    size_t length=patch.rgba.size();
-                    if(!full) {
-                        // Only clipped fragments need a second contiguous mask.
-                        // Still count actual visible coverage after the budget,
-                        // but do not allocate/copy records that cannot be sent.
-                        static thread_local std::vector<unsigned char> mask;
-                        const bool canStage=staged<t5c::render::ResidentSpriteBatch::MaxTerrainDraws;
-                        length=static_cast<size_t>(w)*h*4;count=0;
-                        if(canStage) mask.assign(length,0);
-                        for(int y=r.t;y<r.b;++y) for(int x=r.l;x<r.r;++x) {
-                            const auto* px=patch.Pixel(x-dx,y-dy);
-                            if(!px[3]) continue;
-                            if(canStage) std::copy(px,px+4,mask.data()+4*((y-r.t)*w+x-r.l));
-                            ++count;
-                        }
-                        if(canStage) data=mask.data();
-                    }
-                    if(!count) continue;
-                    ++visible;
-                    if(staged>=t5c::render::ResidentSpriteBatch::MaxTerrainDraws) {++rejectedLimit;continue;}
-                    if(batch.AppendTerrain(data,length,r.l,r.t,w,h)) {
-                        batch.SetLastAsset(patch.name,patch.width,patch.height,r.l-dx-patch.x,r.t-dy-patch.y,patch.mirror);
-                        ++staged;pixels+=count;stagedBytes+=length;
-                    } else ++rejectedBatch;
-                }
+                batch.terrainSelection=t5c::terrain_bench::SelectTerrain(state.smooth,BenchRect(src),BenchRect(dst),frame,batch,limit,
+                    [&](const t5c::terrain_bench::Candidate& item,unsigned cx,unsigned cy,const char* reason) {
+                        if(!report || examples>=6) return;
+                        ++examples;
+                        const auto& p=*item.patch;const auto& r=item.dst;
+                        char msg[256]={};sprintf_s(msg,sizeof(msg),"terrain-refused: name=%.96s dest=%d,%d,%d,%d crop=%u,%u mirror=%u reason=%s",
+                            p.name.c_str(),r.l,r.t,r.r,r.b,cx,cy,p.mirror?1u:0u,reason);
+                        t5c::render::TraceRenderLaunch("world-hd",msg);
+                    });
                 fractalRecords=state.fractal.Patches().size();smoothRecords=state.smooth.Patches().size();
+                fractalCapacity=state.fractal.CapacityRejects();smoothCapacity=state.smooth.CapacityRejects();
+                assemblyLookup=state.assemblyLookup;assemblyUnavailable=state.assemblyUnavailable;
                 transitionCalls=state.transitionCalls;transitionSelected=state.transitionSelected;
                 transitionRetained=state.transitionRetained;transitionAlpha=state.transitionAlpha;
                 transitionCapacity=state.transitionCapacity;transitionMissing=state.transitionMissing;
                 transitionUs=state.transitionUs;copyCapacity=state.copyCapacity;
             }
-            // One bounded periodic line even on a static camera. Upload
-            // deltas/bytes and total world phase time remain in existing logs.
+            const auto& q=batch.terrainSelection;
+            ++frames;sumEligible+=q.eligible;sumRetained+=q.retained;sumLimit+=q.limit;sumBytes+=q.bytes;
+            sumInvalid+=q.invalid;sumAllocation+=q.allocation;sumMask+=q.maskBytes;sumBuild+=q.buildUs;
+            peakEligible=(std::max)(peakEligible,q.eligible);peakRefused=(std::max)(peakRefused,q.eligible-q.retained);
+            // Per-frame counters, one periodic aggregate (plus bounded examples).
             if(report) {
                 next=now+5000;
-                const auto stageUs=static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(PhaseClock::now()-start).count());
-                char msg[512]={};sprintf_s(msg,sizeof(msg),
-                    "terrain-hd: visible_records=%u eligible_records=%u refused_limit=%u refused_batch=%u reference_pixels=%u staged_bytes=%zu stage_us=%llu reserved=%u cache_records=%zu/%zu copy_capacity_total=%llu",
-                    staged,visible,rejectedLimit,rejectedBatch,pixels,stagedBytes,stageUs,t5c::render::ResidentSpriteBatch::MaxTerrainDraws,
-                    fractalRecords,smoothRecords,copyCapacity);
+                char msg[768]={};sprintf_s(msg,sizeof(msg),
+                    "terrain-hd: visible_records=%u eligible_records=%u refused_limit=%u refused_bytes=%u refused_invalid=%u refused_allocation=%u refused_metadata=%u reference_pixels=%u staged_bytes=%u stage_us=%llu reserved=%u cache_records=%zu/%zu cache_capacity_total=%llu/%llu copy_capacity_total=%llu assembly_lookup_total=%llu assembly_unavailable_total=%llu inventory_calls_total=%llu inventory_us_total=%llu",
+                    q.retained,q.eligible,q.limit,q.bytes,q.invalid,q.allocation,q.metadata,q.pixels,q.maskBytes,q.buildUs,limit,
+                    fractalRecords,smoothRecords,fractalCapacity,smoothCapacity,copyCapacity,assemblyLookup,assemblyUnavailable,TerrainInventoryScope::InventoryCalls(),TerrainInventoryScope::InventoryUs());
                 t5c::render::TraceRenderLaunch("world-hd",msg);
+                sprintf_s(msg,sizeof(msg),"terrain-selection: frames=%u peak_eligible=%u peak_refused=%u eligible_total=%llu retained_total=%llu refused_limit_total=%llu refused_bytes_total=%llu refused_invalid_total=%llu refused_allocation_total=%llu mask_bytes_total=%llu build_mean_us=%llu",
+                    frames,peakEligible,peakRefused,sumEligible,sumRetained,sumLimit,sumBytes,sumInvalid,sumAllocation,sumMask,sumBuild/frames);
+                t5c::render::TraceRenderLaunch("world-hd",msg);
+                frames=peakEligible=peakRefused=0;sumEligible=sumRetained=sumLimit=sumBytes=sumInvalid=sumAllocation=sumMask=sumBuild=0;
                 sprintf_s(msg,sizeof(msg),
                     "terrain-transition: active=%u fragments_total=%llu selected_cells_total=%llu certified_cells_total=%llu absent_or_unsupported_total=%llu alpha_rejected_total=%llu cache_capacity_cells_total=%llu assembly_us_total=%llu",
                     !t5c::render::EnvEquals("T5C_WORLD_HD_TRANSITIONS","0")?1u:0u,
@@ -376,6 +367,7 @@ public:
         try {
             const T5CWorldRgbaLease asset(reinterpret_cast<const unsigned char*>(name.data()),name.size(),logicalW,logicalH,true);
             const bool found=TerrainAssetValid(asset,logicalW,logicalH);
+            ++state.assemblyLookup;if(!found) ++state.assemblyUnavailable;
             static const bool terrainDiagnostics=t5c::render::EnvEquals("T5C_WORLD_HD_INVENTORY","1");
             if(!found && terrainDiagnostics) TerrainReport(name,logicalW,logicalH,false,false,0,"RAW");
             if(!found && !state.fractal.Intersects(r)) return;
@@ -700,7 +692,7 @@ public:
                 (std::min)(params.clipBottom,params.anchorY+static_cast<int>(params.spriteHeight))};
             auto& state=BenchState();
             bool intersects=false;
-            {std::lock_guard<std::mutex> guard(state.mutex);intersects=state.fractal.Intersects(rect);}
+            {std::lock_guard<std::mutex> guard(state.mutex);intersects=state.fractal.Intersects(rect);++state.assemblyLookup;if(!found) ++state.assemblyUnavailable;}
             if(found || intersects) {
                 NckSurfaceLayout layout={};
                 const HRESULT result=t5c::render::DrawLockedNckRgb16(target,data,dataLen,palette,params,&layout);
@@ -1066,7 +1058,7 @@ private:
         std::mutex mutex;
         t5c::terrain_bench::Cache fractal,smooth;
         unsigned long long transitionCalls=0,transitionSelected=0,transitionRetained=0,transitionAlpha=0,
-            transitionCapacity=0,transitionMissing=0,transitionUs=0,copyCapacity=0;
+            transitionCapacity=0,transitionMissing=0,transitionUs=0,copyCapacity=0,assemblyLookup=0,assemblyUnavailable=0;
     };
     static TerrainBenchState& BenchState() {static TerrainBenchState state;return state;}
     static t5c::terrain_bench::Rect BenchRect(const RECT& r) {

@@ -69,6 +69,7 @@ public:
     }
     void Reset() {patches_.clear();bytes_=0;}
     const std::vector<Patch>& Patches() const {return patches_;}
+    unsigned long long CapacityRejects() const {return capacityRejects_;}
     template<class Writes> void Occlude(Rect rect,Writes writes) {
         if(!rect.valid()) return;
         for(auto& p:patches_) {
@@ -208,11 +209,12 @@ private:
     Patch* Find(const std::string& name,unsigned width,unsigned height,int x,int y,bool mirror) {
         for(auto& p:patches_) if(p.name==name && p.width==width && p.height==height && p.x==x && p.y==y && p.mirror==mirror) return &p;
         const size_t bytes=static_cast<size_t>(width)*height*4;
-        if(patches_.size()>=MaxPlacements || bytes>MaxBytes-bytes_) return nullptr;
+        if(patches_.size()>=MaxPlacements || bytes>MaxBytes-bytes_) {++capacityRejects_;return nullptr;}
         Patch p;p.name=name;p.width=width;p.height=height;p.x=x;p.y=y;p.mirror=mirror;p.rgba.resize(bytes);
         patches_.push_back(std::move(p));bytes_+=bytes;return &patches_.back();
     }
     size_t bytes_=0;
+    unsigned long long capacityRejects_=0;
     std::vector<Patch> patches_;
 };
 }}

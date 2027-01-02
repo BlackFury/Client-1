@@ -1,8 +1,8 @@
 // GPU-resident RGBA8 cache, addressed by the historical ownership mask.
-// The first 2048 words are per-draw records; remaining words are RGBA8 texels.
+// The first 8448 words are per-draw records; remaining words are RGBA8 texels.
 // HD cannot expand geometry, overwrite a later CPU operation or alter shadows.
 fn hd_color(pos:vec2<i32>,sub:vec2<f32>,legacy:vec3<f32>)->vec3<f32> {
-    if arrayLength(&hd_data)<=2048u || geo_light.sprite_count==0u {return legacy;}
+    if arrayLength(&hd_data)<=8448u || geo_light.sprite_count==0u {return legacy;}
     // An apparent opaque owner under a later certified shadow must not
     // replace its visible common-shadow result with an unshadowed HD pixel.
     
@@ -11,7 +11,7 @@ fn hd_color(pos:vec2<i32>,sub:vec2<f32>,legacy:vec3<f32>)->vec3<f32> {
     if encoded==65535u || id==0u || id>geo_light.sprite_count {return legacy;}
     let record=(id-1u)*8u;
     let offset=hd_data[record];
-    if offset<2048u {return legacy;}
+    if offset<8448u {return legacy;}
     let w=hd_data[record+1u];let h=hd_data[record+2u];let scale=hd_data[record+3u];
     let d=geo_draws[id-1u];
     var shadow_factor=1.0;
